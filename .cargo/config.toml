@@ -1,0 +1,15 @@
+[http]
+check-revoke = false
+multiplexing = false
+# empty proxy to override any inherited proxy
+proxy = ""
+
+[net]
+git-fetch-with-cli = false
+offline = false
+
+[source.crates-io]
+replace-with = "ustc"
+
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
