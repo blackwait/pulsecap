@@ -127,7 +127,7 @@ export function CertPage(props: {
 
           <div className="border-t border-line-soft pt-3 space-y-2">
             <div className="text-sm font-medium">导出证书</div>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 gap-2">
               {(["pem", "cer", "der", "crt"] as const).map((fmt) => (
                 <button
                   key={fmt}

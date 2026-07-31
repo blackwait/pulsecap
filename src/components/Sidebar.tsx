@@ -9,10 +9,10 @@ import {
 import type { NavKey } from "../types";
 
 const primary: { key: NavKey; label: string; icon: ReactNode }[] = [
-  { key: "capture", label: "抓包", icon: <Radar size={18} strokeWidth={1.75} /> },
-  { key: "cert", label: "证书", icon: <ShieldCheck size={18} strokeWidth={1.75} /> },
-  { key: "device", label: "设备", icon: <Cable size={18} strokeWidth={1.75} /> },
-  { key: "rules", label: "规则", icon: <Workflow size={18} strokeWidth={1.75} /> },
+  { key: "capture", label: "抓包", icon: <Radar size={17} strokeWidth={1.75} /> },
+  { key: "cert", label: "证书", icon: <ShieldCheck size={17} strokeWidth={1.75} /> },
+  { key: "device", label: "设备", icon: <Cable size={17} strokeWidth={1.75} /> },
+  { key: "rules", label: "规则", icon: <Workflow size={17} strokeWidth={1.75} /> },
 ];
 
 export function Sidebar(props: {
@@ -22,19 +22,16 @@ export function Sidebar(props: {
 }) {
   return (
     <aside className="pc-rail">
-      <div className="mt-2 mb-3 flex flex-col items-center gap-1 shrink-0">
+      <div className="mt-3 mb-2.5 flex flex-col items-center gap-0.5 shrink-0">
         <div
-          className="w-9 h-9 rounded-xl bg-gradient-to-br from-accent to-sky-400 text-white flex items-center justify-center font-bold text-sm shadow-[0_0_20px_rgba(59,130,246,0.35)]"
+          className="w-8 h-8 rounded-lg bg-[#4ea1d3] text-white flex items-center justify-center font-bold text-xs"
           title="PulseCap"
         >
           P
         </div>
-        <div className="text-[9px] font-semibold tracking-[0.14em] text-ink-faint uppercase">
-          Cap
-        </div>
       </div>
 
-      <nav className="flex-1 w-full px-1.5 space-y-1 overflow-y-auto min-h-0">
+      <nav className="flex-1 w-full px-1 space-y-0.5 overflow-y-auto min-h-0">
         {primary.map((item) => {
           const active = props.active === item.key;
           return (
@@ -44,7 +41,7 @@ export function Sidebar(props: {
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
               onClick={() => props.onChange(item.key)}
-              className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-2 ${
+              className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-1.5 ${
                 active ? "pc-icon-btn-active" : ""
               }`}
             >
@@ -57,28 +54,28 @@ export function Sidebar(props: {
         })}
       </nav>
 
-      <div className="w-full px-1.5 space-y-1 pb-2 shrink-0">
+      <div className="w-full px-1 space-y-0.5 pb-2 shrink-0">
         <div className="mx-2 my-1 h-px bg-line-soft" />
         <button
           title="设置"
           aria-label="设置"
           aria-current={props.active === "settings" ? "page" : undefined}
           onClick={() => props.onChange("settings")}
-          className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-2 ${
+          className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-1.5 ${
             props.active === "settings" ? "pc-icon-btn-active" : ""
           }`}
         >
-          <Settings2 size={18} strokeWidth={1.75} />
+          <Settings2 size={17} strokeWidth={1.75} />
           <span className="text-[9px] leading-none font-medium tracking-wide">设置</span>
         </button>
         <div
-          className="pt-1 pb-1 flex flex-col items-center gap-1"
+          className="pt-1 pb-0.5 flex flex-col items-center gap-0.5"
           title={props.running ? "代理运行中" : "代理未启动"}
         >
           <span
-            className={`w-2 h-2 rounded-full ${
+            className={`w-1.5 h-1.5 rounded-full ${
               props.running
-                ? "bg-run shadow-[0_0_8px_rgba(34,197,94,0.8)] animate-pulse-dot"
+                ? "bg-run shadow-[0_0_6px_rgba(61,214,140,0.8)] animate-pulse-dot"
                 : "bg-ink-dim"
             }`}
           />

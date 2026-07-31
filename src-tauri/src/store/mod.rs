@@ -1,7 +1,53 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 依据 Content-Type 判断正文是否为二进制（图片/音视频/字体/压缩包等）。
+/// 二进制正文不再回填 lossy 文本，改为仅提供 base64 字节，降低 IPC 体积。
+fn is_binary_content_type(headers: &[HeaderPair]) -> bool {
+    let ct = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .map(|h| {
+            h.value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    if ct.is_empty() {
+        return false;
+    }
+    if ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct.starts_with("font/")
+    {
+        return true;
+    }
+    if ct.starts_with("application/") {
+        // 常见文本型 application/*：按文本处理
+        if ct.contains("json")
+            || ct.contains("xml")
+            || ct.contains("javascript")
+            || ct.contains("ecmascript")
+            || ct.contains("x-www-form-urlencoded")
+            || ct.contains("graphql")
+            || ct.contains("yaml")
+            || ct.contains("csv")
+        {
+            return false;
+        }
+        // 其余 application/*（octet-stream/pdf/zip/wasm/protobuf 等）视为二进制
+        return true;
+    }
+    false
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -79,8 +125,9 @@ pub struct SessionDetail {
     pub res_body_text: Option<String>,
     pub req_body_truncated: bool,
     pub res_body_truncated: bool,
-    pub req_body_bytes: Option<Vec<u8>>,
-    pub res_body_bytes: Option<Vec<u8>>,
+    /// 二进制正文的 base64（文本正文时为 None），供前端图片预览 / Hex 使用
+    pub req_body_b64: Option<String>,
+    pub res_body_b64: Option<String>,
 }
 
 impl SessionDetail {
@@ -155,6 +202,21 @@ impl SessionStore {
         g.next_index = 1;
     }
 
+    pub fn remove(&self, ids: &[String]) -> usize {
+        let mut g = self.inner.write();
+        let mut n = 0usize;
+        for id in ids {
+            if g.map.remove(id).is_some() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            let alive = g.map.keys().cloned().collect::<std::collections::HashSet<_>>();
+            g.order.retain(|id| alive.contains(id));
+        }
+        n
+    }
+
     pub fn len(&self) -> usize {
         self.inner.read().order.len()
     }
@@ -211,8 +273,8 @@ impl SessionStore {
             res_body_text: None,
             req_body_truncated: false,
             res_body_truncated: false,
-            req_body_bytes: None,
-            res_body_bytes: None,
+            req_body_b64: None,
+            res_body_b64: None,
         };
         let summary = detail.summary();
         g.order.push_back(id.clone());
@@ -240,8 +302,13 @@ impl SessionStore {
         let slice = if truncated { &body[..limit] } else { &body };
         rec.detail.req_body_truncated = truncated;
         rec.detail.req_size = body.len() as u64;
-        rec.detail.req_body_bytes = Some(slice.to_vec());
-        rec.detail.req_body_text = Some(String::from_utf8_lossy(slice).to_string());
+        if is_binary_content_type(&rec.detail.req_headers) {
+            rec.detail.req_body_b64 = Some(BASE64.encode(slice));
+            rec.detail.req_body_text = None;
+        } else {
+            rec.detail.req_body_b64 = None;
+            rec.detail.req_body_text = Some(String::from_utf8_lossy(slice).to_string());
+        }
         Some(rec.detail.summary())
     }
 
@@ -265,8 +332,13 @@ impl SessionStore {
         rec.detail.timings.ttfb_ms = Some(total_ms);
         rec.detail.res_headers = res_headers;
         rec.detail.res_body_truncated = truncated;
-        rec.detail.res_body_bytes = Some(slice.to_vec());
-        rec.detail.res_body_text = Some(String::from_utf8_lossy(slice).to_string());
+        if is_binary_content_type(&rec.detail.res_headers) {
+            rec.detail.res_body_b64 = Some(BASE64.encode(slice));
+            rec.detail.res_body_text = None;
+        } else {
+            rec.detail.res_body_b64 = None;
+            rec.detail.res_body_text = Some(String::from_utf8_lossy(slice).to_string());
+        }
         Some(rec.detail.summary())
     }
 

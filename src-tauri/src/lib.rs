@@ -20,6 +20,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let app_dir = app.path().app_data_dir().unwrap_or_else(|_| {
                 dirs::data_dir()
@@ -42,6 +43,7 @@ pub fn run() {
             commands::list_sessions,
             commands::get_session,
             commands::clear_sessions,
+            commands::remove_sessions,
             commands::set_capturing,
             commands::get_settings,
             commands::set_settings,

@@ -4,36 +4,36 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Reqable-aligned neutral gray dark theme
         surface: {
-          0: "#0b0f14",
-          1: "#11161d",
-          2: "#161c25",
-          3: "#1c2430",
-          4: "#243041",
-          5: "#2c3a4f",
+          0: "#2b2b2b",
+          1: "#323232",
+          2: "#3a3a3a",
+          3: "#424242",
+          4: "#4a4a4a",
+          5: "#555555",
         },
         line: {
-          DEFAULT: "#243041",
-          soft: "#1a222e",
-          strong: "#334155",
+          DEFAULT: "#4a4a4a",
+          soft: "#3d3d3d",
+          strong: "#5a5a5a",
         },
         accent: {
-          DEFAULT: "#3b82f6",
-          soft: "#2563eb",
-          dim: "rgba(59,130,246,0.14)",
-          glow: "rgba(59,130,246,0.35)",
+          DEFAULT: "#4ea1d3",
+          soft: "#3d8ab8",
+          dim: "rgba(78,161,211,0.16)",
+          glow: "rgba(78,161,211,0.35)",
         },
         run: {
-          DEFAULT: "#22c55e",
-          dim: "rgba(34,197,94,0.14)",
+          DEFAULT: "#3dd68c",
+          dim: "rgba(61,214,140,0.14)",
         },
-        // 避免 ink-1 这种数字后缀在部分 @apply 场景解析异常
         ink: {
-          primary: "#f1f5f9",
-          secondary: "#cbd5e1",
-          muted: "#94a3b8",
-          faint: "#64748b",
-          dim: "#475569",
+          primary: "#e8e8e8",
+          secondary: "#c8c8c8",
+          muted: "#a0a0a0",
+          faint: "#8a8a8a",
+          dim: "#6e6e6e",
         },
       },
       fontFamily: {
@@ -59,7 +59,7 @@ export default {
         micro: ["11px", { lineHeight: "15px" }],
       },
       boxShadow: {
-        panel: "0 0 0 1px rgba(36,48,65,0.8), 0 8px 24px rgba(0,0,0,0.28)",
+        panel: "0 0 0 1px rgba(0,0,0,0.35), 0 8px 24px rgba(0,0,0,0.28)",
         float: "0 12px 40px rgba(0,0,0,0.45)",
         inset: "inset 0 1px 0 rgba(255,255,255,0.03)",
       },

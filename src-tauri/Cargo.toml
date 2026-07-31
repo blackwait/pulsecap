@@ -43,6 +43,7 @@ futures-util = "0.3"
 hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "logging"] }
 rustls-pki-types = "1"
 webpki-roots = "1"
+tauri-plugin-clipboard-manager = "2.3.2"
 
 [profile.release]
 panic = "abort"

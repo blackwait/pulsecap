@@ -129,6 +129,17 @@ pub fn clear_sessions(app: AppHandle, state: State<Arc<AppState>>) -> Result<(),
 }
 
 #[tauri::command]
+pub fn remove_sessions(
+    app: AppHandle,
+    state: State<Arc<AppState>>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    let n = state.store.remove(&ids);
+    let _ = app.emit("proxy://status", state.status());
+    Ok(n)
+}
+
+#[tauri::command]
 pub fn set_capturing(
     app: AppHandle,
     state: State<Arc<AppState>>,

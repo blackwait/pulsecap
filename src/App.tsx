@@ -4,11 +4,19 @@ import { Toolbar } from "./components/Toolbar";
 import { SessionList } from "./components/SessionList";
 import { SplitPane } from "./components/SplitPane";
 import { SessionDetailView } from "./components/SessionDetail";
+import {
+  DebugSidePanel,
+  DebugToolbar,
+  DebugSubBar,
+} from "./components/DebugView";
 import { CertPage } from "./components/CertPage";
 import { DevicePage } from "./components/DevicePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { RulesPage } from "./components/RulesPage";
+import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
+import { pinHost } from "./lib/hostPins";
+import { writeClipboard } from "./lib/clipboard";
 import {
   defaultSettings,
   emptyRules,
@@ -46,12 +54,18 @@ const emptyLan: LanInfo = {
 
 export default function App() {
   const [nav, setNav] = useState<NavKey>("capture");
+  const [ssl, setSsl] = useState(true);
   const [status, setStatus] = useState<ProxyStatus>(emptyStatus);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [filter, setFilter] = useState("");
+  const [hostFilter, setHostFilter] = useState<string | null>(null);
+  const [hostQuery, setHostQuery] = useState("");
+  const [protoFilter, setProtoFilter] = useState("全部");
   const [settings, setSettingsState] = useState<AppSettings>(defaultSettings);
   const [rules, setRules] = useState<RuleSet>(emptyRules);
   const [fingerprint, setFingerprint] = useState("");
@@ -153,8 +167,55 @@ export default function App() {
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return sessions;
+    const hq = hostQuery.trim().toLowerCase();
     return sessions.filter((s) => {
+      if (hostFilter && s.host !== hostFilter) return false;
+      if (!hostFilter && hq && !(s.host || "").toLowerCase().includes(hq)) return false;
+      if (protoFilter && protoFilter !== "全部") {
+        const p = (s.protocol || "").toLowerCase();
+        const path = (s.path || "").toLowerCase();
+        const url = (s.url || "").toLowerCase();
+        const ct = ""; // summary 无 content-type，用 url/path/protocol 近似
+        switch (protoFilter) {
+          case "HTTP":
+            if (!(p.includes("http") || url.startsWith("http"))) return false;
+            break;
+          case "WebSocket":
+            if (!(p.includes("ws") || url.startsWith("ws"))) return false;
+            break;
+          case "SSE":
+            if (!(path.includes("sse") || url.includes("event-stream") || p.includes("sse"))) return false;
+            break;
+          case "HTTP1":
+            if (!(p.includes("http/1") || p === "http/1.1" || p === "http/1.0")) return false;
+            break;
+          case "HTTP2":
+            if (!(p.includes("http/2") || p.includes("h2"))) return false;
+            break;
+          case "JSON":
+            if (!(url.includes(".json") || path.endsWith(".json") || path.includes("json"))) return false;
+            break;
+          case "文本":
+            if (!(path.endsWith(".txt") || path.endsWith(".csv") || path.endsWith(".log"))) return false;
+            break;
+          case "HTML":
+            if (!(path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))) return false;
+            break;
+          case "图片":
+            if (!(/\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(url))) return false;
+            break;
+          case "媒体":
+            if (!(/\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(path) || /\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(url))) return false;
+            break;
+          case "二进制":
+            if (!(/\.(bin|dat|wasm|exe|dmg|zip|gz|apk)(\?|$)/i.test(path))) return false;
+            break;
+          default:
+            break;
+        }
+        void ct;
+      }
+      if (!q) return true;
       return (
         s.method.toLowerCase().includes(q) ||
         s.host.toLowerCase().includes(q) ||
@@ -162,10 +223,75 @@ export default function App() {
         s.url.toLowerCase().includes(q) ||
         String(s.status ?? "").includes(q) ||
         s.source.toLowerCase().includes(q) ||
-        (s.process_name || "").toLowerCase().includes(q)
+        (s.process_name || "").toLowerCase().includes(q) ||
+        (s.remote_ip || "").toLowerCase().includes(q)
       );
     });
-  }, [sessions, filter]);
+  }, [sessions, filter, hostFilter, hostQuery, protoFilter]);
+  useEffect(() => {
+    if (nav !== "capture") return;
+    const onKey = (e: KeyboardEvent) => {
+      const meta = e.metaKey || e.ctrlKey;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
+      if (meta && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setCheckedIds(new Set(filtered.map((s) => s.id)));
+      } else if ((e.key === "Backspace" || e.key === "Delete") && checkedIds.size > 0) {
+        e.preventDefault();
+        void (async () => {
+          const ids = [...checkedIds];
+          try {
+            const n = await api.removeSessions(ids);
+            setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
+            setCheckedIds(new Set());
+            if (selectedId && ids.includes(selectedId)) {
+              setSelectedId(null);
+              setDetail(null);
+            }
+            showToast(`已删除 ${n} 条`);
+          } catch (err) {
+            showToast(String(err));
+          }
+        })();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [nav, filtered, checkedIds, selectedId, showToast]);
+
+  useEffect(() => {
+    if (nav !== "capture") return;
+    const onKey = (e: KeyboardEvent) => {
+      const meta = e.metaKey || e.ctrlKey;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
+      if (meta && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setCheckedIds(new Set(filtered.map((s) => s.id)));
+      } else if ((e.key === "Backspace" || e.key === "Delete") && checkedIds.size > 0) {
+        e.preventDefault();
+        void (async () => {
+          const ids = [...checkedIds];
+          try {
+            const n = await api.removeSessions(ids);
+            setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
+            setCheckedIds(new Set());
+            if (selectedId && ids.includes(selectedId)) {
+              setSelectedId(null);
+              setDetail(null);
+            }
+            showToast(`已删除 ${n} 条`);
+          } catch (err) {
+            showToast(String(err));
+          }
+        })();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [nav, filtered, checkedIds, selectedId, showToast]);
+
 
   const onStart = async () => {
     try {
@@ -207,6 +333,7 @@ export default function App() {
       setSelectedId(null);
       setCheckedIds(new Set());
       setDetail(null);
+      setHostFilter(null);
       await refreshStatus();
     } catch (e) {
       showToast(`清空失败: ${e}`);
@@ -225,7 +352,7 @@ export default function App() {
     if (!selectedId) return;
     try {
       const curl = await api.copyAsCurl(selectedId);
-      await navigator.clipboard.writeText(curl);
+      await writeClipboard(curl);
       showToast("cURL 已复制");
     } catch (e) {
       showToast(String(e));
@@ -267,96 +394,272 @@ export default function App() {
     }
   };
 
+
+  const onListContextAction = async (
+    action: string,
+    session: SessionSummary,
+    ids: string[],
+  ) => {
+    const copy = async (text: string, ok = "已复制") => {
+      if (!text) {
+        showToast("无内容可复制");
+        return;
+      }
+      await writeClipboard(text);
+      showToast(ok);
+    };
+
+    try {
+      switch (action) {
+        case "copy_curl": {
+          const parts: string[] = [];
+          for (const id of ids.slice(0, 20)) {
+            parts.push(await api.copyAsCurl(id));
+          }
+          await copy(parts.join("\n\n"), `已复制 ${Math.min(ids.length, 20)} 条 cURL`);
+          break;
+        }
+        case "copy_url":
+          await copy(session.url, "已复制 URL");
+          break;
+        case "copy_host":
+          await copy(session.host, "已复制域名");
+          break;
+        case "copy_path":
+          await copy(session.path || "/", "已复制路径");
+          break;
+        case "copy_remote":
+          await copy(session.remote_ip || "", "已复制服务器IP");
+          break;
+        case "copy_method":
+          await copy(session.method, "已复制方法");
+          break;
+        case "copy_line":
+          await copy(
+            `${session.index}\t${session.method}\t${session.status ?? ""}\t${session.url}`,
+            "已复制行",
+          );
+          break;
+        case "copy_status":
+          await copy(String(session.status ?? ""), "已复制状态码");
+          break;
+        case "copy_req_headers":
+        case "copy_req_body":
+        case "copy_res_headers":
+        case "copy_res_body": {
+          const d = await api.getSession(session.id);
+          if (action === "copy_req_headers") {
+            await copy(
+              (d.req_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n"),
+              "已复制请求头",
+            );
+          } else if (action === "copy_req_body") {
+            await copy(d.req_body_text || "", "已复制请求体");
+          } else if (action === "copy_res_headers") {
+            await copy(
+              (d.res_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n"),
+              "已复制响应头",
+            );
+          } else {
+            await copy(d.res_body_text || "", "已复制响应体");
+          }
+          break;
+        }
+        case "select_all": {
+          setCheckedIds(new Set(filtered.map((s) => s.id)));
+          break;
+        }
+        case "select_invert": {
+          const next = new Set<string>();
+          for (const s of filtered) {
+            if (!checkedIds.has(s.id)) next.add(s.id);
+          }
+          setCheckedIds(next);
+          break;
+        }
+        case "select_same_host": {
+          const next = new Set(
+            filtered.filter((s) => s.host === session.host).map((s) => s.id),
+          );
+          setCheckedIds(next);
+          showToast(`已选相同域名 ${next.size} 条`);
+          break;
+        }
+        case "select_same_path": {
+          const next = new Set(
+            filtered.filter((s) => s.path === session.path).map((s) => s.id),
+          );
+          setCheckedIds(next);
+          showToast(`已选相同路径 ${next.size} 条`);
+          break;
+        }
+        case "select_same_url": {
+          const next = new Set(
+            filtered.filter((s) => s.url === session.url).map((s) => s.id),
+          );
+          setCheckedIds(next);
+          showToast(`已选相同 URL ${next.size} 条`);
+          break;
+        }
+        case "view_open_url": {
+          window.open(session.url, "_blank", "noopener,noreferrer");
+          break;
+        }
+        case "view_focus_host":
+          setHostFilter(session.host);
+          setHostQuery("");
+          showToast(`仅看 ${session.host}`);
+          break;
+        case "view_filter_host":
+          setHostFilter(null);
+          setHostQuery(session.host);
+          showToast(`过滤 ${session.host}`);
+          break;
+        case "export_har": {
+          const path = await api.exportHar(ids);
+          showToast(`HAR 已导出: ${path}`);
+          break;
+        }
+        case "export_curl": {
+          const parts: string[] = [];
+          for (const id of ids.slice(0, 50)) parts.push(await api.copyAsCurl(id));
+          await copy(parts.join("\n\n"), `已复制 ${Math.min(ids.length, 50)} 条 cURL`);
+          break;
+        }
+        case "pin_host": {
+          pinHost(session.host);
+          showToast(`已置顶 ${session.host}`);
+          break;
+        }
+        case "highlight": {
+          setHighlightedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) {
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+            }
+            return next;
+          });
+          showToast("已切换高亮");
+          break;
+        }
+        case "note": {
+          const cur = notes[session.id] || "";
+          const v = window.prompt("添加备注", cur);
+          if (v == null) break;
+          setNotes((prev) => ({ ...prev, [session.id]: v }));
+          showToast(v.trim() ? "备注已保存" : "备注已清空");
+          break;
+        }
+        case "copy_req_res": {
+          const d = await api.getSession(session.id);
+          const req =
+            `${d.method} ${d.url}\n` +
+            (d.req_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
+            (d.req_body_text ? `\n\n${d.req_body_text}` : "");
+          const res =
+            `${d.status ?? ""}\n` +
+            (d.res_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
+            (d.res_body_text ? `\n\n${d.res_body_text}` : "");
+          await copy(`${req}\n\n---\n\n${res}`, "已复制请求+响应");
+          break;
+        }
+        case "delete": {
+          const n = await api.removeSessions(ids);
+          setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
+          setCheckedIds((prev) => {
+            const next = new Set(prev);
+            ids.forEach((id) => next.delete(id));
+            return next;
+          });
+          if (selectedId && ids.includes(selectedId)) {
+            setSelectedId(null);
+            setDetail(null);
+          }
+          showToast(`已删除 ${n} 条`);
+          break;
+        }
+        default:
+          showToast(`暂不支持: ${action}`);
+      }
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
   const copyText = async (text: string) => {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
+    await writeClipboard(text);
     showToast("已复制");
   };
 
   return (
     <div className="pc-shell">
       <Sidebar active={nav} onChange={setNav} running={status.running} />
+      {nav === "capture" && (
+        <DebugSidePanel
+          sessions={sessions}
+          activeHost={hostFilter}
+          onSelectHost={setHostFilter}
+          filter={filter}
+          onFilter={setFilter}
+        />
+      )}
 
       <div className="pc-main">
         {nav === "capture" && (
           <div className="pc-main-body">
-            <Toolbar
+            <DebugToolbar
               status={status}
-              filter={filter}
-              onFilter={setFilter}
+              ssl={ssl}
+              onToggleSsl={() => {
+                setSsl((v) => !v);
+                showToast(ssl ? "已关闭 SSL 解密（仅界面开关）" : "已开启 SSL 解密");
+              }}
+              onToggleSystemProxy={onToggleSystemProxy}
               onStart={onStart}
               onStop={onStop}
-              onToggleSystemProxy={onToggleSystemProxy}
-              onClear={onClear}
               onToggleCapture={onToggleCapture}
-              onExportHar={async () => {
-                try {
-                  // 无选中时导出全部；有选中仅导出选中（更符合调试习惯可再加菜单，这里：按住更简单导出全部）
-                  const path = await api.exportHar();
-                  showToast(`HAR 已导出: ${path}`);
-                } catch (e) {
-                  showToast(`HAR 导出失败: ${e}`);
-                }
-              }}
-              onDiagnose={onDiagnose}
-              onRestoreNetwork={onRestoreNetwork}
-              checkedCount={checkedIds.size}
-              onExportChecked={async () => {
-                if (checkedIds.size === 0) return;
-                try {
-                  const path = await api.exportHar([...checkedIds]);
-                  showToast(`已导出 ${checkedIds.size} 条: ${path}`);
-                } catch (e) {
-                  showToast(String(e));
-                }
-              }}
-              onCopyCheckedCurl={async () => {
-                if (checkedIds.size === 0) return;
-                try {
-                  const ids = [...checkedIds];
-                  const parts: string[] = [];
-                  for (const id of ids.slice(0, 20)) {
-                    parts.push(await api.copyAsCurl(id));
-                  }
-                  const extra =
-                    ids.length > 20
-                      ? `\n# ... 另有 ${ids.length - 20} 条未复制`
-                      : "";
-                  await navigator.clipboard.writeText(parts.join("\n\n") + extra);
-                  showToast(`已复制 ${Math.min(ids.length, 20)} 条 cURL`);
-                } catch (e) {
-                  showToast(String(e));
-                }
-              }}
-              onClearChecked={() => setCheckedIds(new Set())}
+              onClear={onClear}
+              onEdit={() => setNav("settings")}
             />
-            <SplitPane
-              left={
-                <SessionList
-                  sessions={filtered}
-                  selectedId={selectedId}
-                  checkedIds={checkedIds}
-                  onSelect={setSelectedId}
-                  onCheckedChange={setCheckedIds}
-                  autoScroll={settings.auto_scroll}
-                />
-              }
-              right={
-                <SessionDetailView
-                  detail={detail}
-                  onCopyCurl={onCopyCurl}
-                  onExportOne={async () => {
-                    if (!selectedId) return;
-                    try {
-                      const path = await api.exportHar([selectedId]);
-                      showToast(`单条 HAR: ${path}`);
-                    } catch (e) {
-                      showToast(String(e));
-                    }
-                  }}
-                />
-              }
+            <DebugSubBar
+              count={filtered.length}
+              proto={protoFilter}
+              onProto={setProtoFilter}
+              onAdd={() => showToast("暂不支持多标签")}
             />
+            <div className="pc-capture-list-pane">
+              <SplitPane
+                left={
+                  <SessionList
+                    sessions={filtered}
+                    selectedId={selectedId}
+                    checkedIds={checkedIds}
+                    onSelect={setSelectedId}
+                    onCheckedChange={setCheckedIds}
+                    autoScroll={settings.auto_scroll}
+                    highlightedIds={highlightedIds}
+                    onContextAction={onListContextAction}
+                  />
+                }
+                right={
+                  <SessionDetailView
+                    detail={detail}
+                    onCopyCurl={onCopyCurl}
+                    onExportOne={async () => {
+                      if (!selectedId) return;
+                      try {
+                        const path = await api.exportHar([selectedId]);
+                        showToast(`单条 HAR: ${path}`);
+                      } catch (e) {
+                        showToast(String(e));
+                      }
+                    }}
+                  />
+                }
+              />
+            </div>
           </div>
         )}
 
@@ -500,20 +803,25 @@ export default function App() {
               }`}
             />
             {status.running
-              ? `Listening ${status.listen_addr}:${status.port}`
+              ? `Proxying on ${status.lan_ips?.[0] || status.listen_addr}:${status.port}`
               : "Idle"}
           </span>
           <span className="text-ink-dim">·</span>
-          <span>{status.system_proxy ? "System Proxy ON" : "System Proxy OFF"}</span>
+          <span>{status.system_proxy ? "系统代理 ON" : "系统代理 OFF"}</span>
           <span className="text-ink-dim">·</span>
-          <span className="tabular-nums">{status.session_count} sessions</span>
-          {status.lan_ips?.[0] ? (
+          <span className="tabular-nums">
+            共 {filtered.length}/{status.session_count} 项
+            {checkedIds.size > 0 ? `（选择 ${checkedIds.size} 项）` : ""}
+          </span>
+          {hostFilter ? (
             <>
               <span className="text-ink-dim">·</span>
-              <span className="font-mono">{status.lan_ips[0]}</span>
+              <span className="font-mono truncate max-w-[220px]" title={hostFilter}>
+                {hostFilter}
+              </span>
             </>
           ) : null}
-          <span className="ml-auto text-ink-dim">PulseCap · MITM</span>
+          <span className="ml-auto text-ink-dim">PulseCap</span>
         </div>
       </div>
 

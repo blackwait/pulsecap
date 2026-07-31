@@ -43,8 +43,9 @@ export interface SessionDetail extends SessionSummary {
   res_body_text?: string | null;
   req_body_truncated: boolean;
   res_body_truncated: boolean;
-  req_body_bytes?: number[] | null;
-  res_body_bytes?: number[] | null;
+  /** 二进制正文的 base64（文本正文时为 null） */
+  req_body_b64?: string | null;
+  res_body_b64?: string | null;
 }
 
 export interface ProxyStatus {
