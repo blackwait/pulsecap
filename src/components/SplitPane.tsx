@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-/** 水平可拖拽分栏（左主列表 + 右检查器），对齐 Reqable 调试台 */
+/** 水平可拖拽分栏（左主列表 + 右检查器），PulseCap 调试台分栏 */
 export function SplitPane(props: {
   left: ReactNode;
   right: ReactNode;

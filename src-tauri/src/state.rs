@@ -3,7 +3,12 @@ use crate::cert::CertAuthority;
 use crate::rules::RuleEngine;
 use crate::store::SessionStore;
 use crate::sys_proxy::SystemProxyController;
-use parking_lot::Mutex;
+use crate::workspace::http_client::ExecRegistry;
+use crate::workspace::mock_server::MockServerRegistry;
+use crate::workspace::runner::RunnerRegistry;
+use crate::workspace::store::WorkspaceStore;
+use parking_lot::{Mutex, RwLock};
+use reqwest::cookie::Jar;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,16 +65,33 @@ pub struct AppState {
     pub shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub app_dir: PathBuf,
     pub settings_path: PathBuf,
+    /// 工作台（Postman 能力）数据
+    pub workspace: Arc<WorkspaceStore>,
+    /// 在跑的工作台请求，支撑取消
+    pub exec_registry: Arc<ExecRegistry>,
+    /// Collection Runner 的执行状态与当前子请求。
+    pub runner_registry: Arc<RunnerRegistry>,
+    /// 本地集合 Mock Server 与请求日志。
+    pub mock_registry: Arc<MockServerRegistry>,
+    /// 工作台请求共享的 Cookie 罐子，实现登录态跨请求保持
+    pub cookie_jar: RwLock<Arc<Jar>>,
+    /// IDEA 插件配对 token，仅存本机应用数据目录。
+    pub pcas_token: String,
+    pub pcas_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
 }
 
 impl AppState {
-    pub fn new(app_dir: PathBuf, ca: CertAuthority) -> Self {
+    pub fn new(app_dir: PathBuf, ca: CertAuthority) -> anyhow::Result<Self> {
         let settings_path = app_dir.join("settings.json");
         let rules_path = app_dir.join("rules.json");
+        let workspace_path = app_dir.join("workspace.json");
         let settings = load_settings(&settings_path).unwrap_or_default();
         let store = SessionStore::new(settings.max_sessions, settings.body_limit_bytes);
         let rules = RuleEngine::load_or_default(rules_path);
-        Self {
+        let workspace = WorkspaceStore::load_or_default(workspace_path)?;
+        let cookie_jar = build_cookie_jar(&workspace.list_cookies()?)?;
+        let pcas_token = crate::pcas_server::load_or_create_token(&app_dir)?;
+        Ok(Self {
             settings: Mutex::new(settings),
             store: Arc::new(store),
             ca: Arc::new(ca),
@@ -81,7 +103,14 @@ impl AppState {
             shutdown_tx: Mutex::new(None),
             app_dir,
             settings_path,
-        }
+            workspace: Arc::new(workspace),
+            exec_registry: Arc::new(ExecRegistry::default()),
+            runner_registry: Arc::new(RunnerRegistry::default()),
+            mock_registry: Arc::new(MockServerRegistry::default()),
+            cookie_jar: RwLock::new(cookie_jar),
+            pcas_token,
+            pcas_shutdown_tx: Mutex::new(None),
+        })
     }
 
     pub fn is_running(&self) -> bool {
@@ -113,10 +142,45 @@ impl AppState {
         let s = self.settings.lock().clone();
         let text = serde_json::to_string_pretty(&s)?;
         std::fs::write(&self.settings_path, text)?;
-        self.store
-            .set_limits(s.max_sessions, s.body_limit_bytes);
+        self.store.set_limits(s.max_sessions, s.body_limit_bytes);
         Ok(())
     }
+
+    pub fn refresh_cookie_jar(&self) -> anyhow::Result<()> {
+        *self.cookie_jar.write() = build_cookie_jar(&self.workspace.list_cookies()?)?;
+        Ok(())
+    }
+}
+
+fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow::Result<Arc<Jar>> {
+    let jar = Jar::default();
+    for cookie in cookies.iter().filter(|cookie| cookie.enabled) {
+        let scheme = if cookie.secure { "https" } else { "http" };
+        let url = url::Url::parse(&format!(
+            "{scheme}://{}{}",
+            cookie.domain.trim_start_matches('.'),
+            cookie.path
+        ))?;
+        let mut text = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
+        if !cookie.host_only {
+            text.push_str(&format!("; Domain={}", cookie.domain));
+        }
+        if let Some(expires) = cookie.expires.as_deref().filter(|value| !value.is_empty()) {
+            if expires.to_ascii_lowercase().starts_with("max-age=") {
+                text.push_str(&format!("; {expires}"));
+            } else {
+                text.push_str(&format!("; Expires={expires}"));
+            }
+        }
+        if cookie.http_only {
+            text.push_str("; HttpOnly");
+        }
+        if cookie.secure {
+            text.push_str("; Secure");
+        }
+        jar.add_cookie_str(&text, &url);
+    }
+    Ok(Arc::new(jar))
 }
 
 fn load_settings(path: &PathBuf) -> Option<AppSettings> {

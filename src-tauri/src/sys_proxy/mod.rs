@@ -133,7 +133,8 @@ impl SystemProxyController {
         // 再扫一遍：若 Wi-Fi 仍指向常见抓包端口且无监听，强制 off
         if let Ok(service) = primary_network_service() {
             if let Ok(cur) = read_snapshot(&service) {
-                if looks_like_pulsecap(&cur) && !port_is_listening(cur.web_port.parse().unwrap_or(0))
+                if looks_like_pulsecap(&cur)
+                    && !port_is_listening(cur.web_port.parse().unwrap_or(0))
                 {
                     let _ = run_networksetup(&["-setwebproxystate", &service, "off"]);
                     let _ = run_networksetup(&["-setsecurewebproxystate", &service, "off"]);
@@ -156,8 +157,7 @@ impl SystemProxyController {
             current
                 .as_ref()
                 .map(|c| {
-                    looks_like_pulsecap(c)
-                        && !port_is_listening(c.web_port.parse().unwrap_or(0))
+                    looks_like_pulsecap(c) && !port_is_listening(c.web_port.parse().unwrap_or(0))
                 })
                 .unwrap_or(false)
         };
@@ -291,12 +291,7 @@ fn restore_snapshot(snap: &ProxySnapshot) -> Result<()> {
         if snap.web_server == snap.owned_host && snap.web_port == snap.owned_port.to_string() {
             run_networksetup(&["-setwebproxystate", &service, "off"])?;
         } else {
-            run_networksetup(&[
-                "-setwebproxy",
-                &service,
-                &snap.web_server,
-                &snap.web_port,
-            ])?;
+            run_networksetup(&["-setwebproxy", &service, &snap.web_server, &snap.web_port])?;
             run_networksetup(&["-setwebproxystate", &service, "on"])?;
         }
     } else {

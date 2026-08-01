@@ -4,43 +4,43 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Reqable-aligned neutral gray dark theme
+        // Ivory Workbench theme
         surface: {
-          0: "#2b2b2b",
-          1: "#323232",
-          2: "#3a3a3a",
-          3: "#424242",
-          4: "#4a4a4a",
-          5: "#555555",
+          0: "#fffdf8",
+          1: "#fffaf2",
+          2: "#fff7ec",
+          3: "#f4eadc",
+          4: "#ead9c0",
+          5: "#dfcdb5",
         },
         line: {
-          DEFAULT: "#4a4a4a",
-          soft: "#3d3d3d",
-          strong: "#5a5a5a",
+          DEFAULT: "#e3d4be",
+          soft: "#eee2d2",
+          strong: "#d8c3a6",
         },
         accent: {
-          DEFAULT: "#4ea1d3",
-          soft: "#3d8ab8",
-          dim: "rgba(78,161,211,0.16)",
-          glow: "rgba(78,161,211,0.35)",
+          DEFAULT: "#9a6a22",
+          soft: "#caa66d",
+          dim: "rgba(154,106,34,0.14)",
+          glow: "rgba(154,106,34,0.24)",
         },
         run: {
-          DEFAULT: "#3dd68c",
-          dim: "rgba(61,214,140,0.14)",
+          DEFAULT: "#2f8f5b",
+          dim: "rgba(47,143,91,0.12)",
         },
         ink: {
-          primary: "#e8e8e8",
-          secondary: "#c8c8c8",
-          muted: "#a0a0a0",
-          faint: "#8a8a8a",
-          dim: "#6e6e6e",
+          primary: "#16120d",
+          secondary: "#2c251d",
+          muted: "#655848",
+          faint: "#817262",
+          dim: "#a39482",
         },
       },
       fontFamily: {
         sans: [
-          "Inter",
-          "SF Pro Text",
+          "IBM Plex Sans",
           "PingFang SC",
+          "Microsoft YaHei",
           "Segoe UI",
           "system-ui",
           "sans-serif",
@@ -59,9 +59,9 @@ export default {
         micro: ["11px", { lineHeight: "15px" }],
       },
       boxShadow: {
-        panel: "0 0 0 1px rgba(0,0,0,0.35), 0 8px 24px rgba(0,0,0,0.28)",
-        float: "0 12px 40px rgba(0,0,0,0.45)",
-        inset: "inset 0 1px 0 rgba(255,255,255,0.03)",
+        panel: "0 0 0 1px rgba(87,64,35,0.08), 0 10px 28px rgba(87,64,35,0.08)",
+        float: "0 18px 45px rgba(87,64,35,0.16)",
+        inset: "inset 0 1px 0 rgba(255,255,255,0.82)",
       },
       transitionTimingFunction: {
         soft: "cubic-bezier(0.16, 1, 0.3, 1)",

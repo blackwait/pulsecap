@@ -16,7 +16,10 @@ pub fn get_proxy_status(state: State<Arc<AppState>>) -> ProxyStatus {
 }
 
 #[tauri::command]
-pub async fn start_proxy(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<ProxyStatus, String> {
+pub async fn start_proxy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
     if state.is_running() {
         return Ok(state.status());
     }
@@ -41,7 +44,12 @@ pub async fn start_proxy(app: AppHandle, state: State<'_, Arc<AppState>>) -> Res
             break;
         }
         // if task finished without running, bind failed
-        let finished = state.proxy_handle.lock().as_ref().map(|h| h.is_finished()).unwrap_or(true);
+        let finished = state
+            .proxy_handle
+            .lock()
+            .as_ref()
+            .map(|h| h.is_finished())
+            .unwrap_or(true);
         if finished && !state.is_running() {
             return Err("代理启动失败，请检查端口是否被占用".into());
         }
@@ -55,7 +63,10 @@ pub async fn start_proxy(app: AppHandle, state: State<'_, Arc<AppState>>) -> Res
 }
 
 #[tauri::command]
-pub async fn stop_proxy(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<ProxyStatus, String> {
+pub async fn stop_proxy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
     {
         // 停止抓包时无条件恢复，避免 UI 状态不同步导致代理残留
         state.sys_proxy.lock().force_restore_on_exit();
@@ -75,7 +86,10 @@ pub async fn stop_proxy(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resu
 }
 
 #[tauri::command]
-pub fn enable_system_proxy(app: AppHandle, state: State<Arc<AppState>>) -> Result<ProxyStatus, String> {
+pub fn enable_system_proxy(
+    app: AppHandle,
+    state: State<Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
     if !state.is_running() {
         return Err("请先开始抓包".into());
     }
@@ -91,7 +105,10 @@ pub fn enable_system_proxy(app: AppHandle, state: State<Arc<AppState>>) -> Resul
 }
 
 #[tauri::command]
-pub fn disable_system_proxy(app: AppHandle, state: State<Arc<AppState>>) -> Result<ProxyStatus, String> {
+pub fn disable_system_proxy(
+    app: AppHandle,
+    state: State<Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
     state
         .sys_proxy
         .lock()
@@ -104,7 +121,10 @@ pub fn disable_system_proxy(app: AppHandle, state: State<Arc<AppState>>) -> Resu
 
 /// 紧急恢复：无论 UI 状态如何，都尝试关掉我们留下的系统代理
 #[tauri::command]
-pub fn restore_system_proxy_safe(app: AppHandle, state: State<Arc<AppState>>) -> Result<ProxyStatus, String> {
+pub fn restore_system_proxy_safe(
+    app: AppHandle,
+    state: State<Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
     state.sys_proxy.lock().force_restore_on_exit();
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
@@ -118,7 +138,10 @@ pub fn list_sessions(state: State<Arc<AppState>>) -> Vec<crate::store::SessionSu
 
 #[tauri::command]
 pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDetail, String> {
-    state.store.get(&id).ok_or_else(|| "session not found".into())
+    state
+        .store
+        .get(&id)
+        .ok_or_else(|| "session not found".into())
 }
 
 #[tauri::command]
@@ -157,7 +180,10 @@ pub fn get_settings(state: State<Arc<AppState>>) -> AppSettings {
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<Arc<AppState>>, settings: AppSettings) -> Result<AppSettings, String> {
+pub fn set_settings(
+    state: State<Arc<AppState>>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
     *state.settings.lock() = settings.clone();
     state.save_settings().map_err(|e| e.to_string())?;
     Ok(settings)
@@ -224,7 +250,9 @@ pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     let dir = state.ca.cert_dir.display().to_string();
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(&state.ca.cert_dir).spawn();
+        let _ = std::process::Command::new("open")
+            .arg(&state.ca.cert_dir)
+            .spawn();
     }
     Ok(dir)
 }
@@ -256,7 +284,10 @@ pub fn get_lan_info(state: State<Arc<AppState>>) -> LanInfo {
 
 #[tauri::command]
 pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, String> {
-    let detail = state.store.get(&id).ok_or_else(|| "session not found".to_string())?;
+    let detail = state
+        .store
+        .get(&id)
+        .ok_or_else(|| "session not found".to_string())?;
     let mut cmd = format!("curl -X {} '{}'", detail.method, detail.url);
     for h in &detail.req_headers {
         let name = h.name.to_ascii_lowercase();
@@ -292,10 +323,7 @@ pub fn save_rules(
 }
 
 #[tauri::command]
-pub fn export_har(
-    state: State<Arc<AppState>>,
-    ids: Option<Vec<String>>,
-) -> Result<String, String> {
+pub fn export_har(state: State<Arc<AppState>>, ids: Option<Vec<String>>) -> Result<String, String> {
     let har_json = har::export_har(&state.store, ids);
     let text = serde_json::to_string_pretty(&har_json).map_err(|e| e.to_string())?;
     let path = state

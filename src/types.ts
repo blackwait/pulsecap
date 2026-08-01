@@ -1,4 +1,10 @@
-export type NavKey = "capture" | "cert" | "device" | "rules" | "settings";
+export type NavKey =
+  | "capture"
+  | "workspace"
+  | "cert"
+  | "device"
+  | "rules"
+  | "settings";
 
 export type TrafficSource = "local" | "android" | "unknown";
 

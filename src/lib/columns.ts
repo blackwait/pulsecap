@@ -21,7 +21,7 @@ export interface ColumnDef {
   mandatory?: boolean;
 }
 
-/** 对齐 Reqable 列表头：方法/状态码/主机/路径/应用程序/服务器IP/时长/大小 */
+/** PulseCap 抓包列表头：方法/状态码/主机/路径/应用程序/服务器IP/时长/大小 */
 export const ALL_COLUMNS: ColumnDef[] = [
   { key: "index", label: "#", defaultWidth: 40, minWidth: 32, mandatory: true },
   { key: "method", label: "方法", defaultWidth: 58, minWidth: 48, mandatory: true },

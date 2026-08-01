@@ -1,0 +1,79 @@
+package com.pulsecap.intellij.parser
+
+import com.intellij.psi.*
+import com.intellij.psi.util.TypeConversionUtil
+
+internal object PsiSupport {
+    fun PsiModifierListOwner.annotation(vararg qualifiedNames: String): PsiAnnotation? =
+        modifierList?.annotations?.firstOrNull { it.qualifiedName in qualifiedNames }
+
+    fun PsiModifierListOwner.hasAnnotation(vararg qualifiedNames: String): Boolean =
+        annotation(*qualifiedNames) != null
+
+    fun stringValue(annotation: PsiAnnotation, name: String = "value"): String? {
+        val value = annotation.findAttributeValue(name) ?: return null
+        return constant(value)?.toString()
+            ?.takeUnless { it.contains(SPRING_DEFAULT_MARKER) }
+    }
+
+    fun stringValues(annotation: PsiAnnotation, vararg names: String): List<String> {
+        val value = names.firstNotNullOfOrNull(annotation::findDeclaredAttributeValue)
+            ?: names.firstNotNullOfOrNull(annotation::findAttributeValue)
+            ?: return emptyList()
+        return memberValues(value).mapNotNull { constant(it)?.toString() }
+    }
+
+    fun booleanValue(annotation: PsiAnnotation, name: String, fallback: Boolean): Boolean =
+        (annotation.findAttributeValue(name)?.let(::constant) as? Boolean) ?: fallback
+
+    fun constant(value: PsiAnnotationMemberValue): Any? = when (value) {
+        is PsiClassObjectAccessExpression -> value.operand.type.canonicalText
+        else -> JavaPsiFacade.getInstance(value.project)
+            .constantEvaluationHelper
+            .computeConstantExpression(value)
+    }
+
+    private fun memberValues(value: PsiAnnotationMemberValue): List<PsiAnnotationMemberValue> =
+        if (value is PsiArrayInitializerMemberValue) value.initializers.toList() else listOf(value)
+
+    fun erasedCanonicalType(type: PsiType): String {
+        if (type is PsiEllipsisType) {
+            return erasedCanonicalType(type.componentType) + "[]"
+        }
+        return TypeConversionUtil.erasure(type).canonicalText
+    }
+
+    fun javaRef(method: PsiMethod): String {
+        val owner = method.containingClass?.qualifiedName ?: method.containingClass?.name.orEmpty()
+        val parameters = method.parameterList.parameters.joinToString(",") {
+            erasedCanonicalType(it.type)
+        }
+        return "$owner#${method.name}($parameters)"
+    }
+
+    fun docText(owner: PsiDocCommentOwner): String {
+        val elements = owner.docComment?.descriptionElements ?: return ""
+        return elements.joinToString(" ") { it.text }
+            .replace(Regex("<[^>]+>"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    fun docFirstLine(owner: PsiDocCommentOwner): String = docText(owner)
+        .lineSequence()
+        .firstOrNull()
+        ?.substringBefore('.')
+        ?.trim()
+        .orEmpty()
+
+    fun sourceLine(element: PsiElement): Int {
+        val document = PsiDocumentManager.getInstance(element.project)
+            .getDocument(element.containingFile) ?: return 1
+        return document.getLineNumber(element.textOffset) + 1
+    }
+
+    fun simpleName(annotation: PsiAnnotation): String =
+        annotation.qualifiedName?.substringAfterLast('.') ?: annotation.nameReferenceElement?.referenceName.orEmpty()
+
+    private const val SPRING_DEFAULT_MARKER = '\uE000'
+}

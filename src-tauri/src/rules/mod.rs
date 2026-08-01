@@ -146,11 +146,7 @@ impl RuleEngine {
         out
     }
 
-    pub fn apply_response_headers(
-        &self,
-        url: &str,
-        headers: &mut Vec<crate::store::HeaderPair>,
-    ) {
+    pub fn apply_response_headers(&self, url: &str, headers: &mut Vec<crate::store::HeaderPair>) {
         let g = self.inner.read();
         for rule in g.rewrites.iter().filter(|r| r.enabled) {
             if rule.match_url.is_empty() || url.contains(&rule.match_url) {
@@ -173,4 +169,3 @@ impl RuleEngine {
         }
     }
 }
-

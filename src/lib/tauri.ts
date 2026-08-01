@@ -281,3 +281,433 @@ export function onProxyError(handler: (msg: string) => void): Promise<UnlistenFn
 }
 
 export { isTauri };
+
+/* ============================================================
+ * 工作台（Postman 能力）
+ * ==========================================================*/
+import type {
+  ApiItem,
+  AuthSpec,
+  Collection,
+  CodeSnippet,
+  Environment,
+  EnvVar,
+  FolderItem,
+  HistoryEntry,
+  ImportResult,
+  PcasApplyResult,
+  PcasDiffSummary,
+  PcasDocument,
+  PcasServerConfig,
+  RequestSpec,
+  ResponseResult,
+  RunnerConfig,
+  RunnerProgress,
+  RunnerReport,
+  SessionImportResult,
+  SessionMatchResult,
+  SourceOpenResult,
+  StoredCookie,
+  WorkspaceTree,
+  WorkspaceProject,
+  GrpcSchema,
+  GrpcSpec,
+  MqttSpec,
+  ProtoSource,
+  ProtocolResult,
+  SseSpec,
+  WebSocketSpec,
+  WorkspaceReplaceResult,
+  WorkspaceSearchMatch,
+  MockRequestLog,
+  MockServerConfig,
+  MockServerStatus,
+} from "../workspaceTypes";
+import { emptyTree } from "../workspaceTypes";
+
+export async function wsGetTree(): Promise<WorkspaceTree> {
+  if (!isTauri()) return emptyTree;
+  return call("ws_get_tree");
+}
+
+export async function wsSearchWorkspace(
+  query: string,
+  collectionId?: string | null,
+  caseSensitive = false,
+): Promise<WorkspaceSearchMatch[]> {
+  return call("ws_search_workspace", {
+    query,
+    collectionId: collectionId ?? null,
+    caseSensitive,
+  });
+}
+
+export async function wsReplaceWorkspace(
+  query: string,
+  replacement: string,
+  collectionId?: string | null,
+  caseSensitive = false,
+): Promise<WorkspaceReplaceResult> {
+  return call("ws_replace_workspace", {
+    query,
+    replacement,
+    collectionId: collectionId ?? null,
+    caseSensitive,
+  });
+}
+
+export async function wsExportWorkspaceBackup(collectionId: string): Promise<string> {
+  return call("ws_export_workspace_backup", { collectionId });
+}
+
+export async function wsImportWorkspaceBackup(content: string): Promise<string> {
+  return call("ws_import_workspace_backup", { content });
+}
+
+export async function wsStartMockServer(config: MockServerConfig): Promise<MockServerStatus> {
+  return call("ws_start_mock_server", { config });
+}
+
+export async function wsStopMockServer(): Promise<boolean> {
+  return call("ws_stop_mock_server");
+}
+
+export async function wsGetMockStatus(): Promise<MockServerStatus> {
+  return call("ws_get_mock_status");
+}
+
+export async function wsListMockLogs(): Promise<MockRequestLog[]> {
+  return call("ws_list_mock_logs");
+}
+
+export async function wsClearMockLogs(): Promise<number> {
+  return call("ws_clear_mock_logs");
+}
+
+export async function wsExportCollectionDocs(
+  collectionId: string,
+  format: "markdown" | "html",
+): Promise<string> {
+  return call("ws_export_collection_docs", { collectionId, format });
+}
+
+export async function wsImportContent(
+  fileName: string,
+  content: string,
+  format = "auto",
+): Promise<ImportResult> {
+  return call("ws_import_content", { fileName, content, format });
+}
+
+export async function wsImportCurl(
+  content: string,
+  collectionId?: string | null,
+): Promise<ImportResult> {
+  return call("ws_import_curl", { content, collectionId: collectionId ?? null });
+}
+
+export async function wsExportCollection(
+  collectionId: string,
+  format: "postman" | "openapi",
+): Promise<string> {
+  return call("ws_export_collection", { collectionId, format });
+}
+
+export async function wsExportRequest(apiId: string, format: "curl"): Promise<string> {
+  return call("ws_export_request", { apiId, format });
+}
+
+export async function wsGenerateCodeSnippets(apiId: string): Promise<CodeSnippet[]> {
+  return call("ws_generate_code_snippets", { apiId });
+}
+
+export async function wsSessionsToRequests(
+  sessionIds: string[],
+  collectionId?: string | null,
+): Promise<SessionImportResult> {
+  return call("ws_sessions_to_requests", {
+    sessionIds,
+    collectionId: collectionId ?? null,
+  });
+}
+
+export async function wsMatchSessionToApi(sessionId: string): Promise<SessionMatchResult> {
+  return call("ws_match_session_to_api", { sessionId });
+}
+
+export async function wsGetApi(id: string): Promise<ApiItem> {
+  return call("ws_get_api", { id });
+}
+
+export async function wsCreateProject(name: string): Promise<WorkspaceProject> {
+  return call("ws_create_project", { name });
+}
+
+export async function wsRenameProject(id: string, name: string): Promise<void> {
+  return call("ws_rename_project", { id, name });
+}
+
+export async function wsDeleteProject(id: string): Promise<void> {
+  return call("ws_delete_project", { id });
+}
+
+export async function wsCreateCollection(
+  name: string,
+  projectId?: string | null,
+): Promise<Collection> {
+  return call("ws_create_collection", { name, projectId: projectId ?? null });
+}
+
+export async function wsRenameCollection(id: string, name: string): Promise<void> {
+  return call("ws_rename_collection", { id, name });
+}
+
+export async function wsSaveCollection(collection: Collection): Promise<Collection> {
+  return call("ws_save_collection", { collection });
+}
+
+export async function wsDeleteCollection(id: string): Promise<void> {
+  return call("ws_delete_collection", { id });
+}
+
+export async function wsCreateFolder(
+  collectionId: string,
+  parentId: string | null,
+  name: string,
+): Promise<FolderItem> {
+  return call("ws_create_folder", { collectionId, parentId, name });
+}
+
+export async function wsRenameFolder(id: string, name: string): Promise<void> {
+  return call("ws_rename_folder", { id, name });
+}
+
+export async function wsDeleteFolder(id: string): Promise<void> {
+  return call("ws_delete_folder", { id });
+}
+
+export async function wsCreateApi(
+  collectionId: string,
+  folderId: string | null,
+  name: string,
+): Promise<ApiItem> {
+  return call("ws_create_api", { collectionId, folderId, name });
+}
+
+export async function wsSaveApi(api: ApiItem): Promise<ApiItem> {
+  return call("ws_save_api", { api });
+}
+
+export async function wsDeleteApis(ids: string[]): Promise<number> {
+  return call("ws_delete_apis", { ids });
+}
+
+export async function wsMoveApi(
+  id: string,
+  collectionId: string,
+  folderId: string | null,
+  targetIndex: number,
+): Promise<void> {
+  return call("ws_move_api", { id, collectionId, folderId, targetIndex });
+}
+
+export async function wsMoveFolder(
+  id: string,
+  collectionId: string,
+  parentId: string | null,
+  targetIndex: number,
+): Promise<void> {
+  return call("ws_move_folder", { id, collectionId, parentId, targetIndex });
+}
+
+export async function wsDuplicateApi(
+  id: string,
+  collectionId?: string | null,
+  folderId?: string | null,
+): Promise<ApiItem> {
+  return call("ws_duplicate_api", {
+    id,
+    collectionId: collectionId ?? null,
+    folderId: folderId ?? null,
+  });
+}
+
+export async function wsDuplicateFolder(
+  id: string,
+  collectionId?: string | null,
+  parentId?: string | null,
+): Promise<FolderItem> {
+  return call("ws_duplicate_folder", {
+    id,
+    collectionId: collectionId ?? null,
+    parentId: parentId ?? null,
+  });
+}
+
+export async function wsDuplicateCollection(id: string): Promise<Collection> {
+  return call("ws_duplicate_collection", { id });
+}
+
+export async function wsSaveEnvironment(env: Environment): Promise<Environment> {
+  return call("ws_save_environment", { env });
+}
+
+export async function wsDeleteEnvironment(id: string): Promise<void> {
+  return call("ws_delete_environment", { id });
+}
+
+export async function wsSetActiveEnv(id: string | null): Promise<void> {
+  return call("ws_set_active_env", { id });
+}
+
+export async function wsSaveGlobals(globals: EnvVar[]): Promise<void> {
+  return call("ws_save_globals", { globals });
+}
+
+export async function wsResolveVars(
+  collectionId?: string | null,
+): Promise<Record<string, string>> {
+  if (!isTauri()) return {};
+  return call("ws_resolve_vars", { collectionId: collectionId ?? null });
+}
+
+export async function wsListHistory(query = "", limit = 200): Promise<HistoryEntry[]> {
+  if (!isTauri()) return [];
+  return call("ws_list_history", { query, limit });
+}
+
+export async function wsClearHistory(): Promise<number> {
+  return call("ws_clear_history");
+}
+
+export async function wsListCookies(): Promise<StoredCookie[]> {
+  if (!isTauri()) return [];
+  return call("ws_list_cookies");
+}
+
+export async function wsSaveCookie(cookie: StoredCookie): Promise<StoredCookie> {
+  return call("ws_save_cookie", { cookie });
+}
+
+export async function wsDeleteCookie(id: string): Promise<void> {
+  return call("ws_delete_cookie", { id });
+}
+
+export async function wsClearCookies(): Promise<number> {
+  return call("ws_clear_cookies");
+}
+
+export async function wsGetPcasConfig(): Promise<PcasServerConfig> {
+  return call("ws_get_pcas_config");
+}
+
+export async function wsPreviewPcasImport(document: PcasDocument): Promise<PcasDiffSummary> {
+  return call("ws_preview_pcas_import", { document });
+}
+
+export async function wsApplyPcasImport(
+  document: PcasDocument,
+  selectedJavaRefs?: string[] | null,
+): Promise<PcasApplyResult> {
+  return call("ws_apply_pcas_import", {
+    request: { document, selected_java_refs: selectedJavaRefs ?? null },
+  });
+}
+
+export async function wsOpenSource(apiId: string): Promise<SourceOpenResult> {
+  return call("ws_open_source", { apiId });
+}
+
+export function onPcasImported(
+  handler: (result: PcasApplyResult) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return Promise.resolve(() => undefined);
+  return listen<PcasApplyResult>("pcas://imported", (event) => handler(event.payload));
+}
+
+export async function wsSendRequest(
+  spec: RequestSpec,
+  collectionId?: string | null,
+  apiId?: string | null,
+): Promise<ResponseResult> {
+  return call("ws_send_request", {
+    spec,
+    collectionId: collectionId ?? null,
+    apiId: apiId ?? null,
+  });
+}
+
+export async function wsOAuth2Authorize(
+  flowId: string,
+  auth: AuthSpec,
+  timeoutSecs = 180,
+): Promise<AuthSpec> {
+  return call("ws_oauth2_authorize", { flowId, auth, timeoutSecs });
+}
+
+export async function wsOAuth2Acquire(auth: AuthSpec): Promise<AuthSpec> {
+  return call("ws_oauth2_acquire", { auth });
+}
+
+export async function wsOAuth2Refresh(auth: AuthSpec): Promise<AuthSpec> {
+  return call("ws_oauth2_refresh", { auth });
+}
+
+export async function wsOAuth2Cancel(flowId: string): Promise<boolean> {
+  return call("ws_oauth2_cancel", { flowId });
+}
+
+export async function wsCancelRequest(execId: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return call("ws_cancel_request", { execId });
+}
+
+export async function wsRunCollection(config: RunnerConfig): Promise<RunnerReport> {
+  return call("ws_run_collection", { config });
+}
+
+export async function wsCancelRunner(runId: string): Promise<boolean> {
+  return call("ws_cancel_runner", { runId });
+}
+
+export async function wsExportRunnerReport(
+  report: RunnerReport,
+  format: "json" | "html",
+): Promise<string> {
+  return call("ws_export_runner_report", { report, format });
+}
+
+export async function wsRunnerCliCommand(config: RunnerConfig): Promise<string> {
+  return call("ws_runner_cli_command", { config });
+}
+
+export function onRunnerProgress(
+  handler: (progress: RunnerProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return Promise.resolve(() => undefined);
+  return listen<RunnerProgress>("workspace://runner-progress", (event) => handler(event.payload));
+}
+
+export async function wsProtocolWebSocket(spec: WebSocketSpec): Promise<ProtocolResult> {
+  return call("ws_protocol_websocket", { spec });
+}
+
+export async function wsProtocolSse(spec: SseSpec): Promise<ProtocolResult> {
+  return call("ws_protocol_sse", { spec });
+}
+
+export async function wsProtocolMqtt(spec: MqttSpec): Promise<ProtocolResult> {
+  return call("ws_protocol_mqtt", { spec });
+}
+
+export async function wsProtocolGrpc(spec: GrpcSpec): Promise<ProtocolResult> {
+  return call("ws_protocol_grpc", { spec });
+}
+
+export async function wsGrpcImportProto(sources: ProtoSource[]): Promise<GrpcSchema> {
+  return call("ws_grpc_import_proto", { sources });
+}
+
+export async function wsGrpcReflect(endpoint: string, timeoutMs = 10_000): Promise<GrpcSchema> {
+  return call("ws_grpc_reflect", { endpoint, timeoutMs });
+}

@@ -4,6 +4,7 @@ version = "0.2.1"
 description = "PulseCap - MITM packet capture tool"
 authors = ["PulseCap"]
 edition = "2021"
+default-run = "pulsecap"
 
 [lib]
 name = "pulsecap_lib"
@@ -17,6 +18,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "1"
@@ -44,6 +46,34 @@ hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "loggin
 rustls-pki-types = "1"
 webpki-roots = "1"
 tauri-plugin-clipboard-manager = "2.3.2"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "multipart",
+    "gzip",
+    "brotli",
+    "deflate",
+    "cookies",
+    "stream",
+    "charset",
+    "http2",
+] }
+url = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+boa_engine = { version = "0.21.1", default-features = false }
+csv = "1"
+md-5 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+ntlmssp = "0.1"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+rumqttc = { version = "0.24", default-features = false, features = ["use-rustls"] }
+tonic = { version = "0.12", features = ["transport", "tls", "tls-roots"] }
+tonic-reflection = "0.12"
+prost-types = "0.13"
+prost = "0.13"
+prost-reflect = { version = "0.14", features = ["serde"] }
+protox = "0.7"
+regex = "1"
 
 [profile.release]
 panic = "abort"

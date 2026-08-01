@@ -1,11 +1,14 @@
 mod cert;
 mod commands;
 mod har;
+mod pcas_server;
 mod proxy;
 mod rules;
 mod state;
 mod store;
 mod sys_proxy;
+mod workspace;
+mod workspace_commands;
 
 use crate::cert::CertAuthority;
 use crate::state::AppState;
@@ -29,7 +32,16 @@ pub fn run() {
             });
             fs::create_dir_all(&app_dir)?;
             let ca = CertAuthority::load_or_create(&app_dir).map_err(|e| e.to_string())?;
-            let state = Arc::new(AppState::new(app_dir, ca));
+            let state = Arc::new(AppState::new(app_dir, ca).map_err(|e| e.to_string())?);
+            let (pcas_shutdown_tx, pcas_shutdown_rx) = tokio::sync::watch::channel(false);
+            *state.pcas_shutdown_tx.lock() = Some(pcas_shutdown_tx);
+            let pcas_state = state.clone();
+            let pcas_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = pcas_server::run(pcas_state, pcas_app, pcas_shutdown_rx).await {
+                    tracing::error!("PCAS 导入服务启动失败: {error:#}");
+                }
+            });
             app.manage(state);
             Ok(())
         })
@@ -63,15 +75,81 @@ pub fn run() {
             commands::export_har,
             commands::export_har_text,
             commands::diagnose_capture,
+            workspace_commands::ws_get_tree,
+            workspace_commands::ws_search_workspace,
+            workspace_commands::ws_replace_workspace,
+            workspace_commands::ws_export_workspace_backup,
+            workspace_commands::ws_import_workspace_backup,
+            workspace_commands::ws_start_mock_server,
+            workspace_commands::ws_stop_mock_server,
+            workspace_commands::ws_get_mock_status,
+            workspace_commands::ws_list_mock_logs,
+            workspace_commands::ws_clear_mock_logs,
+            workspace_commands::ws_export_collection_docs,
+            workspace_commands::ws_import_content,
+            workspace_commands::ws_import_curl,
+            workspace_commands::ws_export_collection,
+            workspace_commands::ws_export_request,
+            workspace_commands::ws_generate_code_snippets,
+            workspace_commands::ws_sessions_to_requests,
+            workspace_commands::ws_match_session_to_api,
+            workspace_commands::ws_get_api,
+            workspace_commands::ws_create_project,
+            workspace_commands::ws_rename_project,
+            workspace_commands::ws_delete_project,
+            workspace_commands::ws_create_collection,
+            workspace_commands::ws_rename_collection,
+            workspace_commands::ws_save_collection,
+            workspace_commands::ws_delete_collection,
+            workspace_commands::ws_create_folder,
+            workspace_commands::ws_rename_folder,
+            workspace_commands::ws_delete_folder,
+            workspace_commands::ws_create_api,
+            workspace_commands::ws_save_api,
+            workspace_commands::ws_delete_apis,
+            workspace_commands::ws_move_api,
+            workspace_commands::ws_move_folder,
+            workspace_commands::ws_duplicate_api,
+            workspace_commands::ws_duplicate_folder,
+            workspace_commands::ws_duplicate_collection,
+            workspace_commands::ws_save_environment,
+            workspace_commands::ws_delete_environment,
+            workspace_commands::ws_set_active_env,
+            workspace_commands::ws_save_globals,
+            workspace_commands::ws_resolve_vars,
+            workspace_commands::ws_list_history,
+            workspace_commands::ws_clear_history,
+            workspace_commands::ws_list_cookies,
+            workspace_commands::ws_save_cookie,
+            workspace_commands::ws_delete_cookie,
+            workspace_commands::ws_clear_cookies,
+            workspace_commands::ws_get_pcas_config,
+            workspace_commands::ws_preview_pcas_import,
+            workspace_commands::ws_apply_pcas_import,
+            workspace_commands::ws_open_source,
+            workspace_commands::ws_send_request,
+            workspace_commands::ws_oauth2_authorize,
+            workspace_commands::ws_oauth2_acquire,
+            workspace_commands::ws_oauth2_refresh,
+            workspace_commands::ws_oauth2_cancel,
+            workspace_commands::ws_cancel_request,
+            workspace_commands::ws_cancel_all_requests,
+            workspace_commands::ws_run_collection,
+            workspace_commands::ws_cancel_runner,
+            workspace_commands::ws_export_runner_report,
+            workspace_commands::ws_runner_cli_command,
+            workspace_commands::ws_protocol_websocket,
+            workspace_commands::ws_protocol_sse,
+            workspace_commands::ws_protocol_mqtt,
+            workspace_commands::ws_protocol_grpc,
+            workspace_commands::ws_grpc_import_proto,
+            workspace_commands::ws_grpc_reflect,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PulseCap")
         .run(|app_handle, event| {
             // 热重载 / 关窗口 / 崩溃前的退出路径都尽量恢复系统代理，避免整机断网
-            let should_restore = matches!(
-                event,
-                RunEvent::Exit | RunEvent::ExitRequested { .. }
-            );
+            let should_restore = matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. });
             if should_restore {
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     // 用 force，不依赖内存 enabled（热重载后标志可能已乱）
@@ -84,10 +162,65 @@ pub fn run() {
                     if let Some(tx) = state.shutdown_tx.lock().take() {
                         let _ = tx.send(true);
                     }
+                    if let Some(tx) = state.pcas_shutdown_tx.lock().take() {
+                        let _ = tx.send(true);
+                    }
+                    let mock_registry = state.mock_registry.clone();
+                    tauri::async_runtime::spawn(async move {
+                        mock_registry.stop().await;
+                    });
                     state
                         .running
                         .store(false, std::sync::atomic::Ordering::SeqCst);
                 }
             }
         });
+}
+
+/// 无 UI 的 Collection Runner 入口，供 `pulsecap-runner` 二进制调用。
+pub fn run_runner_cli() -> i32 {
+    match run_runner_cli_inner() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("PulseCap Runner 执行失败: {error:#}");
+            1
+        }
+    }
+}
+
+fn run_runner_cli_inner() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let config = if let Some(path) = option_value(&args, "--config-file") {
+        serde_json::from_str(&std::fs::read_to_string(path)?)?
+    } else if let Some(encoded) = option_value(&args, "--config") {
+        workspace::runner::decode_cli_config(encoded)?
+    } else {
+        anyhow::bail!("缺少 --config-file 或 --config 参数");
+    };
+    let app_dir = option_value(&args, "--data-dir")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("PULSECAP_DATA_DIR").map(std::path::PathBuf::from))
+        .or_else(|| dirs::data_dir().map(|path| path.join("com.pulsecap.app")))
+        .ok_or_else(|| anyhow::anyhow!("无法确定 PulseCap 数据目录"))?;
+    fs::create_dir_all(&app_dir)?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let ca = CertAuthority::load_or_create(&app_dir)?;
+    let state = Arc::new(AppState::new(app_dir, ca)?);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let report = runtime.block_on(workspace_commands::run_collection_internal(
+        state, config, None,
+    ))?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if report.failed_requests > 0 || report.cancelled {
+        anyhow::bail!("Runner 存在失败请求");
+    }
+    Ok(())
+}
+
+fn option_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
 }

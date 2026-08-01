@@ -1,0 +1,38 @@
+<idea-plugin>
+    <id>com.pulsecap.intellij</id>
+    <name>PulseCap API Exporter</name>
+    <vendor>PulseCap</vendor>
+    <description><![CDATA[
+        Exports Spring MVC controller APIs to PulseCap's PCAS JSON format.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="PulseCap Notifications" displayType="BALLOON"/>
+        <applicationConfigurable
+                id="com.pulsecap.intellij.settings"
+                parentId="tools"
+                instance="com.pulsecap.intellij.settings.PulseCapSettingsConfigurable"
+                displayName="PulseCap"/>
+        <codeInsight.lineMarkerProvider
+                language="JAVA"
+                implementationClass="com.pulsecap.intellij.gutter.SpringEndpointLineMarkerProvider"/>
+        <intentionAction>
+            <className>com.pulsecap.intellij.action.ExportMethodIntention</className>
+            <category>PulseCap</category>
+        </intentionAction>
+        <postStartupActivity
+                implementation="com.pulsecap.intellij.navigation.PulseCapStartupActivity"/>
+    </extensions>
+
+    <actions>
+        <action id="PulseCap.ExportApi"
+                class="com.pulsecap.intellij.action.ExportPulseCapApiAction"
+                text="导出 API 到 PulseCap"
+                description="将 Spring MVC Controller 导出为 .pcap-api.json">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

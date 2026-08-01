@@ -22,13 +22,13 @@ import {
 import type { ProxyStatus, SessionSummary } from "../types";
 import { loadHostPins, toggleHostPin, PINS_EVENT } from "../lib/hostPins";
 
-const RAIL_WIDTH = 48;
+const RAIL_WIDTH = 176;
 const PANEL_MIN = 150;
 const PANEL_MAX = 400;
-const PANEL_KEY = "pulsecap.panel.width.v1";
+const PANEL_KEY = "pulsecap.panel.width.ivory.v1";
 
 /* ============================================================
- * DebugView — Reqable 调试台风格外壳
+ * DebugView — PulseCap Signal Console 外壳
  * 左：工作台树（域名/应用程序）| 顶栏：代理条 + 系统代理/SSL/抓包/清空
  * 子栏：调试(N) 标签 + 协议过滤 chip
  * ==========================================================*/
@@ -67,7 +67,7 @@ export function DebugSidePanel(props: {
   const [pins, setPins] = useState<string[]>(() => loadHostPins());
   const [width, setWidth] = useState<number>(() => {
     const s = Number(localStorage.getItem(PANEL_KEY) || 0);
-    return s >= PANEL_MIN && s <= PANEL_MAX ? s : 200;
+    return s >= PANEL_MIN && s <= PANEL_MAX ? s : 220;
   });
   const dragging = useRef(false);
 
@@ -308,7 +308,7 @@ export function DebugToolbar(props: {
           disabled={!status.running}
           className={
             status.system_proxy
-              ? "pc-btn-secondary !bg-accent/15 !text-sky-100 !border-accent/40"
+              ? "pc-btn-secondary is-active-blue"
               : "pc-btn-secondary"
           }
           title="将本机 HTTP/HTTPS 系统代理指向 PulseCap"
@@ -321,7 +321,7 @@ export function DebugToolbar(props: {
           onClick={props.onToggleSsl}
           className={
             props.ssl
-              ? "pc-btn-secondary !bg-run/15 !text-emerald-100 !border-run/40"
+              ? "pc-btn-secondary is-active-green"
               : "pc-btn-secondary"
           }
           title="SSL 解密（HTTPS MITM）开关"

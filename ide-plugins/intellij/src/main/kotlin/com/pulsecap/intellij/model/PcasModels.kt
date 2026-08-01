@@ -1,0 +1,95 @@
+package com.pulsecap.intellij.model
+
+data class PcasDocument(
+    val specVersion: String = "1.0",
+    val project: PcasProject,
+    val scope: PcasScope,
+    val responseWrapperTemplate: String?,
+    val environments: List<PcasEnvironment>,
+    val controllers: List<PcasController>,
+)
+
+data class PcasScope(
+    val kind: String,
+    val complete: Boolean,
+    val javaRefs: List<String>,
+)
+
+data class PcasProject(
+    val name: String,
+    val root: String,
+)
+
+data class PcasEnvironment(
+    val name: String,
+    val profile: String?,
+    val source: String,
+    val variables: Map<String, String>,
+)
+
+data class PcasController(
+    val javaRef: String,
+    val name: String,
+    val description: String,
+    val sourceFile: String,
+    val apis: List<PcasApi>,
+)
+
+data class PcasApi(
+    val javaRef: String,
+    val hash: String,
+    val name: String,
+    val description: String,
+    val deprecated: Boolean,
+    val method: String,
+    val path: String,
+    val alternatePaths: List<String>,
+    val consumes: List<String>,
+    val query: List<PcasParameter>,
+    val pathVariables: List<PcasParameter>,
+    val multipart: List<PcasParameter>,
+    val requestBody: PcasBody?,
+    val response: PcasBody?,
+    val requestFields: List<PcasFieldDoc>,
+    val responseFields: List<PcasFieldDoc>,
+    val source: PcasSource,
+)
+
+data class PcasParameter(
+    val name: String,
+    val javaType: String,
+    val required: Boolean,
+    val defaultValue: Any?,
+    val description: String,
+    val constraints: List<String>,
+)
+
+data class PcasBody(
+    val javaType: String,
+    val contentType: String,
+    val example: Any?,
+)
+
+data class PcasFieldDoc(
+    val path: String,
+    val name: String,
+    val javaType: String,
+    val required: Boolean,
+    val constraints: List<String>,
+    val description: String,
+    val enumValues: List<PcasEnumValue>,
+    val deprecated: Boolean,
+)
+
+data class PcasEnumValue(
+    val code: String,
+    val name: String,
+    val description: String,
+)
+
+data class PcasSource(
+    val file: String,
+    val line: Int,
+    val className: String,
+    val methodName: String,
+)

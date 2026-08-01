@@ -44,7 +44,9 @@ pub async fn start_proxy_server(
         .await
         .with_context(|| format!("bind proxy port {addr} (可能被占用，请在设置中换端口)"))?;
     tracing::info!("PulseCap proxy listening on {addr}");
-    state.running.store(true, std::sync::atomic::Ordering::SeqCst);
+    state
+        .running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = app.emit("proxy://status", state.status());
 
     let ctx = ProxyContext {
@@ -473,7 +475,9 @@ async fn handle_http(
             name: "content-type".into(),
             value: mock.content_type.clone(),
         }];
-        ctx.state.rules.apply_response_headers(&url, &mut res_headers);
+        ctx.state
+            .rules
+            .apply_response_headers(&url, &mut res_headers);
         let body = Bytes::from(mock.body);
         if capturing {
             if let Some(s) = ctx.store.finish_ok(
@@ -503,11 +507,9 @@ async fn handle_http(
     if let Some(h) = upstream_uri.host() {
         let mapped = ctx.state.rules.resolve_host(h);
         if mapped != h {
-            let scheme = upstream_uri.scheme_str().unwrap_or(if https {
-                "https"
-            } else {
-                "http"
-            });
+            let scheme = upstream_uri
+                .scheme_str()
+                .unwrap_or(if https { "https" } else { "http" });
             let port = upstream_uri
                 .port_u16()
                 .map(|p| format!(":{p}"))
@@ -546,7 +548,9 @@ async fn handle_http(
     {
         Ok((status, res_headers_map, res_body)) => {
             let mut res_headers = header_pairs(&res_headers_map);
-            ctx.state.rules.apply_response_headers(&url, &mut res_headers);
+            ctx.state
+                .rules
+                .apply_response_headers(&url, &mut res_headers);
             if capturing {
                 if let Some(s) = ctx.store.finish_ok(
                     &id,
@@ -615,10 +619,7 @@ async fn forward_request(
     let _ = stream.set_nodelay(true);
 
     let authority = format!("{logical_host}:{port}");
-    let path = uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
 
     if https {
         let mut root_store = rustls::RootCertStore::empty();
@@ -711,10 +712,7 @@ fn full_url(uri: &Uri, https: bool) -> String {
         return uri.to_string();
     }
     let host = uri.authority().map(|a| a.as_str()).unwrap_or("");
-    let path = uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
     let scheme = if https { "https" } else { "http" };
     if host.is_empty() {
         path.to_string()

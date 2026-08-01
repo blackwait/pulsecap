@@ -119,7 +119,7 @@ export function Toolbar(props: {
             disabled={!status.running}
             className={
               status.system_proxy
-                ? "pc-btn-secondary !bg-accent/15 !text-sky-100 !border-accent/40"
+                ? "pc-btn-secondary is-active-blue"
                 : "pc-btn-secondary"
             }
             title="将本机 HTTP/HTTPS 系统代理指向 PulseCap"
@@ -150,7 +150,7 @@ export function Toolbar(props: {
         </div>
       </div>
 
-      {/* 协议/类型过滤条 — 视觉对齐 Reqable 二级 chip */}
+      {/* 协议/类型过滤条 — PulseCap 协议过滤条 */}
       <div className="min-h-7 py-1 px-2.5 flex items-center gap-1 overflow-x-auto border-t border-line-soft/80 bg-surface-0/60">
         {PROTO_FILTERS.map((p) => (
           <button
@@ -165,7 +165,7 @@ export function Toolbar(props: {
 
       {checked > 0 ? (
         <div className="min-h-8 py-1 px-2.5 flex items-center gap-2.5 border-t border-line-soft bg-accent/[0.08]">
-          <span className="text-micro text-sky-100 font-medium tabular-nums">
+          <span className="text-micro text-[#24506f] font-semibold tabular-nums">
             已选 {checked} 条
           </span>
           <button onClick={props.onExportChecked} className="pc-btn-secondary h-6 text-2xs">

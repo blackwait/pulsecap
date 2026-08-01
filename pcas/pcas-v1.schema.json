@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pulsecap.local/schema/pcas-v1.schema.json",
+  "title": "PulseCap API Spec v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pcas_version", "project", "collection", "scope", "folders", "apis"],
+  "properties": {
+    "pcas_version": { "const": "1.0" },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "root"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "root": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "vcs_branch": { "type": ["string", "null"], "maxLength": 512 }
+      }
+    },
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "description": { "type": "string", "maxLength": 16384 },
+        "variables": {
+          "type": "object",
+          "maxProperties": 512,
+          "additionalProperties": { "type": "string", "maxLength": 65536 }
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "complete", "java_refs"],
+      "properties": {
+        "kind": { "enum": ["project", "directory", "controller", "method"] },
+        "complete": { "type": "boolean" },
+        "java_refs": {
+          "type": "array",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 2048 }
+        }
+      }
+    },
+    "environments": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "source", "variables"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "profile": { "type": ["string", "null"], "maxLength": 256 },
+          "source": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "variables": {
+            "type": "object",
+            "maxProperties": 512,
+            "additionalProperties": { "type": "string", "maxLength": 65536 }
+          }
+        }
+      }
+    },
+    "folders": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": { "$ref": "#/$defs/folder" }
+    },
+    "apis": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": { "$ref": "#/$defs/api" }
+    }
+  },
+  "$defs": {
+    "folder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["java_ref", "name"],
+      "properties": {
+        "java_ref": { "$ref": "#/$defs/classRef" },
+        "parent_java_ref": { "type": ["string", "null"], "maxLength": 2048 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "source_path": { "type": ["string", "null"], "maxLength": 4096 },
+        "description": { "type": "string", "maxLength": 16384 }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["java_ref", "hash", "name", "method", "url", "query", "body", "schema", "source"],
+      "properties": {
+        "java_ref": { "$ref": "#/$defs/javaRef" },
+        "hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "folder_java_ref": { "type": ["string", "null"], "maxLength": 2048 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "description": { "type": "string", "maxLength": 65536 },
+        "query": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/query" } },
+        "body": { "type": "object" },
+        "schema": { "type": "object" },
+        "source": { "$ref": "#/$defs/source" }
+      }
+    },
+    "javaRef": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 2048,
+      "pattern": "^[^#\\s]+#[^#()\\s]+\\([^\\s]*\\)$"
+    },
+    "classRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^#\\s]+$"
+    },
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value", "enabled"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "value": { "type": "string", "maxLength": 65536 },
+        "enabled": { "type": "boolean" },
+        "required": { "type": "boolean" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line", "class_name", "method_name"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "line": { "type": "integer", "minimum": 0 },
+        "class_name": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "method_name": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    }
+  }
+}

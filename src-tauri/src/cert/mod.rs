@@ -151,7 +151,10 @@ impl CertAuthority {
         let der = self.root_cert_der()?;
         fs::write(self.der_export_path(), &der)?;
         // 额外写一份 DER 扩展名为 .crt，方便部分系统
-        fs::write(self.cert_dir.join("PulseCapRootCA.crt"), &self.root_cert_pem)?;
+        fs::write(
+            self.cert_dir.join("PulseCapRootCA.crt"),
+            &self.root_cert_pem,
+        )?;
         Ok(())
     }
 
@@ -200,10 +203,7 @@ impl CertAuthority {
 }
 
 fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
-    let b64: String = pem
-        .lines()
-        .filter(|l| !l.starts_with("-----"))
-        .collect();
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
     use base64::Engine;
     base64::engine::general_purpose::STANDARD
         .decode(b64.trim().as_bytes())

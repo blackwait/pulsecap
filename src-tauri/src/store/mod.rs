@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 依据 Content-Type 判断正文是否为二进制（图片/音视频/字体/压缩包等）。
 /// 二进制正文不再回填 lossy 文本，改为仅提供 base64 字节，降低 IPC 体积。
-fn is_binary_content_type(headers: &[HeaderPair]) -> bool {
+pub fn is_binary_content_type(headers: &[HeaderPair]) -> bool {
     let ct = headers
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case("content-type"))
@@ -211,7 +211,11 @@ impl SessionStore {
             }
         }
         if n > 0 {
-            let alive = g.map.keys().cloned().collect::<std::collections::HashSet<_>>();
+            let alive = g
+                .map
+                .keys()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>();
             g.order.retain(|id| alive.contains(id));
         }
         n

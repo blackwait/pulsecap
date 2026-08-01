@@ -1,11 +1,21 @@
+import { useEffect, useState } from "react";
+import { ClipboardCopy } from "lucide-react";
 import type { AppSettings } from "../types";
+import type { PcasServerConfig } from "../workspaceTypes";
+import { wsGetPcasConfig } from "../lib/tauri";
 
 export function SettingsPage(props: {
   settings: AppSettings;
   onChange: (s: AppSettings) => void;
   onSave: () => void;
+  onToast: (message: string) => void;
 }) {
   const s = props.settings;
+  const [pcas, setPcas] = useState<PcasServerConfig | null>(null);
+
+  useEffect(() => {
+    void wsGetPcasConfig().then(setPcas).catch(() => setPcas(null));
+  }, []);
   return (
     <div className="flex-1 min-h-0 overflow-auto p-5 max-w-2xl space-y-4">
       <div>
@@ -57,6 +67,37 @@ export function SettingsPage(props: {
           列表自动滚动到最新
         </label>
       </div>
+
+      {pcas && (
+        <div className="pc-card p-4 space-y-3">
+          <div className="text-[12px] font-medium text-ink-primary">IDEA 插件配对</div>
+          <Field label="导入地址">
+            <input className="pc-input font-mono" value={pcas.address} readOnly />
+          </Field>
+          <Field label="配对 token">
+            <div className="flex items-center gap-2">
+              <input
+                className="pc-input font-mono flex-1 min-w-0"
+                type="password"
+                value={pcas.token}
+                readOnly
+              />
+              <button
+                className="pc-icon-btn shrink-0"
+                title="复制配对 token"
+                aria-label="复制配对 token"
+                onClick={() => {
+                  void navigator.clipboard.writeText(pcas.token).then(() => {
+                    props.onToast("配对 token 已复制");
+                  });
+                }}
+              >
+                <ClipboardCopy size={14} />
+              </button>
+            </div>
+          </Field>
+        </div>
+      )}
 
       <button onClick={props.onSave} className="pc-btn-primary h-9 px-4">
         保存设置

@@ -1,0 +1,116 @@
+import { useEffect, useState } from "react";
+import { Play, RefreshCw, ServerCog, Square, Trash2, X } from "lucide-react";
+import * as api from "../../lib/tauri";
+import type { MockRequestLog, MockServerStatus, WorkspaceTree } from "../../workspaceTypes";
+
+const stopped: MockServerStatus = { running: false, address: "", collection_id: null, log_count: 0 };
+
+export function MockServerDialog(props: {
+  tree: WorkspaceTree;
+  onClose: () => void;
+  onOpenApi: (id: string) => Promise<void>;
+  onToast: (message: string) => void;
+}) {
+  const [port, setPort] = useState(9090);
+  const [collectionId, setCollectionId] = useState("");
+  const [status, setStatus] = useState<MockServerStatus>(stopped);
+  const [logs, setLogs] = useState<MockRequestLog[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const reload = async () => {
+    try {
+      const [nextStatus, nextLogs] = await Promise.all([api.wsGetMockStatus(), api.wsListMockLogs()]);
+      setStatus(nextStatus);
+      setLogs(nextLogs);
+      if (nextStatus.collection_id) setCollectionId(nextStatus.collection_id);
+    } catch {
+      setStatus(stopped);
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+    const timer = window.setInterval(() => void reload(), 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const start = async () => {
+    setLoading(true);
+    try {
+      setStatus(await api.wsStartMockServer({ port, collection_id: collectionId || null }));
+      props.onToast(`Mock Server 已启动：http://127.0.0.1:${port}`);
+    } catch (error) {
+      props.onToast(String(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const stop = async () => {
+    setLoading(true);
+    try {
+      await api.wsStopMockServer();
+      await reload();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55" onMouseDown={props.onClose}>
+      <div className="flex h-[min(650px,84vh)] w-[min(820px,92vw)] flex-col border border-line-strong bg-surface-1 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="flex h-10 items-center border-b border-line-soft px-3">
+          <ServerCog size={15} className="mr-2 text-accent" />
+          <span className="text-[12px] font-semibold">Mock Server</span>
+          <span className={`ml-3 h-1.5 w-1.5 rounded-full ${status.running ? "bg-emerald-400" : "bg-ink-dim"}`} />
+          <span className="ml-1.5 text-[10px] text-ink-faint">{status.running ? status.address : "已停止"}</span>
+          <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary" onClick={props.onClose} title="关闭"><X size={15} /></button>
+        </div>
+        <div className="grid shrink-0 grid-cols-[1fr_110px_auto] items-end gap-2 border-b border-line-soft p-3">
+          <label>
+            <span className="mb-1 block text-[10px] text-ink-faint">集合范围</span>
+            <select disabled={status.running} className="pc-input !h-7 !text-[11px]" value={collectionId} onChange={(event) => setCollectionId(event.target.value)}>
+              <option value="">全部集合</option>
+              {props.tree.collections.map((collection) => <option key={collection.id} value={collection.id}>{collection.name}</option>)}
+            </select>
+          </label>
+          <label>
+            <span className="mb-1 block text-[10px] text-ink-faint">本地端口</span>
+            <input disabled={status.running} type="number" min={1} max={65535} className="pc-input !h-7 !text-[11px]" value={port} onChange={(event) => setPort(Number(event.target.value))} />
+          </label>
+          {status.running ? (
+            <button className="pc-btn-danger !h-7" disabled={loading} onClick={() => void stop()}><Square size={11} /> 停止</button>
+          ) : (
+            <button className="pc-btn-primary !h-7" disabled={loading} onClick={() => void start()}>{loading ? <RefreshCw size={11} className="animate-spin" /> : <Play size={11} />} 启动</button>
+          )}
+        </div>
+        <div className="flex h-8 shrink-0 items-center border-b border-line-soft px-3 text-[10px] text-ink-faint">
+          请求日志 · {logs.length}
+          <button
+            className="ml-auto flex items-center gap-1 text-ink-faint hover:text-rose-300"
+            onClick={() => void api.wsClearMockLogs().then(() => setLogs([]))}
+          >
+            <Trash2 size={11} /> 清空
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          {logs.map((log) => (
+            <button
+              key={log.id}
+              className="grid w-full grid-cols-[80px_55px_1fr_55px_130px_65px] items-center gap-2 border-b border-line-soft px-3 py-1.5 text-left text-[10px] hover:bg-white/[0.03]"
+              onClick={() => log.api_id && void props.onOpenApi(log.api_id)}
+            >
+              <span className="text-ink-faint">{new Date(log.timestamp_ms).toLocaleTimeString()}</span>
+              <span className="font-semibold text-accent">{log.method}</span>
+              <span className="truncate font-mono text-ink-secondary">{log.path}</span>
+              <span className={log.status >= 400 ? "text-rose-300" : "text-emerald-300"}>{log.status}</span>
+              <span className="truncate text-ink-faint">{log.example_name || log.api_name || "未匹配"}</span>
+              <span className="text-right text-ink-faint">{log.elapsed_ms} ms</span>
+            </button>
+          ))}
+          {logs.length === 0 ? <div className="pc-empty h-full text-[11px]">暂无 Mock 请求</div> : null}
+        </div>
+      </div>
+    </div>
+  );
+}

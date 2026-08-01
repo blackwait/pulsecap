@@ -1,18 +1,69 @@
 import type { ReactNode } from "react";
 import {
-  Cable,
-  Radar,
-  Settings2,
+  FolderTree,
+  MonitorSmartphone,
+  RadioTower,
+  Route,
+  Settings,
   ShieldCheck,
-  Workflow,
+  Sparkles,
 } from "lucide-react";
 import type { NavKey } from "../types";
 
-const primary: { key: NavKey; label: string; icon: ReactNode }[] = [
-  { key: "capture", label: "抓包", icon: <Radar size={17} strokeWidth={1.75} /> },
-  { key: "cert", label: "证书", icon: <ShieldCheck size={17} strokeWidth={1.75} /> },
-  { key: "device", label: "设备", icon: <Cable size={17} strokeWidth={1.75} /> },
-  { key: "rules", label: "规则", icon: <Workflow size={17} strokeWidth={1.75} /> },
+type NavItem = {
+  key: NavKey;
+  label: string;
+  desc: string;
+  icon: ReactNode;
+  tone: "signal" | "studio" | "tool";
+};
+
+const workspaces: NavItem[] = [
+  {
+    key: "capture",
+    label: "Signal",
+    desc: "抓包 / 流量 / 时序",
+    icon: <RadioTower size={22} strokeWidth={1.9} />,
+    tone: "signal",
+  },
+  {
+    key: "workspace",
+    label: "API Studio",
+    desc: "集合 / 调试 / Mock",
+    icon: <FolderTree size={22} strokeWidth={1.9} />,
+    tone: "studio",
+  },
+];
+
+const captureTools: NavItem[] = [
+  {
+    key: "cert",
+    label: "证书",
+    desc: "SSL 解密",
+    icon: <ShieldCheck size={19} strokeWidth={1.8} />,
+    tone: "tool",
+  },
+  {
+    key: "device",
+    label: "设备",
+    desc: "移动端代理",
+    icon: <MonitorSmartphone size={19} strokeWidth={1.8} />,
+    tone: "tool",
+  },
+  {
+    key: "rules",
+    label: "规则",
+    desc: "Hosts / Rewrite",
+    icon: <Route size={19} strokeWidth={1.8} />,
+    tone: "tool",
+  },
+  {
+    key: "settings",
+    label: "设置",
+    desc: "端口 / 代理",
+    icon: <Settings size={19} strokeWidth={1.8} />,
+    tone: "tool",
+  },
 ];
 
 export function Sidebar(props: {
@@ -21,67 +72,69 @@ export function Sidebar(props: {
   running: boolean;
 }) {
   return (
-    <aside className="pc-rail">
-      <div className="mt-3 mb-2.5 flex flex-col items-center gap-0.5 shrink-0">
-        <div
-          className="w-8 h-8 rounded-lg bg-[#4ea1d3] text-white flex items-center justify-center font-bold text-xs"
-          title="PulseCap"
-        >
-          P
+    <aside className="pc-rail pc-command-dock">
+      <div className="pc-dock-brand" title="PulseCap">
+        <div className="pc-brand-mark">P</div>
+        <div className="min-w-0">
+          <div className="pc-brand-name">PulseCap</div>
+          <div className="pc-brand-state">
+            <span className={`pc-live-dot ${props.running ? "is-live" : ""}`} />
+            {props.running ? "Signal live" : "Standby"}
+          </div>
         </div>
       </div>
 
-      <nav className="flex-1 w-full px-1 space-y-0.5 overflow-y-auto min-h-0">
-        {primary.map((item) => {
-          const active = props.active === item.key;
-          return (
-            <button
-              key={item.key}
-              title={item.label}
-              aria-label={item.label}
-              aria-current={active ? "page" : undefined}
-              onClick={() => props.onChange(item.key)}
-              className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-1.5 ${
-                active ? "pc-icon-btn-active" : ""
-              }`}
-            >
-              {item.icon}
-              <span className="text-[9px] leading-none font-medium tracking-wide">
-                {item.label}
-              </span>
-            </button>
-          );
-        })}
+      <nav className="pc-dock-scroll" aria-label="PulseCap 主导航">
+        <NavGroup title="Decks">
+          {workspaces.map((item) => (
+            <NavButton key={item.key} item={item} active={props.active === item.key} onClick={() => props.onChange(item.key)} />
+          ))}
+        </NavGroup>
+
+        <NavGroup title="Signal Tools">
+          {captureTools.map((item) => (
+            <NavButton key={item.key} item={item} active={props.active === item.key} onClick={() => props.onChange(item.key)} compact />
+          ))}
+        </NavGroup>
       </nav>
 
-      <div className="w-full px-1 space-y-0.5 pb-2 shrink-0">
-        <div className="mx-2 my-1 h-px bg-line-soft" />
-        <button
-          title="设置"
-          aria-label="设置"
-          aria-current={props.active === "settings" ? "page" : undefined}
-          onClick={() => props.onChange("settings")}
-          className={`pc-icon-btn w-full flex flex-col gap-0.5 h-auto py-1.5 ${
-            props.active === "settings" ? "pc-icon-btn-active" : ""
-          }`}
-        >
-          <Settings2 size={17} strokeWidth={1.75} />
-          <span className="text-[9px] leading-none font-medium tracking-wide">设置</span>
-        </button>
-        <div
-          className="pt-1 pb-0.5 flex flex-col items-center gap-0.5"
-          title={props.running ? "代理运行中" : "代理未启动"}
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              props.running
-                ? "bg-run shadow-[0_0_6px_rgba(61,214,140,0.8)] animate-pulse-dot"
-                : "bg-ink-dim"
-            }`}
-          />
-          <span className="text-[9px] text-ink-faint">{props.running ? "ON" : "OFF"}</span>
-        </div>
+      <div className="pc-dock-foot">
+        <Sparkles size={14} />
+        <span>Ivory Workbench</span>
       </div>
     </aside>
+  );
+}
+
+function NavGroup(props: { title: string; children: ReactNode }) {
+  return (
+    <div className="pc-dock-group">
+      <div className="pc-dock-group-title">{props.title}</div>
+      <div className="pc-dock-group-items">{props.children}</div>
+    </div>
+  );
+}
+
+function NavButton(props: {
+  item: NavItem;
+  active: boolean;
+  compact?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      title={`${props.item.label} · ${props.item.desc}`}
+      aria-label={props.item.label}
+      aria-current={props.active ? "page" : undefined}
+      onClick={props.onClick}
+      data-tone={props.item.tone}
+      className={`pc-dock-button ${props.active ? "is-active" : ""} ${props.compact ? "is-compact" : ""}`}
+    >
+      <span className="pc-dock-icon">{props.item.icon}</span>
+      <span className="pc-dock-copy">
+        <span className="pc-dock-label">{props.item.label}</span>
+        <span className="pc-dock-desc">{props.item.desc}</span>
+      </span>
+    </button>
   );
 }

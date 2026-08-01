@@ -341,6 +341,26 @@ export function SessionList(props: {
     return [
       {
         type: "item",
+        key: "to_workspace",
+        label: n > 1 ? `生成请求集合（${n}）` : "转为工作台请求",
+        onClick: () => act("to_workspace"),
+      },
+      {
+        type: "item",
+        key: "add_to_collection",
+        label: "加入现有集合",
+        onClick: () => act("add_to_collection"),
+      },
+      {
+        type: "item",
+        key: "match_api",
+        label: "匹配到 Java 接口",
+        disabled: n > 1,
+        onClick: () => act("match_api"),
+      },
+      { type: "sep", key: "sep_workspace" },
+      {
+        type: "item",
         key: "copy_curl",
         label: "复制 cURL",
         shortcut: "⇧⌘C",

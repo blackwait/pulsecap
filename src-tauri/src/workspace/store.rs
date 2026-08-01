@@ -1,0 +1,1841 @@
+//! 工作台 SQLite 持久化与变量解析。
+
+use crate::workspace::http_client::AuthSpec;
+use crate::workspace::model::*;
+use crate::workspace::pcas::{
+    is_in_scope, PcasApi, PcasApplyResult, PcasChangeKind, PcasDiffItem, PcasDiffSummary,
+    PcasDocument,
+};
+use anyhow::Context;
+use parking_lot::{Mutex, RwLock};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS workspace_collections (
+    id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_folders (
+    id TEXT PRIMARY KEY,
+    collection_id TEXT NOT NULL,
+    parent_id TEXT,
+    java_ref TEXT,
+    sort INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_folders_collection
+    ON workspace_folders(collection_id, parent_id, sort);
+CREATE INDEX IF NOT EXISTS idx_workspace_folders_java_ref
+    ON workspace_folders(java_ref) WHERE java_ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS workspace_apis (
+    id TEXT PRIMARY KEY,
+    collection_id TEXT NOT NULL,
+    folder_id TEXT,
+    java_ref TEXT,
+    sort INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_apis_collection
+    ON workspace_apis(collection_id, folder_id, sort);
+CREATE INDEX IF NOT EXISTS idx_workspace_apis_java_ref
+    ON workspace_apis(java_ref) WHERE java_ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS workspace_environments (
+    id TEXT PRIMARY KEY,
+    collection_id TEXT,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_environments_collection
+    ON workspace_environments(collection_id);
+CREATE TABLE IF NOT EXISTS workspace_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_history (
+    id TEXT PRIMARY KEY,
+    api_id TEXT,
+    collection_id TEXT,
+    name TEXT NOT NULL,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    status INTEGER,
+    started_at INTEGER NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_history_started
+    ON workspace_history(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workspace_history_api
+    ON workspace_history(api_id) WHERE api_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS workspace_cookies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    path TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    UNIQUE(domain, path, name)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_cookies_domain
+    ON workspace_cookies(domain, path, name);
+"#;
+
+pub struct WorkspaceStore {
+    inner: RwLock<WorkspaceData>,
+    db: Mutex<Connection>,
+}
+
+impl WorkspaceStore {
+    /// 打开 SQLite；首次升级时把 workspace.json 导入后改名为备份。
+    pub fn load_or_default(legacy_json_path: PathBuf) -> anyhow::Result<Self> {
+        if let Some(parent) = legacy_json_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let db_path = legacy_json_path.with_file_name("workspace.sqlite3");
+        let mut conn = Connection::open(&db_path)
+            .with_context(|| format!("无法打开工作台数据库：{}", db_path.display()))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        conn.execute_batch(SCHEMA)?;
+
+        if legacy_json_path.exists() {
+            if database_is_empty(&conn)? {
+                let text = std::fs::read_to_string(&legacy_json_path).with_context(|| {
+                    format!("无法读取旧工作台数据：{}", legacy_json_path.display())
+                })?;
+                let legacy: WorkspaceData = serde_json::from_str(&text).with_context(|| {
+                    format!("旧工作台数据格式错误：{}", legacy_json_path.display())
+                })?;
+                persist_snapshot(&mut conn, &legacy)?;
+            }
+            backup_legacy_json(&legacy_json_path)?;
+        }
+
+        let data = load_snapshot(&conn)?;
+        Ok(Self {
+            inner: RwLock::new(data),
+            db: Mutex::new(conn),
+        })
+    }
+
+    pub fn tree(&self) -> WorkspaceTree {
+        let g = self.inner.read();
+        WorkspaceTree {
+            projects: g.projects.clone(),
+            collections: g.collections.clone(),
+            folders: g.folders.clone(),
+            apis: g.apis.iter().map(ApiSummary::from).collect(),
+            environments: g.environments.clone(),
+            active_env_id: g.active_env_id.clone(),
+            globals: g.globals.clone(),
+        }
+    }
+
+    pub fn get_api(&self, id: &str) -> Option<ApiItem> {
+        self.inner.read().apis.iter().find(|a| a.id == id).cloned()
+    }
+
+    pub fn snapshot(&self) -> WorkspaceData {
+        self.inner.read().clone()
+    }
+
+    pub fn record_history(&self, entry: &HistoryEntry) -> anyhow::Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO workspace_history
+                (id, api_id, collection_id, name, method, url, status, started_at, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                entry.id,
+                entry.api_id,
+                entry.collection_id,
+                entry.name,
+                entry.method,
+                entry.url,
+                entry.status,
+                entry.started_at as i64,
+                serde_json::to_string(entry)?
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM workspace_history WHERE id IN (
+                SELECT id FROM workspace_history ORDER BY started_at DESC LIMIT -1 OFFSET 2000
+             )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_history(&self, query: &str, limit: usize) -> anyhow::Result<Vec<HistoryEntry>> {
+        let escaped = query
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let search = format!("%{escaped}%");
+        let db = self.db.lock();
+        let mut statement = db.prepare(
+            "SELECT payload FROM workspace_history
+             WHERE ?1 = '%%' OR name LIKE ?1 ESCAPE '\\'
+                 OR method LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\'
+                 OR CAST(status AS TEXT) LIKE ?1 ESCAPE '\\'
+                 OR payload LIKE ?1 ESCAPE '\\'
+             ORDER BY started_at DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![search, limit.clamp(1, 500) as i64], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut history = Vec::new();
+        for row in rows {
+            history.push(serde_json::from_str(&row?)?);
+        }
+        Ok(history)
+    }
+
+    pub fn clear_history(&self) -> anyhow::Result<usize> {
+        Ok(self
+            .db
+            .lock()
+            .execute("DELETE FROM workspace_history", [])?)
+    }
+
+    pub fn list_cookies(&self) -> anyhow::Result<Vec<StoredCookie>> {
+        load_payloads(
+            &self.db.lock(),
+            "SELECT payload FROM workspace_cookies ORDER BY domain, path, name",
+        )
+    }
+
+    pub fn save_cookie(&self, cookie: StoredCookie) -> anyhow::Result<StoredCookie> {
+        validate_cookie(&cookie)?;
+        self.db.lock().execute(
+            "INSERT INTO workspace_cookies (id, name, domain, path, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, domain = excluded.domain,
+                 path = excluded.path, payload = excluded.payload",
+            params![
+                cookie.id,
+                cookie.name,
+                cookie.domain,
+                cookie.path,
+                serde_json::to_string(&cookie)?
+            ],
+        )?;
+        Ok(cookie)
+    }
+
+    pub fn delete_cookie(&self, id: &str) -> anyhow::Result<()> {
+        self.db
+            .lock()
+            .execute("DELETE FROM workspace_cookies WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn clear_cookies(&self) -> anyhow::Result<usize> {
+        Ok(self
+            .db
+            .lock()
+            .execute("DELETE FROM workspace_cookies", [])?)
+    }
+
+    pub fn record_response_cookies(
+        &self,
+        response_url: &str,
+        cookies: &[crate::workspace::http_client::CookieItem],
+    ) -> anyhow::Result<()> {
+        if cookies.is_empty() {
+            return Ok(());
+        }
+        let url = url::Url::parse(response_url).context("响应 URL 无法解析")?;
+        let origin_domain = url.host_str().context("响应 URL 缺少域名")?;
+        let default_path = default_cookie_path(url.path());
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for incoming in cookies {
+            let domain = incoming
+                .domain
+                .as_deref()
+                .unwrap_or(origin_domain)
+                .trim_start_matches('.')
+                .to_ascii_lowercase()
+                .to_string();
+            if domain != origin_domain
+                && !origin_domain
+                    .to_ascii_lowercase()
+                    .ends_with(&format!(".{domain}"))
+            {
+                continue;
+            }
+            let mut path = incoming
+                .path
+                .clone()
+                .unwrap_or_else(|| default_path.clone());
+            if !path.starts_with('/') {
+                path = "/".to_string();
+            }
+            if incoming
+                .expires
+                .as_deref()
+                .is_some_and(|expires| expires.eq_ignore_ascii_case("max-age=0"))
+            {
+                tx.execute(
+                    "DELETE FROM workspace_cookies
+                     WHERE domain = ?1 AND path = ?2 AND name = ?3",
+                    params![domain, path, incoming.name],
+                )?;
+                continue;
+            }
+            let existing_id = tx
+                .query_row(
+                    "SELECT id FROM workspace_cookies
+                     WHERE domain = ?1 AND path = ?2 AND name = ?3",
+                    params![domain, path, incoming.name],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let cookie = StoredCookie {
+                id: existing_id.unwrap_or_else(uid),
+                name: incoming.name.clone(),
+                value: incoming.value.clone(),
+                domain,
+                path,
+                expires: incoming.expires.clone(),
+                http_only: incoming.http_only,
+                secure: incoming.secure,
+                host_only: incoming.domain.is_none(),
+                enabled: true,
+            };
+            tx.execute(
+                "INSERT INTO workspace_cookies (id, name, domain, path, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(domain, path, name) DO UPDATE SET payload = excluded.payload",
+                params![
+                    cookie.id,
+                    cookie.name,
+                    cookie.domain,
+                    cookie.path,
+                    serde_json::to_string(&cookie)?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_project(&self, name: String) -> anyhow::Result<WorkspaceProject> {
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("项目名称不能为空");
+        }
+        let mut g = self.inner.write();
+        if g.projects.iter().any(|project| project.name == name) {
+            anyhow::bail!("项目名称已存在");
+        }
+        let project = WorkspaceProject::new(name.to_string());
+        g.projects.push(project.clone());
+        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        Ok(project)
+    }
+
+    pub fn rename_project(&self, id: &str, name: String) -> anyhow::Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("项目名称不能为空");
+        }
+        let mut g = self.inner.write();
+        if g.projects
+            .iter()
+            .any(|project| project.id != id && project.name == name)
+        {
+            anyhow::bail!("项目名称已存在");
+        }
+        let project = g
+            .projects
+            .iter_mut()
+            .find(|project| project.id == id)
+            .context("项目不存在")?;
+        project.name = name.to_string();
+        project.updated_at = now_ms();
+        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        Ok(())
+    }
+
+    pub fn delete_project(&self, id: &str) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        if g.collections
+            .iter()
+            .any(|collection| collection.project_id.as_deref() == Some(id))
+        {
+            anyhow::bail!("项目下仍有集合，请先移动或删除集合");
+        }
+        let original_len = g.projects.len();
+        g.projects.retain(|project| project.id != id);
+        if g.projects.len() == original_len {
+            anyhow::bail!("项目不存在");
+        }
+        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        Ok(())
+    }
+
+    pub fn create_collection(
+        &self,
+        name: String,
+        project_id: Option<String>,
+    ) -> anyhow::Result<Collection> {
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("集合名称不能为空");
+        }
+        let mut g = self.inner.write();
+        if let Some(project_id) = project_id.as_deref() {
+            if !g.projects.iter().any(|project| project.id == project_id) {
+                anyhow::bail!("所属项目不存在");
+            }
+        }
+        let mut collection = Collection::new(name.to_string());
+        collection.project_id = project_id;
+        upsert_collection(&self.db.lock(), &collection)?;
+        g.collections.push(collection.clone());
+        Ok(collection)
+    }
+
+    pub fn rename_collection(&self, id: &str, name: String) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        if let Some(index) = g.collections.iter().position(|c| c.id == id) {
+            let mut collection = g.collections[index].clone();
+            collection.name = name;
+            collection.updated_at = now_ms();
+            upsert_collection(&self.db.lock(), &collection)?;
+            g.collections[index] = collection;
+        }
+        Ok(())
+    }
+
+    pub fn save_collection(&self, mut collection: Collection) -> anyhow::Result<Collection> {
+        let mut g = self.inner.write();
+        if let Some(index) = g
+            .collections
+            .iter()
+            .position(|item| item.id == collection.id)
+        {
+            collection.created_at = g.collections[index].created_at;
+            collection.updated_at = now_ms();
+            upsert_collection(&self.db.lock(), &collection)?;
+            g.collections[index] = collection.clone();
+            Ok(collection)
+        } else {
+            anyhow::bail!("集合不存在")
+        }
+    }
+
+    pub fn collection_auth(&self, collection_id: Option<&str>) -> Option<AuthSpec> {
+        let collection_id = collection_id?;
+        self.inner
+            .read()
+            .collections
+            .iter()
+            .find(|collection| collection.id == collection_id)
+            .and_then(|collection| collection.auth.clone())
+    }
+
+    /// 删集合会连带删掉它下面所有文件夹、接口和集合环境。
+    pub fn delete_collection(&self, id: &str) -> anyhow::Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM workspace_apis WHERE collection_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM workspace_folders WHERE collection_id = ?1",
+            [id],
+        )?;
+        tx.execute(
+            "DELETE FROM workspace_environments WHERE collection_id = ?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM workspace_collections WHERE id = ?1", [id])?;
+        tx.commit()?;
+        drop(db);
+
+        let mut g = self.inner.write();
+        g.collections.retain(|c| c.id != id);
+        g.folders.retain(|f| f.collection_id != id);
+        g.apis.retain(|a| a.collection_id != id);
+        g.environments
+            .retain(|e| e.collection_id.as_deref() != Some(id));
+        Ok(())
+    }
+
+    pub fn create_folder(
+        &self,
+        collection_id: String,
+        parent_id: Option<String>,
+        name: String,
+    ) -> anyhow::Result<FolderItem> {
+        let mut g = self.inner.write();
+        let sort = g
+            .folders
+            .iter()
+            .filter(|f| f.collection_id == collection_id && f.parent_id == parent_id)
+            .map(|f| f.sort)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let folder = FolderItem {
+            id: uid(),
+            collection_id,
+            parent_id,
+            name,
+            source_path: None,
+            java_ref: None,
+            description: String::new(),
+            sort,
+        };
+        upsert_folder(&self.db.lock(), &folder)?;
+        g.folders.push(folder.clone());
+        Ok(folder)
+    }
+
+    pub fn rename_folder(&self, id: &str, name: String) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        if let Some(index) = g.folders.iter().position(|f| f.id == id) {
+            let mut folder = g.folders[index].clone();
+            folder.name = name;
+            upsert_folder(&self.db.lock(), &folder)?;
+            g.folders[index] = folder;
+        }
+        Ok(())
+    }
+
+    /// 递归删除文件夹及其子树。
+    pub fn delete_folder(&self, id: &str) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        let mut doomed = vec![id.to_string()];
+        let mut index = 0;
+        while index < doomed.len() {
+            let current = doomed[index].clone();
+            doomed.extend(
+                g.folders
+                    .iter()
+                    .filter(|f| f.parent_id.as_deref() == Some(current.as_str()))
+                    .map(|f| f.id.clone()),
+            );
+            index += 1;
+        }
+        let doomed_set: HashSet<&str> = doomed.iter().map(String::as_str).collect();
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for folder_id in &doomed {
+            tx.execute(
+                "DELETE FROM workspace_apis WHERE folder_id = ?1",
+                [folder_id],
+            )?;
+            tx.execute("DELETE FROM workspace_folders WHERE id = ?1", [folder_id])?;
+        }
+        tx.commit()?;
+        drop(db);
+
+        g.folders.retain(|f| !doomed_set.contains(f.id.as_str()));
+        g.apis.retain(|a| {
+            !a.folder_id
+                .as_deref()
+                .is_some_and(|folder_id| doomed_set.contains(folder_id))
+        });
+        Ok(())
+    }
+
+    pub fn create_api(
+        &self,
+        collection_id: String,
+        folder_id: Option<String>,
+        name: String,
+    ) -> anyhow::Result<ApiItem> {
+        let mut g = self.inner.write();
+        let mut api = ApiItem::new_manual(collection_id, folder_id, name);
+        api.sort = g
+            .apis
+            .iter()
+            .filter(|a| a.collection_id == api.collection_id && a.folder_id == api.folder_id)
+            .map(|a| a.sort)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        upsert_api(&self.db.lock(), &api)?;
+        g.apis.push(api.clone());
+        Ok(api)
+    }
+
+    /// 整体保存接口。同步元数据只允许后端已有值覆盖前端空值。
+    pub fn save_api(&self, mut api: ApiItem) -> anyhow::Result<ApiItem> {
+        let mut g = self.inner.write();
+        api.updated_at = now_ms();
+        if let Some(slot) = g.apis.iter().find(|a| a.id == api.id) {
+            api.created_at = slot.created_at;
+            if api.java_ref.is_none() {
+                api.java_ref = slot.java_ref.clone();
+            }
+            if api.schema.is_none() {
+                api.schema = slot.schema.clone();
+            }
+            if api.source.is_none() {
+                api.source = slot.source.clone();
+            }
+            api.source_hash = slot.source_hash.clone();
+            api.sync_state = slot.sync_state;
+        }
+        upsert_api(&self.db.lock(), &api)?;
+        match g.apis.iter_mut().find(|a| a.id == api.id) {
+            Some(slot) => *slot = api.clone(),
+            None => g.apis.push(api.clone()),
+        }
+        Ok(api)
+    }
+
+    pub fn delete_apis(&self, ids: &[String]) -> anyhow::Result<usize> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        let mut removed = 0;
+        for id in ids {
+            removed += tx.execute("DELETE FROM workspace_apis WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        drop(db);
+        self.inner.write().apis.retain(|a| !ids.contains(&a.id));
+        Ok(removed)
+    }
+
+    pub fn move_api(
+        &self,
+        id: &str,
+        collection_id: String,
+        folder_id: Option<String>,
+        target_index: usize,
+    ) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        let Some(api_index) = g.apis.iter().position(|api| api.id == id) else {
+            anyhow::bail!("接口不存在");
+        };
+        let target_collection_id =
+            resolve_target_collection(&g, &collection_id, folder_id.as_deref())?;
+        g.apis[api_index].collection_id = target_collection_id.clone();
+        g.apis[api_index].folder_id = folder_id.clone();
+        g.apis[api_index].updated_at = now_ms();
+
+        let mut siblings: Vec<usize> = g
+            .apis
+            .iter()
+            .enumerate()
+            .filter(|(_, api)| {
+                api.id != id
+                    && api.collection_id == target_collection_id
+                    && api.folder_id == folder_id
+            })
+            .map(|(index, _)| index)
+            .collect();
+        siblings.sort_by_key(|index| g.apis[*index].sort);
+        siblings.insert(target_index.min(siblings.len()), api_index);
+        for (sort, index) in siblings.into_iter().enumerate() {
+            g.apis[index].sort = sort as i32 + 1;
+        }
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for api in g
+            .apis
+            .iter()
+            .filter(|api| api.collection_id == target_collection_id && api.folder_id == folder_id)
+        {
+            upsert_api(&tx, api)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_folder(
+        &self,
+        id: &str,
+        collection_id: String,
+        parent_id: Option<String>,
+        target_index: usize,
+    ) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        let Some(folder_index) = g.folders.iter().position(|folder| folder.id == id) else {
+            anyhow::bail!("文件夹不存在");
+        };
+        let descendants = descendant_folder_ids(&g.folders, id);
+        if parent_id
+            .as_deref()
+            .is_some_and(|parent| parent == id || descendants.contains(parent))
+        {
+            anyhow::bail!("不能把文件夹移动到自身或其子文件夹中");
+        }
+        let target_collection_id =
+            resolve_target_collection(&g, &collection_id, parent_id.as_deref())?;
+        g.folders[folder_index].collection_id = target_collection_id.clone();
+        g.folders[folder_index].parent_id = parent_id.clone();
+        for folder in g
+            .folders
+            .iter_mut()
+            .filter(|folder| descendants.contains(folder.id.as_str()))
+        {
+            folder.collection_id = target_collection_id.clone();
+        }
+        for api in g.apis.iter_mut().filter(|api| {
+            api.folder_id
+                .as_deref()
+                .is_some_and(|folder_id| folder_id == id || descendants.contains(folder_id))
+        }) {
+            api.collection_id = target_collection_id.clone();
+            api.updated_at = now_ms();
+        }
+
+        let mut siblings: Vec<usize> = g
+            .folders
+            .iter()
+            .enumerate()
+            .filter(|(_, folder)| {
+                folder.id != id
+                    && folder.collection_id == target_collection_id
+                    && folder.parent_id == parent_id
+            })
+            .map(|(index, _)| index)
+            .collect();
+        siblings.sort_by_key(|index| g.folders[*index].sort);
+        siblings.insert(target_index.min(siblings.len()), folder_index);
+        for (sort, index) in siblings.into_iter().enumerate() {
+            g.folders[index].sort = sort as i32 + 1;
+        }
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for folder in &g.folders {
+            if folder.id == id
+                || descendants.contains(folder.id.as_str())
+                || (folder.collection_id == target_collection_id && folder.parent_id == parent_id)
+            {
+                upsert_folder(&tx, folder)?;
+            }
+        }
+        for api in g.apis.iter().filter(|api| {
+            api.folder_id
+                .as_deref()
+                .is_some_and(|folder_id| folder_id == id || descendants.contains(folder_id))
+        }) {
+            upsert_api(&tx, api)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn duplicate_api(
+        &self,
+        id: &str,
+        collection_id: Option<String>,
+        folder_id: Option<String>,
+    ) -> anyhow::Result<ApiItem> {
+        let mut g = self.inner.write();
+        let source = g
+            .apis
+            .iter()
+            .find(|api| api.id == id)
+            .cloned()
+            .context("接口不存在")?;
+        let target_folder_id = if collection_id.is_some() {
+            folder_id
+        } else {
+            source.folder_id.clone()
+        };
+        let target_collection_id = resolve_target_collection(
+            &g,
+            collection_id.as_deref().unwrap_or(&source.collection_id),
+            target_folder_id.as_deref(),
+        )?;
+        let mut copy = duplicate_api_item(&source, target_collection_id, target_folder_id, true);
+        copy.sort = next_api_sort(&g, &copy.collection_id, copy.folder_id.as_deref());
+        upsert_api(&self.db.lock(), &copy)?;
+        g.apis.push(copy.clone());
+        Ok(copy)
+    }
+
+    pub fn duplicate_folder(
+        &self,
+        id: &str,
+        collection_id: Option<String>,
+        parent_id: Option<String>,
+    ) -> anyhow::Result<FolderItem> {
+        let mut g = self.inner.write();
+        let source = g
+            .folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .cloned()
+            .context("文件夹不存在")?;
+        let target_parent_id = if collection_id.is_some() {
+            parent_id
+        } else {
+            source.parent_id.clone()
+        };
+        let target_collection_id = resolve_target_collection(
+            &g,
+            collection_id.as_deref().unwrap_or(&source.collection_id),
+            target_parent_id.as_deref(),
+        )?;
+        let source_descendants = descendant_folder_ids(&g.folders, id);
+        let source_ids: HashSet<String> = std::iter::once(id.to_string())
+            .chain(source_descendants.iter().cloned())
+            .collect();
+        let id_map: HashMap<String, String> = source_ids
+            .iter()
+            .map(|source_id| (source_id.clone(), uid()))
+            .collect();
+
+        let mut folders = Vec::new();
+        for folder in g
+            .folders
+            .iter()
+            .filter(|folder| source_ids.contains(folder.id.as_str()))
+        {
+            let mut copy = folder.clone();
+            copy.id = id_map[&folder.id].clone();
+            copy.collection_id = target_collection_id.clone();
+            copy.parent_id = if folder.id == id {
+                target_parent_id.clone()
+            } else {
+                folder
+                    .parent_id
+                    .as_ref()
+                    .and_then(|parent| id_map.get(parent).cloned())
+            };
+            copy.java_ref = None;
+            copy.source_path = None;
+            if folder.id == id {
+                copy.name = copy_name(&folder.name);
+                copy.sort =
+                    next_folder_sort(&g, &target_collection_id, target_parent_id.as_deref());
+            }
+            folders.push(copy);
+        }
+        let mut apis = Vec::new();
+        for api in g.apis.iter().filter(|api| {
+            api.folder_id
+                .as_deref()
+                .is_some_and(|folder_id| source_ids.contains(folder_id))
+        }) {
+            let copied_folder_id = api
+                .folder_id
+                .as_ref()
+                .and_then(|folder| id_map.get(folder))
+                .cloned();
+            apis.push(duplicate_api_item(
+                api,
+                target_collection_id.clone(),
+                copied_folder_id,
+                false,
+            ));
+        }
+        let root = folders
+            .iter()
+            .find(|folder| folder.id == id_map[id])
+            .cloned()
+            .context("复制文件夹失败")?;
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for folder in &folders {
+            upsert_folder(&tx, folder)?;
+        }
+        for api in &apis {
+            upsert_api(&tx, api)?;
+        }
+        tx.commit()?;
+        g.folders.extend(folders);
+        g.apis.extend(apis);
+        Ok(root)
+    }
+
+    pub fn duplicate_collection(&self, id: &str) -> anyhow::Result<Collection> {
+        let mut g = self.inner.write();
+        let source = g
+            .collections
+            .iter()
+            .find(|collection| collection.id == id)
+            .cloned()
+            .context("集合不存在")?;
+        let timestamp = now_ms();
+        let mut collection = source.clone();
+        collection.id = uid();
+        collection.name = copy_name(&source.name);
+        collection.project_root = None;
+        collection.created_at = timestamp;
+        collection.updated_at = timestamp;
+
+        let source_folders: Vec<&FolderItem> = g
+            .folders
+            .iter()
+            .filter(|folder| folder.collection_id == id)
+            .collect();
+        let id_map: HashMap<String, String> = source_folders
+            .iter()
+            .map(|folder| (folder.id.clone(), uid()))
+            .collect();
+        let folders: Vec<FolderItem> = source_folders
+            .into_iter()
+            .map(|folder| {
+                let mut copy = folder.clone();
+                copy.id = id_map[&folder.id].clone();
+                copy.collection_id = collection.id.clone();
+                copy.parent_id = folder
+                    .parent_id
+                    .as_ref()
+                    .and_then(|parent| id_map.get(parent).cloned());
+                copy.java_ref = None;
+                copy.source_path = None;
+                copy
+            })
+            .collect();
+        let apis: Vec<ApiItem> = g
+            .apis
+            .iter()
+            .filter(|api| api.collection_id == id)
+            .map(|api| {
+                duplicate_api_item(
+                    api,
+                    collection.id.clone(),
+                    api.folder_id
+                        .as_ref()
+                        .and_then(|folder| id_map.get(folder))
+                        .cloned(),
+                    false,
+                )
+            })
+            .collect();
+        let environments: Vec<Environment> = g
+            .environments
+            .iter()
+            .filter(|env| env.collection_id.as_deref() == Some(id))
+            .map(|env| {
+                let mut copy = env.clone();
+                copy.id = uid();
+                copy.collection_id = Some(collection.id.clone());
+                copy
+            })
+            .collect();
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        upsert_collection(&tx, &collection)?;
+        for folder in &folders {
+            upsert_folder(&tx, folder)?;
+        }
+        for api in &apis {
+            upsert_api(&tx, api)?;
+        }
+        for env in &environments {
+            upsert_environment(&tx, env)?;
+        }
+        tx.commit()?;
+        g.collections.push(collection.clone());
+        g.folders.extend(folders);
+        g.apis.extend(apis);
+        g.environments.extend(environments);
+        Ok(collection)
+    }
+
+    pub fn save_environment(&self, env: Environment) -> anyhow::Result<Environment> {
+        upsert_environment(&self.db.lock(), &env)?;
+        let mut g = self.inner.write();
+        match g.environments.iter_mut().find(|e| e.id == env.id) {
+            Some(slot) => *slot = env.clone(),
+            None => g.environments.push(env.clone()),
+        }
+        Ok(env)
+    }
+
+    pub fn delete_environment(&self, id: &str) -> anyhow::Result<()> {
+        let active_env_id = self.inner.read().active_env_id.clone();
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM workspace_environments WHERE id = ?1", [id])?;
+        if active_env_id.as_deref() == Some(id) {
+            set_meta(&tx, "active_env_id", &Option::<String>::None)?;
+        }
+        tx.commit()?;
+        drop(db);
+
+        let mut g = self.inner.write();
+        g.environments.retain(|e| e.id != id);
+        if g.active_env_id.as_deref() == Some(id) {
+            g.active_env_id = None;
+        }
+        Ok(())
+    }
+
+    pub fn set_active_env(&self, id: Option<String>) -> anyhow::Result<()> {
+        set_meta(&*self.db.lock(), "active_env_id", &id)?;
+        self.inner.write().active_env_id = id;
+        Ok(())
+    }
+
+    pub fn save_globals(&self, globals: Vec<EnvVar>) -> anyhow::Result<()> {
+        set_meta(&*self.db.lock(), "globals", &globals)?;
+        self.inner.write().globals = globals;
+        Ok(())
+    }
+
+    /// 变量按 全局 < 集合 < 环境 的优先级合并，越靠后越优先。
+    pub fn resolve_vars(&self, collection_id: Option<&str>) -> HashMap<String, String> {
+        let g = self.inner.read();
+        let mut out = HashMap::new();
+        for variable in g.globals.iter().filter(|v| v.enabled) {
+            out.insert(variable.name.clone(), variable.value.clone());
+        }
+        if let Some(collection_id) = collection_id {
+            if let Some(collection) = g.collections.iter().find(|c| c.id == collection_id) {
+                out.extend(collection.variables.clone());
+            }
+        }
+        if let Some(env_id) = g.active_env_id.as_deref() {
+            if let Some(env) = g.environments.iter().find(|e| e.id == env_id) {
+                for variable in env.variables.iter().filter(|v| v.enabled) {
+                    out.insert(variable.name.clone(), variable.value.clone());
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(dead_code)]
+    pub fn find_collection_by_root(&self, root: &str) -> Option<Collection> {
+        self.inner
+            .read()
+            .collections
+            .iter()
+            .find(|c| c.project_root.as_deref() == Some(root))
+            .cloned()
+    }
+
+    pub fn preview_pcas_import(&self, document: &PcasDocument) -> anyhow::Result<PcasDiffSummary> {
+        document.validate()?;
+        Ok(preview_pcas_data(&self.inner.read(), document))
+    }
+
+    pub fn apply_pcas_import(
+        &self,
+        document: &PcasDocument,
+        selected_java_refs: Option<&[String]>,
+    ) -> anyhow::Result<PcasApplyResult> {
+        document.validate()?;
+        let diff = preview_pcas_data(&self.inner.read(), document);
+        let selected: Option<HashSet<&str>> =
+            selected_java_refs.map(|refs| refs.iter().map(String::as_str).collect());
+        let change_by_ref: HashMap<&str, PcasChangeKind> = diff
+            .items
+            .iter()
+            .map(|item| (item.java_ref.as_str(), item.kind))
+            .collect();
+
+        let (collection_id, applied, open_api_id) = self.with_data_mut(|data| {
+            let collection_index = data.collections.iter().position(|collection| {
+                same_project_root(collection.project_root.as_deref(), &document.project.root)
+            });
+            let collection_id = if let Some(index) = collection_index {
+                let collection = &mut data.collections[index];
+                collection.project_root = Some(document.project.root.clone());
+                collection.vcs_branch = document.project.vcs_branch.clone();
+                collection.description = document.collection.description.clone();
+                for (name, value) in &document.collection.variables {
+                    collection
+                        .variables
+                        .entry(name.clone())
+                        .or_insert_with(|| value.clone());
+                }
+                collection.updated_at = now_ms();
+                collection.id.clone()
+            } else {
+                let mut collection = Collection::new(document.collection.name.clone());
+                collection.description = document.collection.description.clone();
+                collection.project_root = Some(document.project.root.clone());
+                collection.vcs_branch = document.project.vcs_branch.clone();
+                collection.variables = document.collection.variables.clone();
+                let id = collection.id.clone();
+                data.collections.push(collection);
+                id
+            };
+
+            let mut folder_ids: HashMap<String, String> = data
+                .folders
+                .iter()
+                .filter(|folder| folder.collection_id == collection_id)
+                .filter_map(|folder| {
+                    folder
+                        .java_ref
+                        .clone()
+                        .map(|java_ref| (java_ref, folder.id.clone()))
+                })
+                .collect();
+            for source in &document.folders {
+                if let Some(id) = folder_ids.get(&source.java_ref).cloned() {
+                    if let Some(folder) = data.folders.iter_mut().find(|folder| folder.id == id) {
+                        folder.name = source.name.clone();
+                        folder.source_path = source.source_path.clone();
+                        folder.description = source.description.clone();
+                    }
+                } else {
+                    let id = uid();
+                    let folder = FolderItem {
+                        id: id.clone(),
+                        collection_id: collection_id.clone(),
+                        parent_id: None,
+                        name: source.name.clone(),
+                        source_path: source.source_path.clone(),
+                        java_ref: Some(source.java_ref.clone()),
+                        description: source.description.clone(),
+                        sort: next_folder_sort(data, &collection_id, None),
+                    };
+                    folder_ids.insert(source.java_ref.clone(), id);
+                    data.folders.push(folder);
+                }
+            }
+            for source in &document.folders {
+                let Some(id) = folder_ids.get(&source.java_ref) else {
+                    continue;
+                };
+                let parent_id = source
+                    .parent_java_ref
+                    .as_ref()
+                    .and_then(|java_ref| folder_ids.get(java_ref))
+                    .cloned();
+                if let Some(folder) = data.folders.iter_mut().find(|folder| folder.id == *id) {
+                    folder.parent_id = parent_id;
+                }
+            }
+
+            for source in &document.environments {
+                if let Some(environment) = data.environments.iter_mut().find(|environment| {
+                    environment.collection_id.as_deref() == Some(collection_id.as_str())
+                        && environment.name == source.name
+                }) {
+                    for (name, value) in &source.variables {
+                        if !environment
+                            .variables
+                            .iter()
+                            .any(|variable| variable.name == *name)
+                        {
+                            environment.variables.push(EnvVar {
+                                name: name.clone(),
+                                value: value.clone(),
+                                enabled: true,
+                                secret: false,
+                            });
+                        }
+                    }
+                } else {
+                    data.environments.push(Environment {
+                        id: uid(),
+                        name: source.name.clone(),
+                        variables: source
+                            .variables
+                            .iter()
+                            .map(|(name, value)| EnvVar {
+                                name: name.clone(),
+                                value: value.clone(),
+                                enabled: true,
+                                secret: false,
+                            })
+                            .collect(),
+                        collection_id: Some(collection_id.clone()),
+                    });
+                }
+            }
+
+            let mut applied = 0;
+            let mut open_api_id = None;
+            for source in &document.apis {
+                let kind = change_by_ref
+                    .get(source.java_ref.as_str())
+                    .copied()
+                    .unwrap_or(PcasChangeKind::Unchanged);
+                if kind == PcasChangeKind::Unchanged
+                    || selected
+                        .as_ref()
+                        .is_some_and(|refs| !refs.contains(source.java_ref.as_str()))
+                {
+                    continue;
+                }
+                let folder_id = source
+                    .folder_java_ref
+                    .as_ref()
+                    .and_then(|java_ref| folder_ids.get(java_ref))
+                    .cloned();
+                if let Some(index) = data.apis.iter().position(|api| {
+                    api.collection_id == collection_id
+                        && api.java_ref.as_deref() == Some(source.java_ref.as_str())
+                }) {
+                    merge_pcas_api(&mut data.apis[index], source, folder_id);
+                    open_api_id.get_or_insert_with(|| data.apis[index].id.clone());
+                } else {
+                    let timestamp = now_ms();
+                    let sort = next_api_sort(data, &collection_id, folder_id.as_deref());
+                    let mut query = source.query.clone();
+                    for param in &mut query {
+                        param.sync_state =
+                            Some(crate::workspace::http_client::SourceFieldState::Synced);
+                    }
+                    let mut schema = source.schema.clone();
+                    mark_schema_fields(
+                        &mut schema,
+                        crate::workspace::http_client::SourceFieldState::Synced,
+                    );
+                    let id = uid();
+                    let api = ApiItem {
+                        id: id.clone(),
+                        collection_id: collection_id.clone(),
+                        folder_id,
+                        name: source.name.clone(),
+                        method: source.method.clone(),
+                        url: source.url.clone(),
+                        headers: Vec::new(),
+                        query,
+                        body: source.body.clone(),
+                        auth: None,
+                        options: None,
+                        description: source.description.clone(),
+                        pre_request_script: String::new(),
+                        test_script: String::new(),
+                        java_ref: Some(source.java_ref.clone()),
+                        schema: Some(schema),
+                        source: Some(source.source.clone()),
+                        sync_state: SyncState::Synced,
+                        source_hash: Some(source.hash.clone()),
+                        sort,
+                        created_at: timestamp,
+                        updated_at: timestamp,
+                    };
+                    data.apis.push(api);
+                    open_api_id.get_or_insert(id);
+                }
+                applied += 1;
+            }
+
+            for item in diff
+                .items
+                .iter()
+                .filter(|item| item.kind == PcasChangeKind::Removed)
+            {
+                if selected
+                    .as_ref()
+                    .is_some_and(|refs| !refs.contains(item.java_ref.as_str()))
+                {
+                    continue;
+                }
+                if let Some(api) = data.apis.iter_mut().find(|api| {
+                    api.collection_id == collection_id
+                        && api.java_ref.as_deref() == Some(item.java_ref.as_str())
+                }) {
+                    api.sync_state = SyncState::Orphaned;
+                    api.updated_at = now_ms();
+                    open_api_id.get_or_insert_with(|| api.id.clone());
+                    applied += 1;
+                }
+            }
+            (collection_id, applied, open_api_id)
+        })?;
+
+        Ok(PcasApplyResult {
+            collection_id,
+            applied,
+            open_api_id,
+            diff,
+        })
+    }
+
+    /// 插件同步的批量入口：在单个事务内替换快照。
+    #[allow(dead_code)]
+    pub fn with_data_mut<F, R>(&self, f: F) -> anyhow::Result<R>
+    where
+        F: FnOnce(&mut WorkspaceData) -> R,
+    {
+        let mut next = self.inner.read().clone();
+        let result = f(&mut next);
+        persist_snapshot(&mut self.db.lock(), &next)?;
+        *self.inner.write() = next;
+        Ok(result)
+    }
+}
+
+fn preview_pcas_data(data: &WorkspaceData, document: &PcasDocument) -> PcasDiffSummary {
+    let collection = data.collections.iter().find(|collection| {
+        same_project_root(collection.project_root.as_deref(), &document.project.root)
+    });
+    let mut summary = PcasDiffSummary {
+        collection_id: collection.map(|collection| collection.id.clone()),
+        ..PcasDiffSummary::default()
+    };
+    let Some(collection) = collection else {
+        for source in &document.apis {
+            summary.added += 1;
+            summary.items.push(PcasDiffItem {
+                java_ref: source.java_ref.clone(),
+                name: source.name.clone(),
+                kind: PcasChangeKind::Added,
+                existing_id: None,
+            });
+        }
+        return summary;
+    };
+
+    let incoming_refs: HashSet<&str> = document
+        .apis
+        .iter()
+        .map(|api| api.java_ref.as_str())
+        .collect();
+    for source in &document.apis {
+        let existing = data.apis.iter().find(|api| {
+            api.collection_id == collection.id
+                && api.java_ref.as_deref() == Some(source.java_ref.as_str())
+        });
+        let kind = match existing {
+            None => PcasChangeKind::Added,
+            Some(api)
+                if api.source_hash.as_deref() != Some(source.hash.as_str())
+                    || api.sync_state == SyncState::Orphaned =>
+            {
+                PcasChangeKind::Changed
+            }
+            Some(_) => PcasChangeKind::Unchanged,
+        };
+        match kind {
+            PcasChangeKind::Added => summary.added += 1,
+            PcasChangeKind::Changed => summary.changed += 1,
+            PcasChangeKind::Unchanged => summary.unchanged += 1,
+            PcasChangeKind::Removed => summary.removed += 1,
+        }
+        summary.items.push(PcasDiffItem {
+            java_ref: source.java_ref.clone(),
+            name: source.name.clone(),
+            kind,
+            existing_id: existing.map(|api| api.id.clone()),
+        });
+    }
+    for existing in data.apis.iter().filter(|api| {
+        api.collection_id == collection.id
+            && api.java_ref.as_deref().is_some_and(|java_ref| {
+                !incoming_refs.contains(java_ref) && is_in_scope(java_ref, &document.scope)
+            })
+    }) {
+        summary.removed += 1;
+        summary.items.push(PcasDiffItem {
+            java_ref: existing.java_ref.clone().unwrap_or_default(),
+            name: existing.name.clone(),
+            kind: PcasChangeKind::Removed,
+            existing_id: Some(existing.id.clone()),
+        });
+    }
+    summary
+}
+
+fn merge_pcas_api(api: &mut ApiItem, source: &PcasApi, folder_id: Option<String>) {
+    api.name = source.name.clone();
+    api.method = source.method.clone();
+    api.url = source.url.clone();
+    api.folder_id = folder_id;
+    api.description = source.description.clone();
+    api.query = merge_query_params(&api.query, &source.query);
+    api.body = merge_request_body(&api.body, &source.body);
+    api.schema = Some(merge_api_schema(api.schema.as_ref(), &source.schema));
+    api.source = Some(source.source.clone());
+    api.source_hash = Some(source.hash.clone());
+    api.sync_state = SyncState::Updated;
+    api.updated_at = now_ms();
+}
+
+fn merge_query_params(
+    existing: &[crate::workspace::http_client::QueryParam],
+    incoming: &[crate::workspace::http_client::QueryParam],
+) -> Vec<crate::workspace::http_client::QueryParam> {
+    use crate::workspace::http_client::SourceFieldState;
+
+    let incoming_names: HashSet<&str> = incoming.iter().map(|item| item.name.as_str()).collect();
+    let mut merged = Vec::with_capacity(existing.len().max(incoming.len()));
+    for source in incoming {
+        let mut item = source.clone();
+        if let Some(current) = existing.iter().find(|item| item.name == source.name) {
+            item.value = current.value.clone();
+            item.enabled = current.enabled;
+            item.sync_state = Some(SourceFieldState::Synced);
+        } else {
+            item.sync_state = Some(SourceFieldState::Added);
+        }
+        merged.push(item);
+    }
+    for current in existing
+        .iter()
+        .filter(|item| !incoming_names.contains(item.name.as_str()))
+    {
+        let mut item = current.clone();
+        item.sync_state = Some(SourceFieldState::Removed);
+        merged.push(item);
+    }
+    merged
+}
+
+fn merge_request_body(
+    existing: &crate::workspace::http_client::RequestBody,
+    incoming: &crate::workspace::http_client::RequestBody,
+) -> crate::workspace::http_client::RequestBody {
+    use crate::workspace::http_client::RequestBody;
+
+    match (existing, incoming) {
+        (
+            RequestBody::Raw { text: current, .. },
+            RequestBody::Raw {
+                content_type,
+                text: source,
+            },
+        ) if content_type.to_ascii_lowercase().contains("json") => {
+            let merged = serde_json::from_str::<serde_json::Value>(source)
+                .ok()
+                .zip(serde_json::from_str::<serde_json::Value>(current).ok())
+                .map(|(source, current)| merge_json_example(source, &current))
+                .and_then(|value| serde_json::to_string_pretty(&value).ok())
+                .unwrap_or_else(|| source.clone());
+            RequestBody::Raw {
+                content_type: content_type.clone(),
+                text: merged,
+            }
+        }
+        (
+            RequestBody::UrlEncoded { fields: current },
+            RequestBody::UrlEncoded { fields: source },
+        ) => {
+            let mut fields = source.clone();
+            for field in &mut fields {
+                if let Some(saved) = current.iter().find(|saved| saved.name == field.name) {
+                    field.value = saved.value.clone();
+                    field.enabled = saved.enabled;
+                }
+            }
+            RequestBody::UrlEncoded { fields }
+        }
+        (RequestBody::Multipart { fields: current }, RequestBody::Multipart { fields: source }) => {
+            let mut fields = source.clone();
+            for field in &mut fields {
+                if let Some(saved) = current.iter().find(|saved| saved.name == field.name) {
+                    field.value = saved.value.clone();
+                    field.path = saved.path.clone();
+                    field.enabled = saved.enabled;
+                }
+            }
+            RequestBody::Multipart { fields }
+        }
+        _ => incoming.clone(),
+    }
+}
+
+fn merge_json_example(source: serde_json::Value, current: &serde_json::Value) -> serde_json::Value {
+    match (source, current) {
+        (serde_json::Value::Object(mut source), serde_json::Value::Object(current)) => {
+            for (name, value) in source.iter_mut() {
+                if let Some(saved) = current.get(name) {
+                    *value = merge_json_example(value.take(), saved);
+                }
+            }
+            for (name, value) in current {
+                source.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+            serde_json::Value::Object(source)
+        }
+        (serde_json::Value::Array(source), serde_json::Value::Array(current)) => {
+            let Some(template) = source.first() else {
+                return serde_json::Value::Array(current.clone());
+            };
+            if current.is_empty() {
+                serde_json::Value::Array(source)
+            } else {
+                serde_json::Value::Array(
+                    current
+                        .iter()
+                        .map(|value| merge_json_example(template.clone(), value))
+                        .collect(),
+                )
+            }
+        }
+        (_, current) => current.clone(),
+    }
+}
+
+fn merge_api_schema(existing: Option<&ApiSchema>, incoming: &ApiSchema) -> ApiSchema {
+    let Some(existing) = existing else {
+        let mut schema = incoming.clone();
+        mark_schema_fields(
+            &mut schema,
+            crate::workspace::http_client::SourceFieldState::Added,
+        );
+        return schema;
+    };
+    ApiSchema {
+        request_fields: merge_field_docs(&existing.request_fields, &incoming.request_fields),
+        response_fields: merge_field_docs(&existing.response_fields, &incoming.response_fields),
+        request_example: incoming.request_example.clone(),
+        response_example: incoming.response_example.clone(),
+        examples: existing.examples.clone(),
+    }
+}
+
+fn merge_field_docs(existing: &[FieldDoc], incoming: &[FieldDoc]) -> Vec<FieldDoc> {
+    use crate::workspace::http_client::SourceFieldState;
+
+    let incoming_paths: HashSet<&str> = incoming.iter().map(|field| field.path.as_str()).collect();
+    let mut merged = Vec::with_capacity(existing.len().max(incoming.len()));
+    for source in incoming {
+        let mut field = source.clone();
+        field.sync_state = Some(if existing.iter().any(|saved| saved.path == source.path) {
+            SourceFieldState::Synced
+        } else {
+            SourceFieldState::Added
+        });
+        merged.push(field);
+    }
+    for saved in existing
+        .iter()
+        .filter(|field| !incoming_paths.contains(field.path.as_str()))
+    {
+        let mut field = saved.clone();
+        field.sync_state = Some(SourceFieldState::Removed);
+        merged.push(field);
+    }
+    merged
+}
+
+fn mark_schema_fields(
+    schema: &mut ApiSchema,
+    state: crate::workspace::http_client::SourceFieldState,
+) {
+    for field in schema
+        .request_fields
+        .iter_mut()
+        .chain(schema.response_fields.iter_mut())
+    {
+        field.sync_state = Some(state);
+    }
+}
+
+fn same_project_root(existing: Option<&str>, incoming: &str) -> bool {
+    existing.is_some_and(|existing| {
+        normalize_project_root(existing) == normalize_project_root(incoming)
+    })
+}
+
+fn normalize_project_root(value: &str) -> String {
+    let normalized = value.trim().replace('\\', "/");
+    let normalized = normalized.trim_end_matches('/');
+    if normalized.as_bytes().get(1) == Some(&b':') {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized.to_string()
+    }
+}
+
+fn database_is_empty(conn: &Connection) -> anyhow::Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM workspace_collections)
+              + (SELECT COUNT(*) FROM workspace_folders)
+              + (SELECT COUNT(*) FROM workspace_apis)
+              + (SELECT COUNT(*) FROM workspace_environments)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count == 0)
+}
+
+fn validate_cookie(cookie: &StoredCookie) -> anyhow::Result<()> {
+    if cookie.name.trim().is_empty() {
+        anyhow::bail!("Cookie 名称不能为空");
+    }
+    if cookie.name.contains([';', '=', '\n', '\r']) {
+        anyhow::bail!("Cookie 名称包含非法字符");
+    }
+    if cookie.value.contains([';', '\n', '\r']) {
+        anyhow::bail!("Cookie 值包含非法字符");
+    }
+    if cookie.domain.trim().is_empty()
+        || cookie.domain.contains("//")
+        || cookie.domain.contains(['/', '\n', '\r'])
+    {
+        anyhow::bail!("Cookie Domain 无效");
+    }
+    if !cookie.path.starts_with('/') {
+        anyhow::bail!("Cookie Path 必须以 / 开头");
+    }
+    Ok(())
+}
+
+fn default_cookie_path(request_path: &str) -> String {
+    if !request_path.starts_with('/') || request_path == "/" {
+        return "/".to_string();
+    }
+    request_path
+        .rsplit_once('/')
+        .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+        .unwrap_or("/")
+        .to_string()
+}
+
+fn resolve_target_collection(
+    data: &WorkspaceData,
+    collection_id: &str,
+    folder_id: Option<&str>,
+) -> anyhow::Result<String> {
+    if let Some(folder_id) = folder_id {
+        return data
+            .folders
+            .iter()
+            .find(|folder| folder.id == folder_id)
+            .map(|folder| folder.collection_id.clone())
+            .context("目标文件夹不存在");
+    }
+    if data
+        .collections
+        .iter()
+        .any(|collection| collection.id == collection_id)
+    {
+        Ok(collection_id.to_string())
+    } else {
+        anyhow::bail!("目标集合不存在")
+    }
+}
+
+fn descendant_folder_ids(folders: &[FolderItem], root_id: &str) -> HashSet<String> {
+    let mut descendants = HashSet::new();
+    let mut pending = vec![root_id.to_string()];
+    while let Some(parent_id) = pending.pop() {
+        for folder in folders
+            .iter()
+            .filter(|folder| folder.parent_id.as_deref() == Some(parent_id.as_str()))
+        {
+            if descendants.insert(folder.id.clone()) {
+                pending.push(folder.id.clone());
+            }
+        }
+    }
+    descendants
+}
+
+fn next_api_sort(data: &WorkspaceData, collection_id: &str, folder_id: Option<&str>) -> i32 {
+    data.apis
+        .iter()
+        .filter(|api| api.collection_id == collection_id && api.folder_id.as_deref() == folder_id)
+        .map(|api| api.sort)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+fn next_folder_sort(data: &WorkspaceData, collection_id: &str, parent_id: Option<&str>) -> i32 {
+    data.folders
+        .iter()
+        .filter(|folder| {
+            folder.collection_id == collection_id && folder.parent_id.as_deref() == parent_id
+        })
+        .map(|folder| folder.sort)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+fn duplicate_api_item(
+    source: &ApiItem,
+    collection_id: String,
+    folder_id: Option<String>,
+    rename: bool,
+) -> ApiItem {
+    let timestamp = now_ms();
+    let mut copy = source.clone();
+    copy.id = uid();
+    copy.collection_id = collection_id;
+    copy.folder_id = folder_id;
+    if rename {
+        copy.name = copy_name(&source.name);
+    }
+    copy.java_ref = None;
+    copy.source = None;
+    copy.source_hash = None;
+    copy.sync_state = SyncState::Manual;
+    copy.created_at = timestamp;
+    copy.updated_at = timestamp;
+    copy
+}
+
+fn copy_name(name: &str) -> String {
+    format!("{name} 副本")
+}
+
+fn load_snapshot(conn: &Connection) -> anyhow::Result<WorkspaceData> {
+    Ok(WorkspaceData {
+        projects: load_meta(conn, "projects")?.unwrap_or_default(),
+        collections: load_payloads(
+            conn,
+            "SELECT payload FROM workspace_collections ORDER BY rowid",
+        )?,
+        folders: load_payloads(
+            conn,
+            "SELECT payload FROM workspace_folders ORDER BY collection_id, parent_id, sort, rowid",
+        )?,
+        apis: load_payloads(
+            conn,
+            "SELECT payload FROM workspace_apis ORDER BY collection_id, folder_id, sort, rowid",
+        )?,
+        environments: load_payloads(
+            conn,
+            "SELECT payload FROM workspace_environments ORDER BY rowid",
+        )?,
+        active_env_id: load_meta(conn, "active_env_id")?.unwrap_or(None),
+        globals: load_meta(conn, "globals")?.unwrap_or_default(),
+    })
+}
+
+fn load_payloads<T>(conn: &Connection, sql: &str) -> anyhow::Result<Vec<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let mut statement = conn.prepare(sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut values = Vec::new();
+    for row in rows {
+        let payload = row?;
+        values.push(serde_json::from_str(&payload)?);
+    }
+    Ok(values)
+}
+
+fn load_meta<T>(conn: &Connection, key: &str) -> anyhow::Result<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let payload = conn
+        .query_row(
+            "SELECT value FROM workspace_meta WHERE key = ?1",
+            [key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    payload
+        .map(|value| serde_json::from_str(&value).map_err(Into::into))
+        .transpose()
+}
+
+fn persist_snapshot(conn: &mut Connection, data: &WorkspaceData) -> anyhow::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM workspace_apis", [])?;
+    tx.execute("DELETE FROM workspace_folders", [])?;
+    tx.execute("DELETE FROM workspace_environments", [])?;
+    tx.execute("DELETE FROM workspace_collections", [])?;
+    for collection in &data.collections {
+        upsert_collection(&tx, collection)?;
+    }
+    for folder in &data.folders {
+        upsert_folder(&tx, folder)?;
+    }
+    for api in &data.apis {
+        upsert_api(&tx, api)?;
+    }
+    for env in &data.environments {
+        upsert_environment(&tx, env)?;
+    }
+    set_meta(&tx, "active_env_id", &data.active_env_id)?;
+    set_meta(&tx, "globals", &data.globals)?;
+    set_meta(&tx, "projects", &data.projects)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn upsert_collection(conn: &Connection, collection: &Collection) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO workspace_collections (id, payload) VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+        params![collection.id, serde_json::to_string(collection)?],
+    )?;
+    Ok(())
+}
+
+fn upsert_folder(conn: &Connection, folder: &FolderItem) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO workspace_folders (id, collection_id, parent_id, java_ref, sort, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET collection_id = excluded.collection_id,
+             parent_id = excluded.parent_id, java_ref = excluded.java_ref,
+             sort = excluded.sort, payload = excluded.payload",
+        params![
+            folder.id,
+            folder.collection_id,
+            folder.parent_id,
+            folder.java_ref,
+            folder.sort,
+            serde_json::to_string(folder)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_api(conn: &Connection, api: &ApiItem) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO workspace_apis (id, collection_id, folder_id, java_ref, sort, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET collection_id = excluded.collection_id,
+             folder_id = excluded.folder_id, java_ref = excluded.java_ref,
+             sort = excluded.sort, payload = excluded.payload",
+        params![
+            api.id,
+            api.collection_id,
+            api.folder_id,
+            api.java_ref,
+            api.sort,
+            serde_json::to_string(api)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_environment(conn: &Connection, env: &Environment) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO workspace_environments (id, collection_id, payload) VALUES (?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET collection_id = excluded.collection_id,
+             payload = excluded.payload",
+        params![env.id, env.collection_id, serde_json::to_string(env)?],
+    )?;
+    Ok(())
+}
+
+fn set_meta<T>(conn: &Connection, key: &str, value: &T) -> anyhow::Result<()>
+where
+    T: serde::Serialize,
+{
+    conn.execute(
+        "INSERT INTO workspace_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+fn backup_legacy_json(path: &Path) -> anyhow::Result<PathBuf> {
+    let base = path.with_extension("json.bak");
+    let mut backup = base.clone();
+    let mut suffix = 1;
+    while backup.exists() {
+        backup = PathBuf::from(format!("{}.{}", base.display(), suffix));
+        suffix += 1;
+    }
+    std::fs::rename(path, &backup).with_context(|| {
+        format!(
+            "SQLite 已写入，但无法备份旧工作台文件到 {}",
+            backup.display()
+        )
+    })?;
+    Ok(backup)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}

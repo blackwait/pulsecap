@@ -221,10 +221,7 @@ pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
 
     if !trusted_ok {
         // 3) 回退：仅导入，不设信任（用户可手动信任）
-        let (c2, _, e2) = run_capture(
-            "security",
-            &["import", &import_str, "-k", &keychain, "-A"],
-        )?;
+        let (c2, _, e2) = run_capture("security", &["import", &import_str, "-k", &keychain, "-A"])?;
         if c2 != 0 {
             // 最后手段：open 证书文件让用户图形化导入
             let _ = open_in_keychain(ca);
@@ -245,8 +242,8 @@ pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
         st.installed = true;
     }
     st.trusted = true;
-    st.message = "已安装到登录钥匙串并设置为信任根（SSL）。若浏览器仍告警，注销或重启浏览器后再试。"
-        .into();
+    st.message =
+        "已安装到登录钥匙串并设置为信任根（SSL）。若浏览器仍告警，注销或重启浏览器后再试。".into();
     Ok(st)
 }
 
@@ -265,8 +262,7 @@ pub fn uninstall(ca: &CertAuthority) -> Result<CertInstallStatus> {
                 let (code, _, stderr) = run_capture("security", &args_ref)?;
                 if code != 0 {
                     // 再试按名称
-                    let (c2, _, e2) =
-                        run_capture("security", &["delete-certificate", "-c", cn])?;
+                    let (c2, _, e2) = run_capture("security", &["delete-certificate", "-c", cn])?;
                     if c2 != 0 {
                         return Err(anyhow!("卸载失败: {stderr} / {e2}"));
                     }
@@ -278,7 +274,11 @@ pub fn uninstall(ca: &CertAuthority) -> Result<CertInstallStatus> {
     // 清理 trust settings（尽力）
     let _ = run_capture(
         "security",
-        &["remove-trusted-cert", "-d", &ca.der_export_path().display().to_string()],
+        &[
+            "remove-trusted-cert",
+            "-d",
+            &ca.der_export_path().display().to_string(),
+        ],
     );
     let _ = run_capture(
         "security",
@@ -343,7 +343,11 @@ pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
 }
 
 /// 导出到用户指定目录（Downloads 或自定义）
-pub fn export_cert_file(ca: &CertAuthority, format: &str, dest_dir: Option<&Path>) -> Result<String> {
+pub fn export_cert_file(
+    ca: &CertAuthority,
+    format: &str,
+    dest_dir: Option<&Path>,
+) -> Result<String> {
     ca.ensure_export_files()?;
     let ext = match format.to_ascii_lowercase().as_str() {
         "pem" => "pem",

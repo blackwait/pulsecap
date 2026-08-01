@@ -13,6 +13,7 @@ import { CertPage } from "./components/CertPage";
 import { DevicePage } from "./components/DevicePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { RulesPage } from "./components/RulesPage";
+import { WorkspacePage } from "./components/workspace/WorkspacePage";
 import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
 import { pinHost } from "./lib/hostPins";
@@ -411,6 +412,45 @@ export default function App() {
 
     try {
       switch (action) {
+        case "to_workspace": {
+          const result = await api.wsSessionsToRequests(ids);
+          setNav("workspace");
+          showToast(`已生成 ${result.api_ids.length} 个工作台请求`);
+          break;
+        }
+        case "add_to_collection": {
+          const tree = await api.wsGetTree();
+          if (tree.collections.length === 0) {
+            showToast("工作台还没有集合，请先生成新集合");
+            break;
+          }
+          const choices = tree.collections.map((item, index) => `${index + 1}. ${item.name}`).join("\n");
+          const selected = window.prompt(`输入目标集合序号：\n${choices}`, "1");
+          if (selected == null) break;
+          const collection = tree.collections[Number(selected) - 1];
+          if (!collection) {
+            showToast("集合序号无效");
+            break;
+          }
+          const result = await api.wsSessionsToRequests(ids, collection.id);
+          setNav("workspace");
+          showToast(`已加入「${collection.name}」：${result.api_ids.length} 个请求`);
+          break;
+        }
+        case "match_api": {
+          const result = await api.wsMatchSessionToApi(session.id);
+          const missing = result.missing_in_response.length
+            ? result.missing_in_response.join("\n")
+            : "无";
+          const undefined = result.undefined_in_dto.length
+            ? result.undefined_in_dto.join("\n")
+            : "无";
+          window.alert(
+            `已匹配 ${result.java_ref}\n\n后端 DTO 有但实际未返回：\n${missing}\n\n实际返回但 DTO 未定义：\n${undefined}`,
+          );
+          showToast("已回填真实请求与响应示例");
+          break;
+        }
         case "copy_curl": {
           const parts: string[] = [];
           for (const id of ids.slice(0, 20)) {
@@ -663,6 +703,8 @@ export default function App() {
           </div>
         )}
 
+        {nav === "workspace" && <WorkspacePage onToast={showToast} />}
+
         {nav === "cert" && (
           <div className="pc-page">
           <CertPage
@@ -782,6 +824,7 @@ export default function App() {
           <SettingsPage
             settings={settings}
             onChange={setSettingsState}
+            onToast={showToast}
             onSave={async () => {
               try {
                 const s = await api.setSettings(settings);
