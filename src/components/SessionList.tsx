@@ -376,13 +376,13 @@ export function SessionList(props: {
           { type: "item", key: "copy_host", label: "域名", onClick: () => act("copy_host") },
           { type: "item", key: "copy_path", label: "路径", onClick: () => act("copy_path") },
           { type: "sep", key: "copy_sep1" },
-          { type: "item", key: "copy_remote", label: "服务器IP", onClick: () => act("copy_remote") },
+          { type: "item", key: "copy_remote", label: "来源 IP", onClick: () => act("copy_remote") },
           { type: "item", key: "copy_client_ip", label: "客户端IP", onClick: () => act("copy_client_ip") },
           { type: "item", key: "copy_server_addr", label: "服务器地址", onClick: () => act("copy_server_addr") },
           { type: "item", key: "copy_client_addr", label: "客户端地址", onClick: () => act("copy_client_addr") },
           { type: "sep", key: "copy_sep2" },
           { type: "item", key: "copy_line", label: "行", onClick: () => act("copy_line") },
-          { type: "item", key: "copy_note", label: "备注", disabled: true },
+          { type: "item", key: "copy_note", label: "备注", onClick: () => act("copy_note") },
         ],
       },
       {
@@ -397,8 +397,8 @@ export function SessionList(props: {
           { type: "item", key: "select_same_path", label: "相同路径", onClick: () => act("select_same_path") },
           { type: "item", key: "select_same_url", label: "相同URL", onClick: () => act("select_same_url") },
           { type: "sep", key: "sel_sep2" },
-          { type: "item", key: "select_reuse", label: "复用连接", onClick: () => act("select_reuse") },
-          { type: "item", key: "select_partial", label: "分部内容", disabled: true },
+          { type: "item", key: "select_reuse", label: "相同域名与协议", onClick: () => act("select_reuse") },
+          { type: "item", key: "select_partial", label: "包含正文", onClick: () => act("select_partial") },
         ],
       },
       {
@@ -411,7 +411,7 @@ export function SessionList(props: {
           { type: "sep", key: "view_sep1" },
           { type: "item", key: "copy_url", label: "URL", shortcut: "⌘U", onClick: () => act("copy_url") },
           { type: "item", key: "view_gen_code", label: "生成代码", shortcut: "⌥S", onClick: () => act("view_gen_code") },
-          { type: "item", key: "view_qr", label: "二维码", shortcut: "⌥U", onClick: () => act("view_qr") },
+          { type: "item", key: "view_qr", label: "复制分享链接", shortcut: "⌥U", onClick: () => act("view_qr") },
           { type: "item", key: "view_app_dir", label: "应用目录", onClick: () => act("view_app_dir") },
           { type: "sep", key: "view_sep2" },
           { type: "item", key: "view_focus_host", label: "仅看该域名", onClick: () => act("view_focus_host") },
@@ -448,7 +448,7 @@ export function SessionList(props: {
           { type: "item", key: "export_har", label: "HAR", onClick: () => act("export_har") },
         ],
       },
-      { type: "item", key: "share", label: "分享", onClick: () => act("share") },
+      { type: "item", key: "share", label: "复制分享内容", onClick: () => act("share") },
       { type: "sep", key: "sep_edit" },
       { type: "item", key: "edit", label: "编辑", shortcut: "⇧⌘⏎", onClick: () => act("edit") },
       {
@@ -482,7 +482,7 @@ export function SessionList(props: {
           { type: "item", key: "gateway_map", label: "映射到本地", onClick: () => act("gateway_map") },
         ],
       },
-      { type: "item", key: "script", label: "脚本", onClick: () => act("script") },
+      { type: "item", key: "script", label: "生成工作台脚本", onClick: () => act("script") },
       {
         type: "item",
         key: "rewrite",
@@ -491,7 +491,7 @@ export function SessionList(props: {
           { type: "item", key: "rewrite_add", label: "新增重写规则", onClick: () => act("rewrite_add") },
         ],
       },
-      { type: "item", key: "breakpoint", label: "断点", onClick: () => act("breakpoint") },
+      { type: "item", key: "breakpoint", label: "暂停后续采集", onClick: () => act("breakpoint") },
       { type: "sep", key: "sep_mark" },
       { type: "item", key: "highlight", label: "高亮", onClick: () => act("highlight") },
       {
@@ -509,7 +509,7 @@ export function SessionList(props: {
         key: "addto",
         label: "添加到",
         children: [
-          { type: "item", key: "addto_collection", label: "收藏", onClick: () => act("addto_collection") },
+          { type: "item", key: "addto_collection", label: "加入集合", onClick: () => act("addto_collection") },
         ],
       },
       {

@@ -2,6 +2,7 @@
 //! 单独一个文件，避免和抓包命令（commands.rs）混在一起。
 
 use crate::state::AppState;
+use crate::store::HeaderPair;
 use crate::workspace::http_client::{self, AuthSpec, RequestBody, RequestSpec, ResponseResult};
 use crate::workspace::maintenance::{self, ReplaceResult, SearchMatch};
 use crate::workspace::mock_server::{MockRequestLog, MockServerConfig, MockServerStatus};
@@ -711,6 +712,50 @@ pub fn ws_delete_project(state: State<Arc<AppState>>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub fn ws_save_script(
+    state: State<Arc<AppState>>,
+    script: ScriptLibraryItem,
+) -> Result<ScriptLibraryItem, String> {
+    state
+        .workspace
+        .save_script(script)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn ws_delete_script(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
+    state
+        .workspace
+        .delete_script(&id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn ws_reorder_scripts(
+    state: State<Arc<AppState>>,
+    project_id: Option<String>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<ScriptLibraryItem>, String> {
+    state
+        .workspace
+        .reorder_scripts(project_id.as_deref(), &ordered_ids)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn ws_set_pre_request_script(
+    state: State<Arc<AppState>>,
+    scope: String,
+    id: String,
+    script: String,
+) -> Result<(), String> {
+    state
+        .workspace
+        .set_pre_request_script(&scope, &id, script)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn ws_create_collection(
     state: State<Arc<AppState>>,
     name: String,
@@ -795,10 +840,12 @@ pub fn ws_create_api(
     collection_id: String,
     folder_id: Option<String>,
     name: String,
+    method: Option<String>,
+    url: Option<String>,
 ) -> Result<ApiItem, String> {
     state
         .workspace
-        .create_api(collection_id, folder_id, name)
+        .create_api(collection_id, folder_id, name, method, url)
         .map_err(|e| e.to_string())
 }
 
@@ -1057,8 +1104,20 @@ pub async fn ws_send_request(
     spec: RequestSpec,
     collection_id: Option<String>,
     api_id: Option<String>,
+    run_tests: Option<bool>,
+    pre_request_script: Option<String>,
+    test_script: Option<String>,
 ) -> Result<ResponseResult, String> {
-    send_workspace_request(state.inner().clone(), spec, collection_id, api_id).await
+    send_workspace_request(
+        state.inner().clone(),
+        spec,
+        collection_id,
+        api_id,
+        pre_request_script,
+        test_script,
+        run_tests.unwrap_or(true),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1096,6 +1155,9 @@ async fn send_workspace_request(
     mut spec: RequestSpec,
     collection_id: Option<String>,
     api_id: Option<String>,
+    draft_pre_request_script: Option<String>,
+    draft_test_script: Option<String>,
+    run_tests: bool,
 ) -> Result<ResponseResult, String> {
     let started_at = unix_time_ms();
     let root_exec_id = spec.exec_id.clone();
@@ -1106,20 +1168,29 @@ async fn send_workspace_request(
         .as_ref()
         .map(|item| item.name.clone())
         .unwrap_or_else(|| spec.url.clone());
-    let pre_request_script = api
-        .as_ref()
-        .map(|item| item.pre_request_script.clone())
-        .unwrap_or_default();
-    let test_script = api
-        .as_ref()
-        .map(|item| item.test_script.clone())
-        .unwrap_or_default();
+    let api_pre_request_script = draft_pre_request_script.unwrap_or_else(|| {
+        api.as_ref()
+            .map(|item| item.pre_request_script.clone())
+            .unwrap_or_default()
+    });
+    let mut pre_request_scripts = state
+        .workspace
+        .inherited_pre_request_scripts(collection_id.as_deref());
+    if !api_pre_request_script.trim().is_empty() {
+        pre_request_scripts.push(api_pre_request_script);
+    }
+    let test_script = draft_test_script.unwrap_or_else(|| {
+        api.as_ref()
+            .map(|item| item.test_script.clone())
+            .unwrap_or_default()
+    });
 
     // 前端可以只传增量变量，其余从工作台作用域补齐
     let resolved = state.workspace.resolve_vars(collection_id.as_deref());
     for (k, v) in resolved {
         spec.vars.entry(k).or_insert(v);
     }
+    apply_global_params(&mut spec, &state.workspace.tree().globals);
     if spec.auth.is_none() {
         spec.auth = state.workspace.collection_auth(collection_id.as_deref());
     }
@@ -1127,7 +1198,8 @@ async fn send_workspace_request(
     let app_state = state.clone();
     let execution = async {
         let mut script_logs = Vec::new();
-        if !pre_request_script.trim().is_empty() {
+        let mut local_variables = HashMap::new();
+        for pre_request_script in pre_request_scripts {
             let (environment, globals) = script_scope_maps(&app_state);
             let initial_variables = spec.vars.clone();
             let input = ScriptInput::new(
@@ -1144,11 +1216,11 @@ async fn send_workspace_request(
             }
             validate_script_request_mutation(&spec, &output.request)?;
             persist_script_scopes(&app_state, &output.environment, &output.globals)?;
-            let local_variables = changed_variables(&initial_variables, &output.variables);
+            local_variables.extend(changed_variables(&initial_variables, &output.variables));
             spec = output.request;
             spec.exec_id = root_exec_id.clone();
             spec.vars = app_state.workspace.resolve_vars(collection_id.as_deref());
-            spec.vars.extend(local_variables);
+            spec.vars.extend(local_variables.clone());
             script_logs.extend(output.logs);
         }
 
@@ -1161,7 +1233,7 @@ async fn send_workspace_request(
         app_state.exec_registry.finish(&exec_id);
         let mut response = result?;
 
-        if !test_script.trim().is_empty() {
+        if run_tests && !test_script.trim().is_empty() {
             let (environment, globals) = script_scope_maps(&app_state);
             let input = ScriptInput::new(
                 spec,
@@ -1310,6 +1382,9 @@ async fn run_collection_registered(
                 spec,
                 Some(api.collection_id.clone()),
                 Some(api.id.clone()),
+                None,
+                None,
+                true,
             )
             .await;
             state.runner_registry.set_current(&config.run_id, None);
@@ -1538,6 +1613,76 @@ fn validate_script_request_mutation(
     Ok(())
 }
 
+fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
+    for item in globals
+        .iter()
+        .filter(|item| item.enabled && item.kind != "variable")
+    {
+        let name = item.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = item
+            .local_value
+            .as_deref()
+            .unwrap_or(&item.value)
+            .to_string();
+        match item.kind.as_str() {
+            "header"
+                if !spec
+                    .headers
+                    .iter()
+                    .any(|header| header.name.eq_ignore_ascii_case(name)) =>
+            {
+                spec.headers.push(HeaderPair {
+                    name: name.into(),
+                    value,
+                });
+            }
+            "query" if !spec.query.iter().any(|query| query.name == name) => {
+                spec.query.push(crate::workspace::http_client::QueryParam {
+                    name: name.into(),
+                    value,
+                    enabled: true,
+                    required: false,
+                    sync_state: None,
+                });
+            }
+            "cookie" => {
+                if let Some(cookie) = spec
+                    .headers
+                    .iter_mut()
+                    .find(|header| header.name.eq_ignore_ascii_case("cookie"))
+                {
+                    if !cookie.value.is_empty() {
+                        cookie.value.push_str("; ");
+                    }
+                    cookie.value.push_str(&format!("{name}={value}"));
+                } else {
+                    spec.headers.push(HeaderPair {
+                        name: "Cookie".into(),
+                        value: format!("{name}={value}"),
+                    });
+                }
+            }
+            "body" => {
+                if let RequestBody::Raw { content_type, text } = &mut spec.body {
+                    if content_type.to_ascii_lowercase().contains("json") {
+                        if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(text) {
+                            map.entry(name.to_string())
+                                .or_insert(serde_json::Value::String(value));
+                            if let Ok(next) = serde_json::to_string_pretty(&map) {
+                                *text = next;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn request_body_uses_file(body: &RequestBody) -> bool {
     !request_body_file_refs(body).is_empty()
 }
@@ -1560,8 +1705,15 @@ fn script_scope_maps(state: &Arc<AppState>) -> (HashMap<String, String>, HashMap
     let globals = tree
         .globals
         .iter()
-        .filter(|item| item.enabled)
-        .map(|item| (item.name.clone(), item.value.clone()))
+        .filter(|item| item.enabled && item.kind == "variable")
+        .map(|item| {
+            (
+                item.name.clone(),
+                item.local_value
+                    .clone()
+                    .unwrap_or_else(|| item.value.clone()),
+            )
+        })
         .collect();
     let environment = tree
         .active_env_id
@@ -1572,7 +1724,14 @@ fn script_scope_maps(state: &Arc<AppState>) -> (HashMap<String, String>, HashMap
                 .variables
                 .iter()
                 .filter(|item| item.enabled)
-                .map(|item| (item.name.clone(), item.value.clone()))
+                .map(|item| {
+                    (
+                        item.name.clone(),
+                        item.local_value
+                            .clone()
+                            .unwrap_or_else(|| item.value.clone()),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1600,10 +1759,13 @@ fn persist_script_scopes(
 fn merge_scope_variables(existing: Vec<EnvVar>, values: &HashMap<String, String>) -> Vec<EnvVar> {
     let mut merged: Vec<EnvVar> = existing
         .into_iter()
-        .filter(|item| !item.enabled || values.contains_key(&item.name))
+        .filter(|item| item.kind != "variable" || !item.enabled || values.contains_key(&item.name))
         .collect();
     for (name, value) in values {
-        if let Some(item) = merged.iter_mut().find(|item| item.name == *name) {
+        if let Some(item) = merged
+            .iter_mut()
+            .find(|item| item.kind == "variable" && item.name == *name)
+        {
             item.value = value.clone();
             item.enabled = true;
         } else {
@@ -1612,6 +1774,10 @@ fn merge_scope_variables(existing: Vec<EnvVar>, values: &HashMap<String, String>
                 value: value.clone(),
                 enabled: true,
                 secret: false,
+                kind: "variable".into(),
+                description: String::new(),
+                share_scope: "project".into(),
+                local_value: None,
             });
         }
     }

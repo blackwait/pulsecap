@@ -59,12 +59,18 @@ export interface ProxyStatus {
   port: number;
   listen_addr: string;
   system_proxy: boolean;
+  system_proxy_pending: boolean;
+  enhanced_capture: boolean;
+  enhanced_capture_pending: boolean;
+  enhanced_capture_supported: boolean;
+  enhanced_capture_message: string | null;
   session_count: number;
   capturing: boolean;
   cert_ready: boolean;
   lan_ips: string[];
   host_rule_count?: number;
   rewrite_rule_count?: number;
+  ssl_enabled: boolean;
 }
 
 export interface AppSettings {
@@ -74,6 +80,30 @@ export interface AppSettings {
   body_limit_bytes: number;
   auto_scroll: boolean;
   theme: "dark";
+  ssl_enabled: boolean;
+  ssl_bypass_hosts: string[];
+}
+
+export interface CloudSyncSettings {
+  server_url: string;
+  project_name: string;
+  username: string;
+  logged_in: boolean;
+  last_sync_at?: number | null;
+}
+
+export interface CloudSyncResult {
+  message: string;
+  project_name: string;
+  synced_at: number;
+  projects: number;
+  collections: number;
+  apis: number;
+  scripts: number;
+  environments: number;
+  cookies: number;
+  rules: number;
+  preferences: Record<string, string>;
 }
 
 export type RewriteAction =
@@ -124,6 +154,8 @@ export const defaultSettings: AppSettings = {
   body_limit_bytes: 2 * 1024 * 1024,
   auto_scroll: true,
   theme: "dark",
+  ssl_enabled: true,
+  ssl_bypass_hosts: [],
 };
 
 export const emptyRules: RuleSet = { hosts: [], rewrites: [] };

@@ -1,5 +1,7 @@
 mod cert;
+mod cloud_sync;
 mod commands;
+mod enhanced_capture;
 mod har;
 mod pcas_server;
 mod proxy;
@@ -9,6 +11,9 @@ mod store;
 mod sys_proxy;
 mod workspace;
 mod workspace_commands;
+
+pub use enhanced_capture::run_helper as run_enhanced_helper;
+pub use sys_proxy::run_helper as run_system_proxy_helper;
 
 use crate::cert::CertAuthority;
 use crate::state::AppState;
@@ -52,6 +57,9 @@ pub fn run() {
             commands::enable_system_proxy,
             commands::disable_system_proxy,
             commands::restore_system_proxy_safe,
+            commands::enable_enhanced_capture,
+            commands::disable_enhanced_capture,
+            commands::restore_enhanced_capture_safe,
             commands::list_sessions,
             commands::get_session,
             commands::clear_sessions,
@@ -68,13 +76,21 @@ pub fn run() {
             commands::open_root_cert_keychain,
             commands::export_root_cert_file,
             commands::reveal_cert_dir,
+            commands::reveal_app_dir,
             commands::get_lan_info,
             commands::copy_as_curl,
             commands::get_rules,
             commands::save_rules,
             commands::export_har,
             commands::export_har_text,
+            commands::export_session_content,
             commands::diagnose_capture,
+            cloud_sync::cloud_get_settings,
+            cloud_sync::cloud_save_settings,
+            cloud_sync::cloud_login,
+            cloud_sync::cloud_logout,
+            cloud_sync::cloud_push,
+            cloud_sync::cloud_pull,
             workspace_commands::ws_get_tree,
             workspace_commands::ws_search_workspace,
             workspace_commands::ws_replace_workspace,
@@ -97,6 +113,10 @@ pub fn run() {
             workspace_commands::ws_create_project,
             workspace_commands::ws_rename_project,
             workspace_commands::ws_delete_project,
+            workspace_commands::ws_save_script,
+            workspace_commands::ws_delete_script,
+            workspace_commands::ws_reorder_scripts,
+            workspace_commands::ws_set_pre_request_script,
             workspace_commands::ws_create_collection,
             workspace_commands::ws_rename_collection,
             workspace_commands::ws_save_collection,
@@ -159,6 +179,7 @@ pub fn run() {
                         // 锁被占用时再试一次阻塞锁
                         state.sys_proxy.lock().force_restore_on_exit();
                     }
+                    state.enhanced_capture.lock().request_stop();
                     if let Some(tx) = state.shutdown_tx.lock().take() {
                         let _ = tx.send(true);
                     }

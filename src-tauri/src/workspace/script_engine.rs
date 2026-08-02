@@ -159,26 +159,172 @@ const __pcState = (() => {
   }
 
   function HeaderList(initial) {
-    const rows = Array.isArray(initial)
-      ? initial.map(row => ({ name: String(row.name || row.key || ""), value: String(row.value ?? "") }))
-      : Object.entries(initial || {}).map(([name, value]) => ({ name, value: String(value) }));
-    this.get = name => rows.find(row => row.name.toLowerCase() === String(name).toLowerCase())?.value;
-    this.has = name => this.get(name) !== undefined;
-    this.add = row => rows.push({ name: String(row.name || row.key || ""), value: String(row.value ?? "") });
-    this.upsert = row => {
-      const index = rows.findIndex(item => item.name.toLowerCase() === String(row.name || row.key || "").toLowerCase());
-      const next = { name: String(row.name || row.key || ""), value: String(row.value ?? "") };
-      if (index >= 0) rows[index] = next; else rows.push(next);
+    const findKey = name => Object.keys(this)
+      .find(key => key.toLowerCase() === String(name).toLowerCase());
+    const put = row => {
+      const name = String(row?.name || row?.key || "");
+      if (!name) return;
+      const current = findKey(name);
+      if (current !== undefined && current !== name) delete this[current];
+      this[name] = String(row?.value ?? "");
     };
-    this.remove = name => {
-      const lower = String(name).toLowerCase();
-      for (let index = rows.length - 1; index >= 0; index--) {
-        if (rows[index].name.toLowerCase() === lower) rows.splice(index, 1);
-      }
-    };
-    this.all = () => rows.map(clone);
-    this.toObject = () => Object.fromEntries(rows.map(row => [row.name, row.value]));
+    const source = Array.isArray(initial)
+      ? initial
+      : Object.entries(initial || {}).map(([name, value]) => ({ name, value }));
+    source.forEach(put);
+    Object.defineProperties(this, {
+      get: { value: name => {
+        const key = findKey(name);
+        return key === undefined ? undefined : this[key];
+      } },
+      has: { value: name => findKey(name) !== undefined },
+      add: { value: put },
+      upsert: { value: put },
+      remove: { value: name => {
+        const key = findKey(name);
+        if (key !== undefined) delete this[key];
+      } },
+      all: { value: () => Object.keys(this).map(name => ({ name, value: String(this[name] ?? "") })) },
+      toObject: { value: () => Object.fromEntries(Object.keys(this).map(name => [name, String(this[name] ?? "")])) },
+    });
   }
+
+  function UrlValue(raw, initialQuery) {
+    this.raw = String(raw || "");
+    this.query = (initialQuery || []).map(row => ({
+      ...row,
+      key: String(row.key || row.name || ""),
+      name: String(row.name || row.key || ""),
+      value: String(row.value ?? ""),
+      disabled: row.enabled === false,
+    }));
+    Object.defineProperties(this, {
+      toString: { value: () => this.raw },
+      valueOf: { value: () => this.raw },
+      toJSON: { value: () => this.raw },
+    });
+  }
+
+  function BodyValue(original) {
+    if (!original || original.mode === "none") this.raw = "";
+    else if (original.mode === "raw") this.raw = String(original.text ?? "");
+    else if (original.mode === "url_encoded") {
+      this.raw = JSON.stringify(Object.fromEntries((original.fields || [])
+        .filter(field => field.enabled !== false)
+        .map(field => [field.name, field.value])));
+    } else if (original.mode === "graph_ql") {
+      let variables = original.variables || {};
+      if (typeof variables === "string") {
+        try { variables = JSON.parse(variables || "{}"); } catch (_) { variables = {}; }
+      }
+      this.raw = JSON.stringify({ query: original.query || "", variables });
+    } else this.raw = JSON.stringify(original);
+    Object.defineProperties(this, {
+      toString: { value: () => this.raw },
+      valueOf: { value: () => this.raw },
+      toJSON: { value: () => {
+        try { return JSON.parse(this.raw || "null"); } catch (_) { return this.raw; }
+      } },
+      update: { value: value => { this.raw = String(value ?? ""); } },
+    });
+  }
+
+  const restoreRequestBody = (body, original) => {
+    const text = body instanceof BodyValue ? body.raw : String(body ?? "");
+    if (original?.mode === "raw") return { ...original, text };
+    if ((!original || original.mode === "none") && text) {
+      return { mode: "raw", content_type: "application/json", text };
+    }
+    return original || { mode: "none" };
+  };
+
+  const utf8Bytes = value => {
+    const bytes = [];
+    const text = String(value);
+    for (let index = 0; index < text.length; index++) {
+      let code = text.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+        const low = text.charCodeAt(index + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+          index++;
+        }
+      }
+      if (code < 0x80) bytes.push(code);
+      else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else if (code < 0x10000) {
+        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      } else {
+        bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      }
+    }
+    return bytes;
+  };
+
+  const sha256Hex = value => {
+    const constants = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const bytes = utf8Bytes(value);
+    const byteLength = bytes.length;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    const bitHigh = Math.floor(byteLength / 0x20000000);
+    const bitLow = (byteLength << 3) >>> 0;
+    for (let shift = 24; shift >= 0; shift -= 8) bytes.push((bitHigh >>> shift) & 0xff);
+    for (let shift = 24; shift >= 0; shift -= 8) bytes.push((bitLow >>> shift) & 0xff);
+    const rotateRight = (word, bits) => (word >>> bits) | (word << (32 - bits));
+    for (let offset = 0; offset < bytes.length; offset += 64) {
+      const words = new Array(64).fill(0);
+      for (let index = 0; index < 16; index++) {
+        const start = offset + index * 4;
+        words[index] = ((bytes[start] << 24) | (bytes[start + 1] << 16) | (bytes[start + 2] << 8) | bytes[start + 3]) | 0;
+      }
+      for (let index = 16; index < 64; index++) {
+        const s0 = rotateRight(words[index - 15], 7) ^ rotateRight(words[index - 15], 18) ^ (words[index - 15] >>> 3);
+        const s1 = rotateRight(words[index - 2], 17) ^ rotateRight(words[index - 2], 19) ^ (words[index - 2] >>> 10);
+        words[index] = (words[index - 16] + s0 + words[index - 7] + s1) | 0;
+      }
+      let a = hash[0], b = hash[1], c = hash[2], d = hash[3];
+      let e = hash[4], f = hash[5], g = hash[6], h = hash[7];
+      for (let index = 0; index < 64; index++) {
+        const s1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
+        const choose = (e & f) ^ (~e & g);
+        const temp1 = (h + s1 + choose + constants[index] + words[index]) | 0;
+        const s0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
+        const majority = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (s0 + majority) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      hash[0] = (hash[0] + a) | 0; hash[1] = (hash[1] + b) | 0;
+      hash[2] = (hash[2] + c) | 0; hash[3] = (hash[3] + d) | 0;
+      hash[4] = (hash[4] + e) | 0; hash[5] = (hash[5] + f) | 0;
+      hash[6] = (hash[6] + g) | 0; hash[7] = (hash[7] + h) | 0;
+    }
+    return hash.map(word => (word >>> 0).toString(16).padStart(8, "0")).join("");
+  };
+
+  function CryptoWordArray(hex) {
+    this.hex = hex;
+    this.toString = encoder => encoder?.stringify ? encoder.stringify(this) : this.hex;
+  }
+  const CryptoJS = {
+    SHA256: value => new CryptoWordArray(sha256Hex(value)),
+    enc: { Hex: { stringify: value => value.hex } },
+  };
+  const requireModule = name => {
+    if (String(name) === "crypto-js") return CryptoJS;
+    throw new Error(`不支持的脚本模块: ${name}`);
+  };
 
   function makeExpect(actual, negated) {
     const check = (passed, message) => {
@@ -237,8 +383,11 @@ const __pcState = (() => {
   }
 
   const request = clone(input.request);
+  const originalBody = clone(request.body || { mode: "none" });
   request.headers = new HeaderList(request.headers);
-  request.url = String(request.url || "");
+  request.url = new UrlValue(request.url, request.query);
+  request.query = request.url.query;
+  request.body = new BodyValue(originalBody);
 
   function wrapResponse(raw) {
     if (!raw) return null;
@@ -338,9 +487,19 @@ const __pcState = (() => {
   return {
     pm,
     console,
+    CryptoJS,
+    require: requireModule,
     setError(error) { scriptError = errorText(error); },
     finish() {
       request.headers = request.headers.all();
+      request.query = request.url.query.map(row => ({
+        name: String(row.name || row.key || ""),
+        value: String(row.value ?? ""),
+        enabled: row.disabled !== true && row.enabled !== false,
+        required: row.required === true,
+      }));
+      request.url = String(request.url);
+      request.body = restoreRequestBody(request.body, originalBody);
       return {
         request,
         environment: input.environment,
@@ -356,4 +515,6 @@ const __pcState = (() => {
 })();
 const pm = __pcState.pm;
 const console = __pcState.console;
+const CryptoJS = __pcState.CryptoJS;
+const require = __pcState.require;
 "#;

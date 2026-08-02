@@ -1,3 +1,6 @@
+mod socks;
+mod upstream;
+
 use crate::cert::CertAuthority;
 use crate::state::AppState;
 use crate::store::{HeaderPair, SessionStore, TrafficSource};
@@ -16,7 +19,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+use tokio::io::{copy_bidirectional, AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
@@ -35,18 +40,39 @@ pub async fn start_proxy_server(
     state: Arc<AppState>,
     app: AppHandle,
     mut shutdown_rx: watch::Receiver<bool>,
+    startup_tx: oneshot::Sender<Result<(), String>>,
 ) -> Result<()> {
     let settings = state.settings.lock().clone();
-    let addr: SocketAddr = format!("{}:{}", settings.listen_addr, settings.port)
-        .parse()
-        .context("parse listen addr")?;
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind proxy port {addr} (可能被占用，请在设置中换端口)"))?;
+    let addr: SocketAddr = match format!("{}:{}", settings.listen_addr, settings.port).parse() {
+        Ok(addr) => addr,
+        Err(error) => {
+            let message = format!("代理监听地址无效: {error}");
+            let _ = startup_tx.send(Err(message.clone()));
+            return Err(anyhow!(message));
+        }
+    };
+    let listener = match TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let message = format!("无法监听代理端口 {addr}: {error}（端口可能被占用）");
+            let _ = startup_tx.send(Err(message.clone()));
+            return Err(anyhow!(message));
+        }
+    };
+    let socks_port = settings.port.saturating_add(2);
+    let socks_listener = match TcpListener::bind(("127.0.0.1", socks_port)).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let message = format!("无法监听增强抓包接入端口 127.0.0.1:{socks_port}: {error}");
+            let _ = startup_tx.send(Err(message.clone()));
+            return Err(anyhow!(message));
+        }
+    };
     tracing::info!("PulseCap proxy listening on {addr}");
     state
         .running
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = startup_tx.send(Ok(()));
     let _ = app.emit("proxy://status", state.status());
 
     let ctx = ProxyContext {
@@ -76,6 +102,22 @@ pub async fn start_proxy_server(
                 tokio::spawn(async move {
                     if let Err(e) = handle_client(stream, peer, ctx).await {
                         tracing::debug!("client error: {e:#}");
+                    }
+                });
+            }
+            accepted = socks_listener.accept() => {
+                let (stream, peer) = match accepted {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = app.emit("proxy://error", format!("SOCKS accept error: {error}"));
+                        continue;
+                    }
+                };
+                let _ = stream.set_nodelay(true);
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = socks::handle(stream, peer, ctx).await {
+                        tracing::debug!("SOCKS client error: {error:#}");
                     }
                 });
             }
@@ -287,11 +329,25 @@ async fn handle_connect(
         .and_then(|(_, p)| p.parse().ok())
         .unwrap_or(443);
 
+    let ssl_enabled = {
+        let settings = ctx.state.settings.lock();
+        settings.ssl_enabled
+            && !settings
+                .ssl_bypass_hosts
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&host))
+    };
+
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                if let Err(e) = mitm_tunnel(upgraded, host, port, peer, ctx).await {
-                    tracing::debug!("mitm tunnel error: {e:#}");
+                let result = if ssl_enabled {
+                    mitm_tunnel(upgraded, host, port, peer, ctx).await
+                } else {
+                    passthrough_tunnel(upgraded, &host, port, &ctx.state).await
+                };
+                if let Err(error) = result {
+                    tracing::debug!("https tunnel error: {error:#}");
                 }
             }
             Err(e) => tracing::debug!("upgrade error: {e}"),
@@ -302,6 +358,138 @@ async fn handle_connect(
         .status(StatusCode::OK)
         .body(Full::new(Bytes::new()))
         .unwrap())
+}
+
+async fn passthrough_tunnel(
+    upgraded: hyper::upgrade::Upgraded,
+    host: &str,
+    port: u16,
+    state: &AppState,
+) -> Result<()> {
+    let mut client = TokioIo::new(upgraded);
+    let mut server = upstream::connect_tcp(state, host, port)
+        .await
+        .with_context(|| format!("connect passthrough upstream {host}:{port}"))?;
+    copy_bidirectional(&mut client, &mut server).await?;
+    Ok(())
+}
+
+async fn handle_socks_tcp(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    ctx: ProxyContext,
+    host: String,
+    port: u16,
+) -> Result<()> {
+    let mut prefix = [0u8; 8];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(3), stream.peek(&mut prefix))
+        .await
+        .context("等待 SOCKS 目标发送首包超时")??;
+    let is_tls = read >= 3 && prefix[0] == 0x16 && prefix[1] == 0x03;
+    let is_http = read >= 3
+        && ["GET", "POS", "PUT", "PAT", "DEL", "HEA", "OPT", "CON"]
+            .iter()
+            .any(|method| prefix.starts_with(method.as_bytes()));
+    let ssl_enabled = {
+        let settings = ctx.state.settings.lock();
+        settings.ssl_enabled
+            && !settings
+                .ssl_bypass_hosts
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&host))
+    };
+
+    if is_tls && ssl_enabled {
+        return mitm_stream(stream, host, port, peer, ctx).await;
+    }
+    if is_http {
+        return serve_http_stream(stream, host, port, peer, ctx).await;
+    }
+    let mut upstream = upstream::connect_tcp(&ctx.state, &host, port).await?;
+    copy_bidirectional(&mut stream, &mut upstream).await?;
+    Ok(())
+}
+
+async fn serve_http_stream<S>(
+    stream: S,
+    host: String,
+    port: u16,
+    peer: SocketAddr,
+    ctx: ProxyContext,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let authority = if port == 80 {
+        host
+    } else {
+        format!("{host}:{port}")
+    };
+    let service = service_fn(move |req: Request<Incoming>| {
+        let ctx = ctx.clone();
+        let authority = authority.clone();
+        async move {
+            let req = ensure_absolute_uri(req, &authority, false);
+            handle_http(req, peer, ctx, false).await
+        }
+    });
+    http1::Builder::new()
+        .preserve_header_case(true)
+        .title_case_headers(true)
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
+        .await
+        .map_err(|error| anyhow!(error))?;
+    Ok(())
+}
+
+async fn mitm_stream<S>(
+    stream: S,
+    host: String,
+    port: u16,
+    peer: SocketAddr,
+    ctx: ProxyContext,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let authority = if port == 443 {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let (cert_der, key_der) = ctx.ca.issue_for_host(&host)?;
+    let mut certs = vec![CertificateDer::from(cert_der)];
+    if let Some(root_der) = pem_to_der_bytes(&ctx.ca.root_cert_pem) {
+        if !root_der.is_empty() {
+            certs.push(CertificateDer::from(root_der));
+        }
+    }
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+    let mut server_config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|error| anyhow!("tls config: {error}"))?;
+    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tls_stream = TlsAcceptor::from(Arc::new(server_config))
+        .accept(stream)
+        .await
+        .context("tls accept")?;
+    let service = service_fn(move |req: Request<Incoming>| {
+        let ctx = ctx.clone();
+        let authority = authority.clone();
+        async move {
+            let req = ensure_absolute_uri(req, &authority, true);
+            handle_http(req, peer, ctx, true).await
+        }
+    });
+    http1::Builder::new()
+        .preserve_header_case(true)
+        .title_case_headers(true)
+        .serve_connection(TokioIo::new(tls_stream), service)
+        .await
+        .ok();
+    Ok(())
 }
 
 async fn mitm_tunnel(
@@ -542,7 +730,7 @@ async fn handle_http(
         header_map,
         body_bytes,
         https,
-        &ctx.state.rules,
+        &ctx.state,
     )
     .await
     {
@@ -603,17 +791,17 @@ async fn forward_request(
     headers: HeaderMap,
     body: Bytes,
     https: bool,
-    rules: &crate::rules::RuleEngine,
+    state: &AppState,
 ) -> Result<(StatusCode, HeaderMap, Bytes)> {
     let logical_host = uri
         .host()
         .ok_or_else(|| anyhow!("missing host"))?
         .to_string();
-    let connect_host = rules.resolve_host(&logical_host);
+    let connect_host = state.rules.resolve_host(&logical_host);
     let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
     let addr = format!("{connect_host}:{port}");
 
-    let stream = TcpStream::connect(&addr)
+    let stream = upstream::connect_tcp(state, &connect_host, port)
         .await
         .with_context(|| format!("connect {addr}"))?;
     let _ = stream.set_nodelay(true);

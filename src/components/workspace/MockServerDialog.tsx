@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, RefreshCw, ServerCog, Square, Trash2, X } from "lucide-react";
 import * as api from "../../lib/tauri";
 import type { MockRequestLog, MockServerStatus, WorkspaceTree } from "../../workspaceTypes";
@@ -16,15 +16,17 @@ export function MockServerDialog(props: {
   const [status, setStatus] = useState<MockServerStatus>(stopped);
   const [logs, setLogs] = useState<MockRequestLog[]>([]);
   const [loading, setLoading] = useState(false);
+  const operationRef = useRef(false);
 
-  const reload = async () => {
+  const reload = async (force = false) => {
+    if (operationRef.current && !force) return;
     try {
       const [nextStatus, nextLogs] = await Promise.all([api.wsGetMockStatus(), api.wsListMockLogs()]);
       setStatus(nextStatus);
       setLogs(nextLogs);
       if (nextStatus.collection_id) setCollectionId(nextStatus.collection_id);
     } catch {
-      setStatus(stopped);
+      // 轮询失败时保留最后一次有效状态，下一轮会自动重试。
     }
   };
 
@@ -35,36 +37,74 @@ export function MockServerDialog(props: {
   }, []);
 
   const start = async () => {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      props.onToast("Mock Server 端口必须在 1 到 65535 之间");
+      return;
+    }
     setLoading(true);
+    operationRef.current = true;
     try {
-      setStatus(await api.wsStartMockServer({ port, collection_id: collectionId || null }));
-      props.onToast(`Mock Server 已启动：http://127.0.0.1:${port}`);
+      const nextStatus = await api.wsStartMockServer({ port, collection_id: collectionId || null });
+      setStatus(nextStatus);
+      props.onToast(`Mock Server 已启动：${nextStatus.address}`);
     } catch (error) {
       props.onToast(String(error));
     } finally {
+      operationRef.current = false;
       setLoading(false);
     }
   };
 
   const stop = async () => {
     setLoading(true);
+    operationRef.current = true;
     try {
       await api.wsStopMockServer();
-      await reload();
+      await reload(true);
+      props.onToast("Mock Server 已停止");
+    } catch (error) {
+      props.onToast(`停止 Mock Server 失败：${String(error)}`);
     } finally {
+      operationRef.current = false;
       setLoading(false);
     }
   };
 
+  const clearLogs = async () => {
+    setLoading(true);
+    operationRef.current = true;
+    try {
+      await api.wsClearMockLogs();
+      setLogs([]);
+      props.onToast("Mock 请求日志已清空");
+    } catch (error) {
+      props.onToast(`清空 Mock 日志失败：${String(error)}`);
+    } finally {
+      operationRef.current = false;
+      setLoading(false);
+    }
+  };
+
+  const openLogApi = async (apiId?: string | null) => {
+    if (!apiId) return;
+    try {
+      await props.onOpenApi(apiId);
+    } catch (error) {
+      props.onToast(`打开接口失败：${String(error)}`);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55" onMouseDown={props.onClose}>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55" onMouseDown={() => {
+      if (!loading) props.onClose();
+    }}>
       <div className="flex h-[min(650px,84vh)] w-[min(820px,92vw)] flex-col border border-line-strong bg-surface-1 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
         <div className="flex h-10 items-center border-b border-line-soft px-3">
           <ServerCog size={15} className="mr-2 text-accent" />
           <span className="text-[12px] font-semibold">Mock Server</span>
           <span className={`ml-3 h-1.5 w-1.5 rounded-full ${status.running ? "bg-emerald-400" : "bg-ink-dim"}`} />
           <span className="ml-1.5 text-[10px] text-ink-faint">{status.running ? status.address : "已停止"}</span>
-          <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary" onClick={props.onClose} title="关闭"><X size={15} /></button>
+          <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary disabled:opacity-50" disabled={loading} onClick={props.onClose} title="关闭"><X size={15} /></button>
         </div>
         <div className="grid shrink-0 grid-cols-[1fr_110px_auto] items-end gap-2 border-b border-line-soft p-3">
           <label>
@@ -88,7 +128,8 @@ export function MockServerDialog(props: {
           请求日志 · {logs.length}
           <button
             className="ml-auto flex items-center gap-1 text-ink-faint hover:text-rose-300"
-            onClick={() => void api.wsClearMockLogs().then(() => setLogs([]))}
+            disabled={loading || logs.length === 0}
+            onClick={() => void clearLogs()}
           >
             <Trash2 size={11} /> 清空
           </button>
@@ -98,7 +139,9 @@ export function MockServerDialog(props: {
             <button
               key={log.id}
               className="grid w-full grid-cols-[80px_55px_1fr_55px_130px_65px] items-center gap-2 border-b border-line-soft px-3 py-1.5 text-left text-[10px] hover:bg-white/[0.03]"
-              onClick={() => log.api_id && void props.onOpenApi(log.api_id)}
+              disabled={!log.api_id}
+              title={log.api_id ? "打开匹配的接口" : "该请求未匹配接口"}
+              onClick={() => void openLogApi(log.api_id)}
             >
               <span className="text-ink-faint">{new Date(log.timestamp_ms).toLocaleTimeString()}</span>
               <span className="font-semibold text-accent">{log.method}</span>

@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::oneshot;
 use tokio::sync::watch;
 
 #[tauri::command]
@@ -20,43 +21,57 @@ pub async fn start_proxy(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    // “开始抓包”同时恢复抓包写入状态，避免此前点击暂停后再次启动仍然不入列表。
+    state.capturing.store(true, Ordering::SeqCst);
+
     if state.is_running() {
-        return Ok(state.status());
+        apply_pending_capture_mode(&app, state.inner()).await?;
+        let status = state.status();
+        let _ = app.emit("proxy://status", status.clone());
+        return Ok(status);
     }
 
     let (tx, rx) = watch::channel(false);
+    let (startup_tx, startup_rx) = oneshot::channel();
     let state_arc = state.inner().clone();
     let app2 = app.clone();
     let handle = tokio::spawn(async move {
-        if let Err(e) = proxy::start_proxy_server(state_arc.clone(), app2.clone(), rx).await {
+        let result =
+            proxy::start_proxy_server(state_arc.clone(), app2.clone(), rx, startup_tx).await;
+        if let Err(e) = result {
             let _ = app2.emit("proxy://error", format!("proxy stopped: {e:#}"));
-            state_arc.running.store(false, Ordering::SeqCst);
-            let _ = app2.emit("proxy://status", state_arc.status());
         }
+        state_arc.running.store(false, Ordering::SeqCst);
+        let _ = app2.emit("proxy://status", state_arc.status());
     });
 
     *state.shutdown_tx.lock() = Some(tx);
     *state.proxy_handle.lock() = Some(handle);
-    // wait until bind succeeds or fails
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        if state.is_running() {
-            break;
+    match tokio::time::timeout(std::time::Duration::from_secs(2), startup_rx).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(message))) => {
+            state.shutdown_tx.lock().take();
+            state.proxy_handle.lock().take();
+            return Err(message);
         }
-        // if task finished without running, bind failed
-        let finished = state
-            .proxy_handle
-            .lock()
-            .as_ref()
-            .map(|h| h.is_finished())
-            .unwrap_or(true);
-        if finished && !state.is_running() {
-            return Err("代理启动失败，请检查端口是否被占用".into());
+        Ok(Err(_)) => {
+            state.shutdown_tx.lock().take();
+            state.proxy_handle.lock().take();
+            return Err("代理进程在监听端口前意外退出".into());
+        }
+        Err(_) => {
+            if let Some(tx) = state.shutdown_tx.lock().take() {
+                let _ = tx.send(true);
+            }
+            if let Some(handle) = state.proxy_handle.lock().take() {
+                handle.abort();
+            }
+            return Err("代理启动超时（2 秒内未监听端口）".into());
         }
     }
-    if !state.is_running() {
-        return Err("代理启动超时/失败，请检查端口".into());
-    }
+
+    // 只有端口确认监听后，才把系统流量切到 PulseCap，避免启动期间整机网络失败。
+    apply_pending_capture_mode(&app, state.inner()).await?;
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
     Ok(status)
@@ -70,7 +85,12 @@ pub async fn stop_proxy(
     {
         // 停止抓包时无条件恢复，避免 UI 状态不同步导致代理残留
         state.sys_proxy.lock().force_restore_on_exit();
+        state.enhanced_capture.lock().request_stop();
     }
+    if !wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(8)).await {
+        return Err("增强抓包仍在恢复网络，请稍后重试停止，或使用安全恢复按钮".into());
+    }
+    state.upstream_interface_index.store(0, Ordering::SeqCst);
     if let Some(tx) = state.shutdown_tx.lock().take() {
         let _ = tx.send(true);
     }
@@ -90,15 +110,23 @@ pub fn enable_system_proxy(
     app: AppHandle,
     state: State<Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
-    if !state.is_running() {
-        return Err("请先开始抓包".into());
+    {
+        let enhanced = state.enhanced_capture.lock();
+        if enhanced.is_enabled() || enhanced.is_pending() {
+            return Err("增强抓包与系统代理不能同时开启，请先关闭增强抓包".into());
+        }
     }
-    let port = state.settings.lock().port;
-    state
-        .sys_proxy
-        .lock()
-        .enable("127.0.0.1", port)
-        .map_err(|e| format!("开启系统代理失败: {e:#}"))?;
+    if state.is_running() {
+        let port = state.settings.lock().port;
+        state
+            .sys_proxy
+            .lock()
+            .enable("127.0.0.1", port)
+            .map_err(|e| format!("开启系统代理失败: {e:#}"))?;
+    } else {
+        // 仅记录意图，等 start_proxy 确认监听成功后再执行 networksetup。
+        state.sys_proxy.lock().request_enable();
+    }
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
     Ok(status)
@@ -126,6 +154,60 @@ pub fn restore_system_proxy_safe(
     state: State<Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
     state.sys_proxy.lock().force_restore_on_exit();
+    let status = state.status();
+    let _ = app.emit("proxy://status", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn enable_enhanced_capture(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
+    if !state.enhanced_capture.lock().is_supported() {
+        return Err("当前平台暂不支持增强抓包".into());
+    }
+    if !state.is_running() {
+        state.enhanced_capture.lock().request_enable();
+        let status = state.status();
+        let _ = app.emit("proxy://status", status.clone());
+        return Ok(status);
+    }
+    start_enhanced_capture(&app, state.inner()).await?;
+    let status = state.status();
+    let _ = app.emit("proxy://status", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn disable_enhanced_capture(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
+    state.enhanced_capture.lock().request_stop();
+    if !wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(10)).await {
+        return Err("增强抓包仍在恢复网络，请稍后重试，或使用安全恢复按钮".into());
+    }
+    state.upstream_interface_index.store(0, Ordering::SeqCst);
+    let status = state.status();
+    let _ = app.emit("proxy://status", status.clone());
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn restore_enhanced_capture_safe(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProxyStatus, String> {
+    state.enhanced_capture.lock().request_stop();
+    let _ = wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(8)).await;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    state
+        .enhanced_capture
+        .lock()
+        .begin_restore(&executable)
+        .map_err(|error| format!("恢复增强抓包网络配置失败: {error:#}"))?;
+    state.upstream_interface_index.store(0, Ordering::SeqCst);
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
     Ok(status)
@@ -257,6 +339,19 @@ pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     Ok(dir)
 }
 
+#[tauri::command]
+pub fn reveal_app_dir(state: State<Arc<AppState>>) -> Result<String, String> {
+    let dir = state.app_dir.display().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&state.app_dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(dir)
+}
+
 #[derive(Serialize)]
 pub struct LanInfo {
     pub ips: Vec<String>,
@@ -350,6 +445,125 @@ pub fn export_har_text(
 }
 
 #[tauri::command]
+pub fn export_session_content(
+    state: State<Arc<AppState>>,
+    ids: Vec<String>,
+    kind: String,
+) -> Result<String, String> {
+    let sessions = ids
+        .iter()
+        .filter_map(|id| state.store.get(id))
+        .collect::<Vec<_>>();
+    if sessions.is_empty() {
+        return Err("没有可导出的会话".into());
+    }
+
+    let (extension, content) = match kind.as_str() {
+        "request" => (
+            "request.txt",
+            sessions
+                .iter()
+                .map(|session| {
+                    let headers = session
+                        .req_headers
+                        .iter()
+                        .map(|header| format!("{}: {}", header.name, header.value))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!(
+                        "{} {}\n{}{}",
+                        session.method,
+                        session.url,
+                        headers,
+                        session
+                            .req_body_text
+                            .as_deref()
+                            .filter(|body| !body.is_empty())
+                            .map(|body| format!("\n\n{body}"))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n"),
+        ),
+        "response" => (
+            "response.txt",
+            sessions
+                .iter()
+                .map(|session| {
+                    let headers = session
+                        .res_headers
+                        .iter()
+                        .map(|header| format!("{}: {}", header.name, header.value))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!(
+                        "HTTP {}\n{}{}",
+                        session.status.unwrap_or(0),
+                        headers,
+                        session
+                            .res_body_text
+                            .as_deref()
+                            .filter(|body| !body.is_empty())
+                            .map(|body| format!("\n\n{body}"))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n"),
+        ),
+        "csv" => {
+            let mut lines = vec![
+                "index,method,status,protocol,host,path,url,request_bytes,response_bytes,total_ms,error"
+                    .to_string(),
+            ];
+            lines.extend(sessions.iter().map(|session| {
+                [
+                    session.index.to_string(),
+                    csv_cell(&session.method),
+                    session
+                        .status
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
+                    csv_cell(&session.protocol),
+                    csv_cell(&session.host),
+                    csv_cell(&session.path),
+                    csv_cell(&session.url),
+                    session.req_size.to_string(),
+                    session.res_size.to_string(),
+                    session
+                        .timings
+                        .total_ms
+                        .map(|value| format!("{value:.2}"))
+                        .unwrap_or_default(),
+                    csv_cell(session.error.as_deref().unwrap_or_default()),
+                ]
+                .join(",")
+            }));
+            ("sessions.csv", lines.join("\n"))
+        }
+        _ => return Err("导出类型仅支持 request、response 或 csv".into()),
+    };
+
+    let path = state
+        .app_dir
+        .join(format!("export-{}-{extension}", chrono_like_stamp()));
+    fs::write(&path, content).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn();
+    }
+    Ok(path.display().to_string())
+}
+
+fn csv_cell(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+#[tauri::command]
 pub fn diagnose_capture(state: State<Arc<AppState>>) -> Result<serde_json::Value, String> {
     let status = state.status();
     let ips = list_lan_ips();
@@ -358,17 +572,117 @@ pub fn diagnose_capture(state: State<Arc<AppState>>) -> Result<serde_json::Value
         "port": status.port,
         "listen_addr": status.listen_addr,
         "system_proxy": status.system_proxy,
+        "system_proxy_pending": status.system_proxy_pending,
+        "enhanced_capture": status.enhanced_capture,
+        "enhanced_capture_pending": status.enhanced_capture_pending,
+        "enhanced_capture_supported": status.enhanced_capture_supported,
+        "enhanced_capture_message": status.enhanced_capture_message,
+        "session_count": status.session_count,
+        "capturing": status.capturing,
         "cert_ready": status.cert_ready,
         "cert_fingerprint": state.ca.fingerprint_sha256,
         "lan_ips": ips,
         "tips": [
-            "本机 HTTPS：开启系统代理，证书页一键安装并信任 PulseCap Root CA",
+            "本机 HTTP/HTTPS：可先选择系统代理，再点击开始抓包；只有状态显示 ON 才表示系统代理真实生效",
+            "Edge、微信小程序或 VPN 并存场景：使用增强抓包并通过管理员授权，PulseCap 会创建临时虚拟网卡，停止时恢复路由与 DNS",
+            "访问 localhost/127.0.0.1：PulseCap 会移除系统绕过项；部分 Chromium/Electron 客户端仍会强制绕过回环代理，需要在客户端显式指定 127.0.0.1:端口",
             "Android：Wi‑Fi 代理指向电脑 IP:端口，安装 /cert；Android7+ App 需信任用户 CA",
             "iOS：Safari 打开 /ios 安装证书，并在「证书信任设置」启用完全信任",
+            "Java、Node.js 及部分桌面 App 不读取系统代理，可改用增强抓包或在客户端显式设置 HTTP/HTTPS 代理 127.0.0.1:端口",
+            "增强抓包会阻断 UDP 443/8443 以促使 QUIC/HTTP3 回退 TCP，其他 UDP 仅透明转发、不进入 HTTP 会话详情",
             "证书钉扎 App 无法解密",
             "端口冲突时请在设置中修改端口后重启抓包"
         ]
     }))
+}
+
+fn apply_pending_system_proxy(state: &AppState) -> Result<(), String> {
+    let port = state.settings.lock().port;
+    state
+        .sys_proxy
+        .lock()
+        .apply_pending("127.0.0.1", port)
+        .map_err(|e| format!("代理已启动，但系统代理未生效: {e:#}"))
+}
+
+async fn apply_pending_capture_mode(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
+    if state.enhanced_capture.lock().should_start() {
+        start_enhanced_capture(app, state).await?;
+    } else {
+        apply_pending_system_proxy(state)?;
+    }
+    Ok(())
+}
+
+async fn start_enhanced_capture(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
+    // 两种系统接管方式互斥；增强模式覆盖显式 HTTP 系统代理的能力。
+    let system_proxy_selected = {
+        let controller = state.sys_proxy.lock();
+        controller.is_enabled() || controller.is_pending()
+    };
+    if system_proxy_selected {
+        state
+            .sys_proxy
+            .lock()
+            .disable()
+            .map_err(|error| format!("切换增强抓包前恢复系统代理失败: {error:#}"))?;
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let socks_port = state.settings.lock().port.saturating_add(2);
+    let interface_index = state
+        .enhanced_capture
+        .lock()
+        .begin_start(&executable, socks_port)
+        .map_err(|error| format!("开启增强抓包失败: {error:#}"))?;
+    state
+        .upstream_interface_index
+        .store(interface_index, Ordering::SeqCst);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let (enabled, pending, message) = {
+            let mut controller = state.enhanced_capture.lock();
+            controller.refresh();
+            (
+                controller.is_enabled(),
+                controller.is_pending(),
+                controller.message(),
+            )
+        };
+        let _ = app.emit("proxy://status", state.status());
+        if enabled {
+            return Ok(());
+        }
+        if !pending {
+            state.upstream_interface_index.store(0, Ordering::SeqCst);
+            return Err(message.unwrap_or_else(|| "增强抓包辅助程序启动失败".into()));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            state.enhanced_capture.lock().request_stop();
+            if wait_for_enhanced_stop(state, std::time::Duration::from_secs(8)).await {
+                state.upstream_interface_index.store(0, Ordering::SeqCst);
+            }
+            return Err("等待增强抓包辅助程序超时".into());
+        }
+    }
+}
+
+async fn wait_for_enhanced_stop(state: &Arc<AppState>, timeout: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        {
+            let mut controller = state.enhanced_capture.lock();
+            controller.refresh();
+            if !controller.is_enabled() && !controller.is_pending() {
+                return true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 fn chrono_like_stamp() -> String {

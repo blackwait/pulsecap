@@ -85,7 +85,7 @@ export function CertPage(props: {
             <div className="font-mono text-[11px] break-all text-ink-secondary leading-relaxed">
               {props.fingerprint || "—"}
             </div>
-            <button onClick={props.onCopyFingerprint} className="mt-1.5 pc-btn-ghost h-7 px-2 text-2xs">
+            <button disabled={!props.fingerprint} onClick={props.onCopyFingerprint} className="mt-1.5 pc-btn-ghost h-7 px-2 text-2xs">
               <Copy size={12} /> 复制指纹
             </button>
           </div>
@@ -131,7 +131,7 @@ export function CertPage(props: {
               {(["pem", "cer", "der", "crt"] as const).map((fmt) => (
                 <button
                   key={fmt}
-                  disabled={!!props.busy}
+                  disabled={!!props.busy || !props.ready}
                   onClick={() => props.onExportFormat(fmt)}
                   className="pc-btn-secondary uppercase text-2xs h-8"
                 >
@@ -139,10 +139,10 @@ export function CertPage(props: {
                 </button>
               ))}
             </div>
-            <button disabled={!!props.busy} onClick={props.onRevealDir} className="pc-btn-ghost w-full">
+            <button disabled={!!props.busy || !props.certPath} onClick={props.onRevealDir} className="pc-btn-ghost w-full">
               <FolderOpen size={13} /> 打开证书目录
             </button>
-            <button onClick={props.onCopyUrl} className="pc-btn-ghost w-full">
+            <button disabled={!props.certUrl} onClick={props.onCopyUrl} className="pc-btn-ghost w-full">
               <Copy size={13} /> 复制手机下载地址
             </button>
             <div className="text-2xs text-ink-faint break-all font-mono">

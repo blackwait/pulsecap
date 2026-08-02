@@ -324,6 +324,7 @@ fn parse_postman_environment(content: &str) -> anyhow::Result<ImportBundle> {
                     value: scalar_string(item.get("value"))?,
                     enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                     secret: str_field(item, "type") == Some("secret"),
+                    ..EnvVar::default()
                 })
             })
             .collect(),
@@ -641,6 +642,7 @@ fn parse_insomnia(content: &str, fallback_name: &str) -> anyhow::Result<ImportBu
                     value: scalar_string(Some(value)).unwrap_or_default(),
                     enabled: true,
                     secret: is_secret_name(name),
+                    ..EnvVar::default()
                 })
                 .collect(),
             collection_id: Some(collection_id.clone()),

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Check,
-  ChevronDown,
   Globe2,
   MoreHorizontal,
   Plus,
@@ -35,6 +34,7 @@ export function EnvironmentPanel(props: {
   const [envDrafts, setEnvDrafts] = useState<Record<string, Environment>>(() =>
     indexEnvironments(props.tree.environments),
   );
+  const [envMenu, setEnvMenu] = useState<{ id: string | null; x: number; y: number } | null>(null);
 
   useEffect(() => {
     setGlobalDraft(cloneVars(props.tree.globals));
@@ -56,6 +56,19 @@ export function EnvironmentPanel(props: {
     () => props.tree.environments.map((env) => envDrafts[env.id] ?? env),
     [envDrafts, props.tree.environments],
   );
+  const globalVariables = globalDraft.filter(
+    (item) => (item.kind ?? "variable") === "variable" && (item.share_scope ?? "project") === shareScope,
+  );
+  const parameterKind = paramTab.toLowerCase() as "header" | "cookie" | "query" | "body";
+  const globalParameters = globalDraft.filter(
+    (item) => item.kind === parameterKind && (item.share_scope ?? "project") === shareScope,
+  );
+  const replaceGlobalRows = (kind: EnvVar["kind"], rows: EnvVar[]) => {
+    setGlobalDraft((current) => [
+      ...current.filter((item) => (item.kind ?? "variable") !== kind || (item.share_scope ?? "project") !== shareScope),
+      ...rows.map((item) => ({ ...item, kind, share_scope: shareScope })),
+    ]);
+  };
 
   const saveCurrent = async (closeAfterSave: boolean) => {
     if (selected === "global-vars" || selected === "global-params" || selected === "vault") {
@@ -146,6 +159,10 @@ export function EnvironmentPanel(props: {
                 className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#98a2b3] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
                 aria-label="环境更多操作"
                 title="更多"
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setEnvMenu({ id: null, x: rect.right - 180, y: rect.bottom + 4 });
+                }}
               >
                 <MoreHorizontal size={18} />
               </button>
@@ -186,7 +203,11 @@ export function EnvironmentPanel(props: {
                             className="flex h-7 w-7 items-center justify-center rounded-[7px] text-[#98a2b3] opacity-0 hover:bg-[#ecfdf5] hover:text-[#0f766e] group-hover:opacity-100"
                             aria-label="环境更多操作"
                             title="更多"
-                            onClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              setEnvMenu({ id: env.id, x: rect.right - 180, y: rect.bottom + 4 });
+                            }}
                           >
                             <MoreHorizontal size={16} />
                           </button>
@@ -204,19 +225,21 @@ export function EnvironmentPanel(props: {
           <div className="min-h-0 flex-1 overflow-y-auto px-[34px] py-9">
             {selected === "global-vars" ? (
               <GlobalVariablesView
-                vars={globalDraft}
+                vars={globalVariables}
                 scope={shareScope}
                 onScopeChange={setShareScope}
-                onChange={setGlobalDraft}
+                onChange={(rows) => replaceGlobalRows("variable", rows)}
               />
             ) : null}
             {selected === "global-params" ? (
               <GlobalParamsView
-                vars={paramTab === "Header" ? globalDraft : []}
+                vars={globalParameters}
                 tab={paramTab}
-                headerCount={globalDraft.length}
+                scope={shareScope}
+                headerCount={globalDraft.filter((item) => item.kind === "header").length}
+                onScopeChange={setShareScope}
                 onTabChange={setParamTab}
-                onChange={setGlobalDraft}
+                onChange={(rows) => replaceGlobalRows(parameterKind, rows)}
               />
             ) : null}
             {selected === "vault" ? (
@@ -268,8 +291,44 @@ export function EnvironmentPanel(props: {
           </div>
         </main>
       </div>
+      {envMenu ? (
+        <>
+          <button className="fixed inset-0 z-[180] cursor-default" aria-label="关闭环境菜单" onClick={() => setEnvMenu(null)} />
+          <div className="fixed z-[181] w-[180px] overflow-hidden rounded-[9px] border border-[#e5e8f0] bg-white py-1 shadow-[0_14px_36px_rgba(30,39,56,0.18)]" style={{ left: Math.max(8, envMenu.x), top: Math.max(8, envMenu.y) }}>
+            {envMenu.id == null ? (
+              <>
+                <EnvMenuItem label="新建环境" onClick={() => { setEnvMenu(null); void createEnv(); }} />
+                <EnvMenuItem label="停用当前环境" disabled={!props.tree.active_env_id} onClick={() => { setEnvMenu(null); void props.onActivate(null); }} />
+              </>
+            ) : (() => {
+              const env = envDrafts[envMenu.id] ?? props.tree.environments.find((item) => item.id === envMenu.id);
+              if (!env) return null;
+              const active = props.tree.active_env_id === env.id;
+              return (
+                <>
+                  <EnvMenuItem label="编辑环境" onClick={() => { setSelected(`env:${env.id}`); setEnvMenu(null); }} />
+                  <EnvMenuItem label="复制环境" onClick={() => {
+                    const copy = { ...env, id: crypto.randomUUID(), name: `${env.name} 副本`, variables: cloneVars(env.variables) };
+                    setEnvMenu(null);
+                    void props.onSaveEnv(copy);
+                  }} />
+                  <EnvMenuItem label={active ? "停用当前环境" : "设为当前环境"} onClick={() => { setEnvMenu(null); void props.onActivate(active ? null : env.id); }} />
+                  <EnvMenuItem danger label="删除环境" onClick={() => {
+                    setEnvMenu(null);
+                    if (window.confirm(`删除环境「${env.name}」？`)) void props.onDeleteEnv(env.id);
+                  }} />
+                </>
+              );
+            })()}
+          </div>
+        </>
+      ) : null}
     </div>
   );
+}
+
+function EnvMenuItem(props: { label: string; onClick: () => void; danger?: boolean; disabled?: boolean }) {
+  return <button className={`flex h-8 w-full items-center px-3 text-left text-[12px] ${props.danger ? "text-rose-600 hover:bg-rose-50" : "text-[#344054] hover:bg-[#f0fdfa]"}`} disabled={props.disabled} onClick={props.onClick}>{props.label}</button>;
 }
 
 function GlobalVariablesView(props: {
@@ -321,16 +380,13 @@ function GlobalVariablesView(props: {
                 </button>
               }
             />
-            <div className="flex items-center border-l border-[#edf0f6] px-4 text-[#c5cad4]">
-              <span className="truncate">留空使用远程值</span>
-              <button
-                className="ml-auto flex h-8 w-8 items-center justify-center rounded-full text-[#98a2b3] hover:bg-[#fff1f2] hover:text-[#ef4444]"
-                aria-label="删除变量"
-                onClick={() => props.onChange(props.vars.filter((_, i) => i !== index))}
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
+            <EditableCell
+              placeholder="留空使用远程值"
+              type={variable.secret ? "password" : "text"}
+              value={variable.local_value ?? ""}
+              onChange={(value) => update(index, { local_value: value || null })}
+              right={<button className="ml-2 flex h-8 w-8 items-center justify-center rounded-full text-[#98a2b3] hover:bg-[#fff1f2] hover:text-[#ef4444]" aria-label="删除变量" onClick={() => props.onChange(props.vars.filter((_, i) => i !== index))}><Trash2 size={16} /></button>}
+            />
           </div>
         ))}
         <AddRow label="添加变量" onClick={() => props.onChange([...props.vars, emptyVar()])} />
@@ -342,7 +398,9 @@ function GlobalVariablesView(props: {
 function GlobalParamsView(props: {
   vars: EnvVar[];
   tab: ParamTab;
+  scope: ShareScope;
   headerCount: number;
+  onScopeChange: (scope: ShareScope) => void;
   onTabChange: (tab: ParamTab) => void;
   onChange: (vars: EnvVar[]) => void;
 }) {
@@ -355,7 +413,8 @@ function GlobalParamsView(props: {
   return (
     <div>
       <PageTitle title="全局参数" />
-      <div className="mt-8 flex h-11 items-center gap-8 border-b border-[#edf0f6]">
+      <ShareTabs value={props.scope} onChange={props.onScopeChange} />
+      <div className="mt-3 flex h-11 items-center gap-8 border-b border-[#edf0f6]">
         {PARAM_TABS.map((tab) => (
           <button
             key={tab}
@@ -405,20 +464,14 @@ function GlobalParamsView(props: {
             <div className="flex items-center justify-center">
               <Toggle checked={variable.enabled} onChange={(enabled) => update(index, { enabled })} />
             </div>
-            <EditableCell placeholder="请输入说明" value="" onChange={() => undefined} muted />
+            <EditableCell placeholder="请输入说明" value={variable.description ?? ""} onChange={(description) => update(index, { description })} />
             <RowMinus onClick={() => props.onChange(props.vars.filter((_, i) => i !== index))} />
           </div>
         ))}
-        {props.tab === "Header" ? (
-          <AddRow
-            label="添加参数"
-            onClick={() => props.onChange([...props.vars, { ...emptyVar(), name: "", value: "" }])}
-          />
-        ) : (
-          <div className="flex h-[96px] items-center px-4 text-[18px] text-[#98a2b3]">
-            当前数据模型仅持久化 Header 风格的全局参数，Cookie / Query / Body 作为后续扩展入口预留。
-          </div>
-        )}
+        <AddRow
+          label={`添加 ${props.tab} 参数`}
+          onClick={() => props.onChange([...props.vars, { ...emptyVar(), kind: props.tab.toLowerCase() as EnvVar["kind"], name: "", value: "" }])}
+        />
       </div>
     </div>
   );
@@ -504,16 +557,20 @@ function EnvironmentDetailView(props: {
           value={props.env.name}
           onChange={(event) => props.onRename(event.target.value)}
         />
-        <button
-          className={`ml-auto flex h-10 items-center gap-2 rounded-[10px] px-3 text-[18px] font-semibold ${
-            props.active ? "text-[#0f766e]" : "text-[#344054] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
-          }`}
-          onClick={props.onActivate}
-        >
-          <Globe2 size={23} />
-          <span>{props.active ? "当前环境" : "设为当前"}</span>
-          <ChevronDown size={17} />
-        </button>
+        {props.active ? (
+          <span className="ml-auto flex h-10 items-center gap-2 rounded-[10px] bg-[#f0fdfa] px-3 text-[18px] font-semibold text-[#0f766e]">
+            <Check size={19} />
+            当前环境
+          </span>
+        ) : (
+          <button
+            className="ml-auto flex h-10 items-center gap-2 rounded-[10px] px-3 text-[18px] font-semibold text-[#344054] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
+            onClick={props.onActivate}
+          >
+            <Globe2 size={21} />
+            设为当前
+          </button>
+        )}
         <button
           className="ml-2 flex h-10 w-10 items-center justify-center rounded-[10px] text-[#98a2b3] hover:bg-[#fff1f2] hover:text-[#ef4444]"
           aria-label="删除环境"
@@ -566,10 +623,24 @@ function EnvironmentDetailView(props: {
                 type={variable.secret ? "password" : "text"}
                 value={variable.value}
                 onChange={(value) => props.onVarChange(index, { value })}
+                right={
+                  <button
+                    className={`rounded-[6px] px-2 py-0.5 text-[12px] ${
+                      variable.secret ? "bg-[#fff7ed] text-[#f97316]" : "bg-[#f2f4f7] text-[#98a2b3]"
+                    }`}
+                    title="标记为敏感值"
+                    onClick={() => props.onVarChange(index, { secret: !variable.secret })}
+                  >
+                    密
+                  </button>
+                }
               />
-              <div className="flex items-center border-l border-[#edf0f6] px-4 text-[#c5cad4]">
-                <span className="truncate">留空使用远程值</span>
-              </div>
+              <EditableCell
+                placeholder="留空使用远程值"
+                type={variable.secret ? "password" : "text"}
+                value={variable.local_value ?? ""}
+                onChange={(value) => props.onVarChange(index, { local_value: value || null })}
+              />
               <RowMinus onClick={() => props.onVarRemove(index)} />
             </div>
           ))}

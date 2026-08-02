@@ -310,8 +310,79 @@ pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
     Ok("已调用系统打开证书，请在钥匙串中确认信任".into())
 }
 
-// ---------- 非 macOS 占位 ----------
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn query_status(_ca: &CertAuthority) -> CertInstallStatus {
+    let installed = run_capture(
+        "certutil.exe",
+        &["-user", "-store", "Root", CertAuthority::common_name()],
+    )
+    .map(|(code, stdout, _)| code == 0 && stdout.contains(CertAuthority::common_name()))
+    .unwrap_or(false);
+    CertInstallStatus {
+        platform: "windows".into(),
+        installed,
+        trusted: installed,
+        keychain: installed.then(|| "CurrentUser\\Root".into()),
+        message: if installed {
+            "已安装到 Windows 当前用户受信任的根证书颁发机构".into()
+        } else {
+            "尚未安装到 Windows 当前用户根证书库".into()
+        },
+        can_auto_install: true,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
+    ca.ensure_export_files()?;
+    let cert_path = ca.der_export_path();
+    let path = cert_path.to_string_lossy();
+    let (code, _, stderr) = run_capture(
+        "certutil.exe",
+        &["-user", "-f", "-addstore", "Root", path.as_ref()],
+    )?;
+    if code != 0 {
+        return Err(anyhow!("安装 Windows 根证书失败: {stderr}"));
+    }
+    let mut status = query_status(ca);
+    status.installed = true;
+    status.trusted = true;
+    status.keychain = Some("CurrentUser\\Root".into());
+    status.message = "已安装并信任，重启已打开的浏览器后可解密 HTTPS".into();
+    Ok(status)
+}
+
+#[cfg(target_os = "windows")]
+pub fn uninstall(_ca: &CertAuthority) -> Result<CertInstallStatus> {
+    let (code, _, stderr) = run_capture(
+        "certutil.exe",
+        &["-user", "-delstore", "Root", CertAuthority::common_name()],
+    )?;
+    if code != 0 && query_status(_ca).installed {
+        return Err(anyhow!("卸载 Windows 根证书失败: {stderr}"));
+    }
+    Ok(CertInstallStatus {
+        platform: "windows".into(),
+        installed: false,
+        trusted: false,
+        keychain: None,
+        message: "已从 Windows 当前用户根证书库移除 PulseCap Root CA".into(),
+        can_auto_install: true,
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
+    ca.ensure_export_files()?;
+    let cert_path = ca.der_export_path().to_string_lossy().into_owned();
+    Command::new("cmd.exe")
+        .args(["/C", "start", "", cert_path.as_str()])
+        .spawn()?;
+    Ok("已打开 Windows 证书导入向导".into())
+}
+
+// ---------- 其他平台占位 ----------
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn query_status(_ca: &CertAuthority) -> CertInstallStatus {
     CertInstallStatus {
         platform: std::env::consts::OS.into(),
@@ -323,7 +394,7 @@ pub fn query_status(_ca: &CertAuthority) -> CertInstallStatus {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
     ca.ensure_export_files()?;
     Err(anyhow!(
@@ -331,12 +402,12 @@ pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn uninstall(_ca: &CertAuthority) -> Result<CertInstallStatus> {
     Err(anyhow!("自动卸载暂仅支持 macOS"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
     ca.ensure_export_files()?;
     Ok(ca.cert_path.display().to_string())
@@ -369,6 +440,11 @@ pub fn export_cert_file(
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open").arg("-R").arg(&dest).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let selection = format!("/select,{}", dest.display());
+        let _ = Command::new("explorer.exe").arg(selection).spawn();
     }
     Ok(dest.display().to_string())
 }

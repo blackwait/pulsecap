@@ -1,6 +1,7 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ApiSchema, FieldDoc, ResponseResult } from "../../workspaceTypes";
+import { CodeTextEditor } from "./CodeTextEditor";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "schema" | "diff";
 
@@ -16,10 +17,10 @@ export function ResponsePanel(props: {
   if (props.loading) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} />
+        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
         <div className="pc-empty flex-1 flex-col gap-2">
           <Loader2 size={22} className="animate-spin text-accent" />
-          <span className="text-[15px] text-[#667085]">请求中…</span>
+          <span className="text-[12px] text-[#667085]">请求中…</span>
         </div>
       </div>
     );
@@ -28,12 +29,12 @@ export function ResponsePanel(props: {
   if (props.error) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} />
-        <div className="flex items-center gap-2 border-b border-line-soft px-8 py-3 text-[15px] font-semibold text-rose-500">
-          <AlertCircle size={18} /> 请求失败
+        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
+        <div className="flex items-center gap-2 border-b border-line-soft px-4 py-2 text-[12px] font-semibold text-rose-500">
+          <AlertCircle size={14} /> 请求失败
         </div>
         <div className="flex-1 overflow-auto p-5">
-          <pre className="whitespace-pre-wrap break-words font-mono text-[14px] leading-relaxed text-rose-600">
+          <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-rose-600">
             {props.error}
           </pre>
         </div>
@@ -44,10 +45,10 @@ export function ResponsePanel(props: {
   if (!props.response) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} />
+        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
         <div className="pc-empty flex-1 flex-col gap-2">
-          <span className="text-[15px] text-[#667085]">发送请求后在这里查看响应</span>
-          <span className="text-[13px] text-ink-faint">支持 Body、Cookie、Header、控制台和实际请求</span>
+          <span className="text-[12px] text-[#667085]">发送请求后在这里查看响应</span>
+          <span className="text-[11px] text-ink-faint">支持 Body、Cookie、Header、控制台和实际请求</span>
         </div>
       </div>
     );
@@ -71,8 +72,10 @@ export function ResponsePanel(props: {
         headerCount={r.headers.length}
         cookieCount={r.cookies.length}
         testsCount={r.tests.length + (r.script_error ? 1 : 0)}
+        hasSchema={!!props.schema}
+        hasDiff={!!props.previousResponse}
         right={
-          <div className="ml-auto flex items-center gap-4 text-[15px] font-semibold text-[#667085]">
+          <div className="ml-auto flex items-center gap-2 text-[12px] font-semibold text-[#667085]">
             <span className="rounded-[9px] bg-emerald-50 px-2 py-0.5 tabular-nums" style={{ color: statusColor }}>
               {r.status}
             </span>
@@ -104,14 +107,18 @@ function ResponseTabs(props: {
   cookieCount?: number;
   testsCount?: number;
   right?: ReactNode;
+  hasSchema?: boolean;
+  hasDiff?: boolean;
 }) {
   return (
-    <div className="flex h-[58px] shrink-0 items-center gap-8 border-b border-line-soft px-8">
+    <div className="flex h-10 shrink-0 items-center gap-4 border-b border-line-soft px-4">
       <Tab active={props.active === "body"} onClick={() => props.onChange("body")} label="Body" />
       <Tab active={props.active === "cookies"} onClick={() => props.onChange("cookies")} label="Cookie" count={props.cookieCount} />
       <Tab active={props.active === "headers"} onClick={() => props.onChange("headers")} label="Header" count={props.headerCount} />
       <Tab active={props.active === "tests"} onClick={() => props.onChange("tests")} label="控制台" count={props.testsCount} />
       <Tab active={props.active === "sent"} onClick={() => props.onChange("sent")} label="实际请求" />
+      {props.hasSchema ? <Tab active={props.active === "schema"} onClick={() => props.onChange("schema")} label="Schema" /> : null}
+      {props.hasDiff ? <Tab active={props.active === "diff"} onClick={() => props.onChange("diff")} label="Diff" /> : null}
       {props.right}
     </div>
   );
@@ -305,22 +312,21 @@ function TestResultsView(props: { response: ResponseResult }) {
 
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
-  const [pretty, setPretty] = useState(true);
+  const [mode, setMode] = useState<"pretty" | "raw" | "preview" | "visualize">("pretty");
 
   const contentType =
     r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
-  const isJson = contentType.includes("json");
   const isImage = contentType.startsWith("image/");
 
   const text = r.body_text ?? "";
-  const formatted = useMemo(() => {
-    if (!pretty || !isJson || !text) return text;
-    try {
-      return JSON.stringify(JSON.parse(text), null, 2);
-    } catch {
-      return text;
-    }
-  }, [pretty, isJson, text]);
+  const parsedJson = tryFormatJson(text);
+  const isJson = contentType.toLowerCase().includes("json") || parsedJson !== null;
+  const [editorText, setEditorText] = useState(() => parsedJson ?? text);
+
+  useEffect(() => {
+    setMode("pretty");
+    setEditorText(tryFormatJson(text) ?? text);
+  }, [r]);
 
   if (isImage && r.body_b64) {
     return (
@@ -337,7 +343,7 @@ function BodyView(props: { response: ResponseResult }) {
   if (r.body_b64) {
     return (
       <div className="space-y-3 p-5">
-        <div className="text-[15px] text-[#667085]">
+        <div className="text-[12px] text-[#667085]">
           二进制响应 {formatSize(r.body_size)}（{contentType || "未知类型"}）
         </div>
         <pre className="whitespace-pre-wrap break-all font-mono text-[13px] leading-relaxed text-[#667085]">
@@ -348,65 +354,100 @@ function BodyView(props: { response: ResponseResult }) {
   }
 
   if (!text) {
-    return <div className="pc-empty !min-h-[120px] text-[15px] text-[#667085]">响应体为空</div>;
+    return <div className="pc-empty !min-h-[96px] text-[12px] text-[#667085]">响应体为空</div>;
   }
-
-  const lines = formatted.split("\n");
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line-soft px-8">
+      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line-soft px-4">
         <button
-          className={`rounded-[9px] px-3 py-1.5 text-[15px] font-semibold ${pretty ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
-          onClick={() => setPretty(true)}
+          className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "pretty" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
+          onClick={() => {
+            setMode("pretty");
+            if (isJson) setEditorText(tryFormatJson(editorText) ?? editorText);
+          }}
         >
           Pretty
         </button>
         <button
-          className={`rounded-[9px] px-3 py-1.5 text-[15px] font-semibold ${!pretty ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
-          onClick={() => setPretty(false)}
+          className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "raw" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
+          onClick={() => setMode("raw")}
         >
           Raw
         </button>
-        <span className="rounded-[9px] px-3 py-1.5 text-[15px] font-semibold text-[#667085]">Preview</span>
-        <span className="rounded-[9px] px-3 py-1.5 text-[15px] font-semibold text-[#667085]">Visualize</span>
-        <span className="ml-4 text-[15px] font-semibold text-[#667085]">{isJson ? "JSON" : contentType || "Text"}⌄</span>
-        <span className="text-[15px] font-semibold text-[#667085]">utf8⌄</span>
+        <button className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "preview" ? "bg-[#f3f5f9] text-[#344054]" : "text-[#667085] hover:bg-[#f3f5f9]"}`} onClick={() => setMode("preview")}>Preview</button>
+        <button className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "visualize" ? "bg-[#f3f5f9] text-[#344054]" : "text-[#667085] hover:bg-[#f3f5f9]"}`} onClick={() => setMode("visualize")}>Visualize</button>
+        <span className="ml-2 text-[12px] font-semibold text-[#667085]">{isJson ? "JSON" : contentType || "Text"}</span>
+        <span className="text-[12px] font-semibold text-[#98a2b3]">UTF-8</span>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto font-mono text-[15px] leading-relaxed">
-        {lines.map((line, index) => (
-          <div key={index} className="grid grid-cols-[74px_1fr] border-b border-line-soft/35 hover:bg-[#fafbff]">
-            <span className="select-none px-5 py-0.5 text-right text-[#1677a8]">{index + 1}</span>
-            <pre className="whitespace-pre-wrap break-words px-3 py-0.5 text-[#344054]">{line || " "}</pre>
-          </div>
-        ))}
+      <div className="min-h-0 flex-1 overflow-hidden font-mono text-[12px] leading-relaxed">
+        {mode === "preview" && contentType.includes("html") ? <iframe title="响应预览" className="h-full min-h-[240px] w-full border-0 bg-white" sandbox="" srcDoc={editorText} /> : null}
+        {mode === "visualize" && isJson ? <JsonVisualize text={editorText} /> : null}
+        {(mode !== "visualize" || !isJson) && (mode !== "preview" || !contentType.includes("html")) ? (
+          <CodeTextEditor
+            ariaLabel="响应正文编辑器"
+            language={isJson ? "json" : "text"}
+            value={editorText}
+            onChange={setEditorText}
+          />
+        ) : null}
       </div>
+    </div>
+  );
+}
+
+function tryFormatJson(text: string): string | null {
+  if (!text.trim()) return null;
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return null;
+  }
+}
+
+function JsonVisualize(props: { text: string }) {
+  let value: unknown;
+  try {
+    value = JSON.parse(props.text);
+  } catch {
+    return <div className="pc-empty h-full">响应不是有效 JSON</div>;
+  }
+  return <div className="p-3 font-mono text-[11px]"><JsonNode name="$" value={value} depth={0} /></div>;
+}
+
+function JsonNode(props: { name: string; value: unknown; depth: number }) {
+  const complex = typeof props.value === "object" && props.value !== null;
+  return (
+    <div style={{ paddingLeft: props.depth * 14 }} className="border-b border-line-soft/50 py-1">
+      <span className="text-[#0f766e]">{props.name}</span>
+      {!complex ? <span className="ml-2 text-[#344054]">{JSON.stringify(props.value)}</span> : <span className="ml-2 text-[#98a2b3]">{Array.isArray(props.value) ? `[${props.value.length}]` : `{${Object.keys(props.value as object).length}}`}</span>}
+      {complex ? Object.entries(props.value as Record<string, unknown>).map(([name, value]) => <JsonNode key={name} name={name} value={value} depth={props.depth + 1} />) : null}
     </div>
   );
 }
 
 function PairList(props: { pairs: { name: string; value: string }[] }) {
   if (props.pairs.length === 0) {
-    return <div className="pc-empty !min-h-[100px] text-[15px] text-[#667085]">无</div>;
+    return <div className="pc-empty !min-h-[80px] text-[12px] text-[#667085]">无</div>;
   }
   return (
-    <div className="px-8 py-5">
+    <div className="px-4 py-3">
       <div className="overflow-hidden rounded-[12px] border border-line-soft bg-white">
-        <div className="grid h-[48px] grid-cols-[0.9fr_1.5fr_120px_1fr] items-center bg-[#fafbff] text-[15px] font-semibold text-[#667085]">
-          <span className="px-4">参数名</span>
-          <span className="px-4">参数值</span>
-          <span className="px-4">类型</span>
-          <span className="px-4">说明</span>
+        <div className="grid h-9 grid-cols-[0.9fr_1.5fr_90px_1fr] items-center bg-[#fafbff] text-[12px] font-semibold text-[#667085]">
+          <span className="px-2.5">参数名</span>
+          <span className="px-2.5">参数值</span>
+          <span className="px-2.5">类型</span>
+          <span className="px-2.5">说明</span>
         </div>
         {props.pairs.map((h, i) => (
           <div
             key={`${h.name}-${i}`}
-            className="grid min-h-[48px] grid-cols-[0.9fr_1.5fr_120px_1fr] items-center border-t border-line-soft text-[15px] hover:bg-[#fafbff]"
+            className="grid min-h-9 grid-cols-[0.9fr_1.5fr_90px_1fr] items-center border-t border-line-soft text-[12px] hover:bg-[#fafbff]"
           >
-            <span className="break-all px-4 font-mono text-[#0f766e]">{h.name}</span>
-            <span className="break-all px-4 font-mono text-[#344054]">{h.value}</span>
-            <span className="px-4 font-mono text-[#18a058]">string</span>
-            <span className="px-4 text-[#98a2b3]" />
+            <span className="break-all px-2.5 font-mono text-[#0f766e]">{h.name}</span>
+            <span className="break-all px-2.5 font-mono text-[#344054]">{h.value}</span>
+            <span className="px-2.5 font-mono text-[#18a058]">string</span>
+            <span className="px-2.5 text-[#98a2b3]" />
           </div>
         ))}
       </div>
@@ -418,26 +459,26 @@ function CookieList(props: { response: ResponseResult }) {
   const cookies = props.response.cookies;
   if (cookies.length === 0) {
     return (
-      <div className="pc-empty !min-h-[100px] text-[15px] text-[#667085]">
+      <div className="pc-empty !min-h-[80px] text-[12px] text-[#667085]">
         本次响应没有 Set-Cookie
       </div>
     );
   }
   return (
-    <div className="px-8 py-5">
+    <div className="px-4 py-3">
       <div className="overflow-hidden rounded-[12px] border border-line-soft bg-white">
-        <div className="grid h-[48px] grid-cols-[0.8fr_1.2fr_120px_1fr] items-center bg-[#fafbff] text-[15px] font-semibold text-[#667085]">
-          <span className="px-4">参数名</span>
-          <span className="px-4">参数值</span>
-          <span className="px-4">类型</span>
-          <span className="px-4">说明</span>
+        <div className="grid h-9 grid-cols-[0.8fr_1.2fr_90px_1fr] items-center bg-[#fafbff] text-[12px] font-semibold text-[#667085]">
+          <span className="px-2.5">参数名</span>
+          <span className="px-2.5">参数值</span>
+          <span className="px-2.5">类型</span>
+          <span className="px-2.5">说明</span>
         </div>
         {cookies.map((c, i) => (
-          <div key={i} className="grid min-h-[56px] grid-cols-[0.8fr_1.2fr_120px_1fr] items-center border-t border-line-soft text-[15px] hover:bg-[#fafbff]">
-            <span className="break-all px-4 font-mono text-[#0f766e]">{c.name}</span>
-            <span className="break-all px-4 font-mono text-[#344054]">{c.value}</span>
-            <span className="px-4 font-mono text-[#18a058]">string</span>
-            <span className="flex flex-wrap gap-1.5 px-4 text-[#667085]">
+          <div key={i} className="grid min-h-9 grid-cols-[0.8fr_1.2fr_90px_1fr] items-center border-t border-line-soft text-[12px] hover:bg-[#fafbff]">
+            <span className="break-all px-2.5 font-mono text-[#0f766e]">{c.name}</span>
+            <span className="break-all px-2.5 font-mono text-[#344054]">{c.value}</span>
+            <span className="px-2.5 font-mono text-[#18a058]">string</span>
+            <span className="flex flex-wrap gap-1 px-2.5 text-[#667085]">
               {c.http_only && <Badge text="HttpOnly" />}
               {c.secure && <Badge text="Secure" />}
               {c.domain && <Badge text={`domain=${c.domain}`} />}
@@ -649,15 +690,15 @@ function Tab(props: {
   return (
     <button
       onClick={props.onClick}
-      className={`relative h-full shrink-0 text-[18px] font-semibold transition-colors ${
+      className={`relative h-full shrink-0 text-[12px] font-semibold transition-colors ${
         props.active
-          ? "text-[#0f766e] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[3px] after:rounded-full after:bg-[#0f766e]"
+          ? "text-[#0f766e] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-[#0f766e]"
           : "text-[#667085] hover:text-[#0f766e]"
       }`}
     >
       {props.label}
       {props.count ? (
-        <span className="ml-2 rounded-full bg-emerald-50 px-1.5 text-[13px] text-emerald-600 tabular-nums">{props.count}</span>
+        <span className="ml-1 rounded-full bg-emerald-50 px-1 text-[10px] text-emerald-600 tabular-nums">{props.count}</span>
       ) : null}
     </button>
   );

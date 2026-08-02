@@ -3,6 +3,8 @@ import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   CertInstallStatus,
+  CloudSyncResult,
+  CloudSyncSettings,
   LanInfo,
   ProxyStatus,
   RuleSet,
@@ -131,12 +133,18 @@ export async function getProxyStatus(): Promise<ProxyStatus> {
       port: 9080,
       listen_addr: "0.0.0.0",
       system_proxy: false,
+      system_proxy_pending: false,
+      enhanced_capture: false,
+      enhanced_capture_pending: false,
+      enhanced_capture_supported: false,
+      enhanced_capture_message: "增强抓包仅在桌面客户端中可用",
       session_count: 28,
       capturing: true,
       cert_ready: true,
       lan_ips: ["192.168.66.163"],
       host_rule_count: 0,
       rewrite_rule_count: 0,
+      ssl_enabled: true,
     };
   }
   return call("get_proxy_status");
@@ -152,6 +160,18 @@ export async function disableSystemProxy(): Promise<ProxyStatus> {
 
 export async function restoreSystemProxySafe(): Promise<ProxyStatus> {
   return call("restore_system_proxy_safe");
+}
+
+export async function enableEnhancedCapture(): Promise<ProxyStatus> {
+  return call("enable_enhanced_capture");
+}
+
+export async function disableEnhancedCapture(): Promise<ProxyStatus> {
+  return call("disable_enhanced_capture");
+}
+
+export async function restoreEnhancedCaptureSafe(): Promise<ProxyStatus> {
+  return call("restore_enhanced_capture_safe");
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
@@ -185,6 +205,8 @@ export async function getSettings(): Promise<AppSettings> {
       body_limit_bytes: 2 * 1024 * 1024,
       auto_scroll: false,
       theme: "dark",
+      ssl_enabled: true,
+      ssl_bypass_hosts: [],
     };
   }
   return call("get_settings");
@@ -192,6 +214,49 @@ export async function getSettings(): Promise<AppSettings> {
 
 export async function setSettings(settings: AppSettings): Promise<AppSettings> {
   return call("set_settings", { settings });
+}
+
+export async function cloudGetSettings(): Promise<CloudSyncSettings> {
+  if (!isTauri()) {
+    return {
+      server_url: "http://118.24.80.208:8080",
+      project_name: "pulsecap.workspace",
+      username: "",
+      logged_in: false,
+      last_sync_at: null,
+    };
+  }
+  return call("cloud_get_settings");
+}
+
+export async function cloudSaveSettings(
+  serverUrl: string,
+  projectName: string,
+): Promise<CloudSyncSettings> {
+  return call("cloud_save_settings", { serverUrl, projectName });
+}
+
+export async function cloudLogin(
+  serverUrl: string,
+  projectName: string,
+  username: string,
+  password: string,
+): Promise<CloudSyncSettings> {
+  return call("cloud_login", { serverUrl, projectName, username, password });
+}
+
+export async function cloudLogout(): Promise<CloudSyncSettings> {
+  return call("cloud_logout");
+}
+
+export async function cloudPush(
+  preferences: Record<string, string>,
+): Promise<CloudSyncResult> {
+  return call("cloud_push", { preferences });
+}
+
+export async function cloudPull(): Promise<CloudSyncResult> {
+  return call("cloud_pull");
 }
 
 export async function exportRootCert(): Promise<string> {
@@ -233,6 +298,10 @@ export async function revealCertDir(): Promise<string> {
   return call("reveal_cert_dir");
 }
 
+export async function revealAppDir(): Promise<string> {
+  return call("reveal_app_dir");
+}
+
 export async function copyAsCurl(id: string): Promise<string> {
   if (!isTauri()) {
     const d = mockDetail(id);
@@ -259,6 +328,13 @@ export async function exportHar(ids?: string[]): Promise<string> {
 
 export async function exportHarText(ids?: string[]): Promise<string> {
   return call("export_har_text", { ids: ids ?? null });
+}
+
+export async function exportSessionContent(
+  ids: string[],
+  kind: "request" | "response" | "csv",
+): Promise<string> {
+  return call("export_session_content", { ids, kind });
 }
 
 export async function diagnoseCapture(): Promise<Record<string, unknown>> {
@@ -308,6 +384,7 @@ import type {
   SessionMatchResult,
   SourceOpenResult,
   StoredCookie,
+  ScriptLibraryItem,
   WorkspaceTree,
   WorkspaceProject,
   GrpcSchema,
@@ -443,6 +520,29 @@ export async function wsCreateProject(name: string): Promise<WorkspaceProject> {
   return call("ws_create_project", { name });
 }
 
+export async function wsSaveScript(script: ScriptLibraryItem): Promise<ScriptLibraryItem> {
+  return call("ws_save_script", { script });
+}
+
+export async function wsDeleteScript(id: string): Promise<void> {
+  return call("ws_delete_script", { id });
+}
+
+export async function wsReorderScripts(
+  projectId: string | null,
+  orderedIds: string[],
+): Promise<ScriptLibraryItem[]> {
+  return call("ws_reorder_scripts", { projectId, orderedIds });
+}
+
+export async function wsSetPreRequestScript(
+  scope: "project" | "collection" | "api",
+  id: string,
+  script: string,
+): Promise<void> {
+  return call("ws_set_pre_request_script", { scope, id, script });
+}
+
 export async function wsRenameProject(id: string, name: string): Promise<void> {
   return call("ws_rename_project", { id, name });
 }
@@ -490,8 +590,10 @@ export async function wsCreateApi(
   collectionId: string,
   folderId: string | null,
   name: string,
+  method?: string,
+  url?: string,
 ): Promise<ApiItem> {
-  return call("ws_create_api", { collectionId, folderId, name });
+  return call("ws_create_api", { collectionId, folderId, name, method, url });
 }
 
 export async function wsSaveApi(api: ApiItem): Promise<ApiItem> {
@@ -629,11 +731,17 @@ export async function wsSendRequest(
   spec: RequestSpec,
   collectionId?: string | null,
   apiId?: string | null,
+  runTests = true,
+  preRequestScript?: string,
+  testScript?: string,
 ): Promise<ResponseResult> {
   return call("ws_send_request", {
     spec,
     collectionId: collectionId ?? null,
     apiId: apiId ?? null,
+    runTests,
+    preRequestScript,
+    testScript,
   });
 }
 

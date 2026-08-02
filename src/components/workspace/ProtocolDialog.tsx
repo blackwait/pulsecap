@@ -16,9 +16,13 @@ function parseHeaders(value: string): Record<string, string> {
   if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
     throw new Error("Headers 必须是 JSON 对象");
   }
-  return Object.fromEntries(
-    Object.entries(parsed as Record<string, unknown>).map(([name, item]) => [name, String(item)]),
-  );
+  return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).map(([name, item]) => {
+    if (!name.trim()) throw new Error("Header 名称不能为空");
+    if (item === null || typeof item === "object") {
+      throw new Error(`Header ${name} 的值必须是字符串、数字或布尔值`);
+    }
+    return [name, String(item)];
+  }));
 }
 
 export function ProtocolDialog(props: { onClose: () => void; onToast: (message: string) => void }) {
@@ -27,7 +31,8 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
   const [result, setResult] = useState<ProtocolResult | null>(null);
   const [schema, setSchema] = useState<GrpcSchema | null>(null);
   const [headers, setHeaders] = useState("{}");
-  const [url, setUrl] = useState("ws://127.0.0.1:8080/ws");
+  const [webSocketUrl, setWebSocketUrl] = useState("ws://127.0.0.1:8080/ws");
+  const [sseUrl, setSseUrl] = useState("http://127.0.0.1:8080/events");
   const [messages, setMessages] = useState("");
   const [socketIo, setSocketIo] = useState(false);
   const [grpcEndpoint, setGrpcEndpoint] = useState("http://127.0.0.1:50051");
@@ -46,14 +51,26 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
   const protoInput = useRef<HTMLInputElement>(null);
 
   const execute = async () => {
-    setLoading(true);
-    setResult(null);
     try {
+      validateProtocolInput({
+        tab,
+        webSocketUrl,
+        sseUrl,
+        grpcEndpoint,
+        grpcMethod,
+        grpcBody,
+        hasGrpcSchema: Boolean(schema?.descriptor_b64),
+        mqttHost,
+        mqttPort,
+        mqttTopic,
+      });
       const commonHeaders = parseHeaders(headers);
+      setLoading(true);
+      setResult(null);
       const next =
         tab === "websocket"
           ? await api.wsProtocolWebSocket({
-              url,
+              url: webSocketUrl.trim(),
               headers: commonHeaders,
               messages: messages.split("\n").filter(Boolean),
               socket_io: socketIo,
@@ -62,28 +79,28 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
             })
           : tab === "sse"
             ? await api.wsProtocolSse({
-                url,
+                url: sseUrl.trim(),
                 headers: commonHeaders,
                 max_events: 100,
                 timeout_ms: 10_000,
               })
             : tab === "grpc"
               ? await api.wsProtocolGrpc({
-                  endpoint: grpcEndpoint,
-                  method: grpcMethod,
+                  endpoint: grpcEndpoint.trim(),
+                  method: grpcMethod.trim(),
                   request_json: grpcBody,
                   descriptor_b64: schema?.descriptor_b64 ?? "",
                   metadata: commonHeaders,
                   timeout_ms: 10_000,
                 })
               : await api.wsProtocolMqtt({
-                  host: mqttHost,
+                  host: mqttHost.trim(),
                   port: mqttPort,
                   client_id: mqttClientId,
                   username: mqttUsername,
                   password: mqttPassword,
                   tls: mqttTls,
-                  topic: mqttTopic,
+                  topic: mqttTopic.trim(),
                   payload: mqttPayload,
                   qos: mqttQos,
                   subscribe: mqttSubscribe,
@@ -118,9 +135,10 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
   };
 
   const reflect = async () => {
-    setLoading(true);
     try {
-      const next = await api.wsGrpcReflect(grpcEndpoint);
+      validateUrl(grpcEndpoint, ["http:", "https:"], "gRPC Endpoint");
+      setLoading(true);
+      const next = await api.wsGrpcReflect(grpcEndpoint.trim());
       setSchema(next);
       props.onToast(`反射发现 ${next.services.length} 个 gRPC 服务`);
     } catch (error) {
@@ -140,7 +158,9 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
   );
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55" onMouseDown={props.onClose}>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55" onMouseDown={() => {
+      if (!loading) props.onClose();
+    }}>
       <div
         className="flex h-[min(720px,88vh)] w-[min(920px,92vw)] flex-col border border-line-strong bg-surface-1 shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
@@ -148,7 +168,7 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
         <div className="flex h-10 shrink-0 items-center border-b border-line-soft px-3">
           <RadioTower size={15} className="mr-2 text-accent" />
           <span className="text-[12px] font-semibold">高级协议</span>
-          <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary" onClick={props.onClose} title="关闭">
+          <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary disabled:opacity-50" disabled={loading} onClick={props.onClose} title="关闭">
             <X size={15} />
           </button>
         </div>
@@ -161,9 +181,8 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
               onClick={() => {
                 setTab(item);
                 setResult(null);
-                if (item === "websocket") setUrl("ws://127.0.0.1:8080/ws");
-                if (item === "sse") setUrl("http://127.0.0.1:8080/events");
               }}
+              disabled={loading}
             >
               {item === "websocket" ? "WebSocket" : item.toUpperCase()}
             </button>
@@ -176,30 +195,38 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
             {(tab === "websocket" || tab === "sse") && (
               <>
                 <Field label="URL">
-                  <input className={inputClass} value={url} onChange={(event) => setUrl(event.target.value)} />
+                  <input
+                    className={inputClass}
+                    disabled={loading}
+                    value={tab === "websocket" ? webSocketUrl : sseUrl}
+                    onChange={(event) => {
+                      if (tab === "websocket") setWebSocketUrl(event.target.value);
+                      else setSseUrl(event.target.value);
+                    }}
+                  />
                 </Field>
                 <Field label="Headers JSON">
-                  <textarea className={`${textareaClass} h-20`} value={headers} onChange={(event) => setHeaders(event.target.value)} />
+                  <textarea className={`${textareaClass} h-20`} disabled={loading} value={headers} onChange={(event) => setHeaders(event.target.value)} />
                 </Field>
               </>
             )}
             {tab === "websocket" && (
               <>
                 <Field label="发送消息（每行一条）">
-                  <textarea className={`${textareaClass} h-36`} value={messages} onChange={(event) => setMessages(event.target.value)} />
+                  <textarea className={`${textareaClass} h-36`} disabled={loading} value={messages} onChange={(event) => setMessages(event.target.value)} />
                 </Field>
-                <Check label="Socket.IO framing" checked={socketIo} onChange={setSocketIo} />
+                <Check label="Socket.IO framing" checked={socketIo} disabled={loading} onChange={setSocketIo} />
               </>
             )}
             {tab === "grpc" && (
               <>
                 <Field label="Endpoint">
-                  <input className={inputClass} value={grpcEndpoint} onChange={(event) => setGrpcEndpoint(event.target.value)} />
+                  <input className={inputClass} disabled={loading} value={grpcEndpoint} onChange={(event) => setGrpcEndpoint(event.target.value)} />
                 </Field>
                 <div className="mb-3 flex gap-2">
                   <input ref={protoInput} type="file" accept=".proto" multiple className="hidden" onChange={(event) => void importProto(event.target.files)} />
-                  <ToolButton icon={<FileCode2 size={13} />} label="导入 proto" onClick={() => protoInput.current?.click()} />
-                  <ToolButton icon={<RefreshCw size={13} />} label="服务反射" onClick={() => void reflect()} />
+                  <ToolButton disabled={loading} icon={<FileCode2 size={13} />} label="导入 proto" onClick={() => protoInput.current?.click()} />
+                  <ToolButton disabled={loading} icon={<RefreshCw size={13} />} label="服务反射" onClick={() => void reflect()} />
                 </div>
                 {schema ? (
                   <div className="mb-3 max-h-36 overflow-y-auto border border-line-soft bg-surface-0 p-1.5">
@@ -219,13 +246,13 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
                   </div>
                 ) : null}
                 <Field label="Method path">
-                  <input className={inputClass} placeholder="/package.Service/Method" value={grpcMethod} onChange={(event) => setGrpcMethod(event.target.value)} />
+                  <input className={inputClass} disabled={loading} placeholder="/package.Service/Method" value={grpcMethod} onChange={(event) => setGrpcMethod(event.target.value)} />
                 </Field>
                 <Field label={selectedGrpcMethod?.client_streaming ? "Request JSON Array" : "Request JSON"}>
-                  <textarea className={`${textareaClass} h-28`} value={grpcBody} onChange={(event) => setGrpcBody(event.target.value)} placeholder={selectedGrpcMethod?.client_streaming ? "[{}]" : "{}"} />
+                  <textarea className={`${textareaClass} h-28`} disabled={loading} value={grpcBody} onChange={(event) => setGrpcBody(event.target.value)} placeholder={selectedGrpcMethod?.client_streaming ? "[{}]" : "{}"} />
                 </Field>
                 <Field label="Metadata JSON">
-                  <textarea className={`${textareaClass} h-16`} value={headers} onChange={(event) => setHeaders(event.target.value)} />
+                  <textarea className={`${textareaClass} h-16`} disabled={loading} value={headers} onChange={(event) => setHeaders(event.target.value)} />
                 </Field>
               </>
             )}
@@ -233,39 +260,39 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
               <>
                 <div className="grid grid-cols-[1fr_90px] gap-2">
                   <Field label="Broker">
-                    <input className={inputClass} value={mqttHost} onChange={(event) => setMqttHost(event.target.value)} />
+                    <input className={inputClass} disabled={loading} value={mqttHost} onChange={(event) => setMqttHost(event.target.value)} />
                   </Field>
                   <Field label="Port">
-                    <input className={inputClass} type="number" value={mqttPort} onChange={(event) => setMqttPort(Number(event.target.value))} />
+                    <input className={inputClass} disabled={loading} type="number" min={1} max={65535} value={mqttPort} onChange={(event) => setMqttPort(Number(event.target.value))} />
                   </Field>
                 </div>
                 <Field label="Topic">
-                  <input className={inputClass} value={mqttTopic} onChange={(event) => setMqttTopic(event.target.value)} />
+                  <input className={inputClass} disabled={loading} value={mqttTopic} onChange={(event) => setMqttTopic(event.target.value)} />
                 </Field>
                 <Field label="Client ID（留空自动生成）">
-                  <input className={inputClass} value={mqttClientId} onChange={(event) => setMqttClientId(event.target.value)} />
+                  <input className={inputClass} disabled={loading} value={mqttClientId} onChange={(event) => setMqttClientId(event.target.value)} />
                 </Field>
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Username">
-                    <input className={inputClass} value={mqttUsername} onChange={(event) => setMqttUsername(event.target.value)} />
+                    <input className={inputClass} disabled={loading} value={mqttUsername} onChange={(event) => setMqttUsername(event.target.value)} />
                   </Field>
                   <Field label="Password">
-                    <input className={inputClass} type="password" value={mqttPassword} onChange={(event) => setMqttPassword(event.target.value)} />
+                    <input className={inputClass} disabled={loading} type="password" value={mqttPassword} onChange={(event) => setMqttPassword(event.target.value)} />
                   </Field>
                 </div>
                 <Field label="QoS">
-                  <select className={inputClass} value={mqttQos} onChange={(event) => setMqttQos(Number(event.target.value))}>
+                  <select className={inputClass} disabled={loading} value={mqttQos} onChange={(event) => setMqttQos(Number(event.target.value))}>
                     <option value={0}>0 · At most once</option>
                     <option value={1}>1 · At least once</option>
                     <option value={2}>2 · Exactly once</option>
                   </select>
                 </Field>
                 <Field label="Payload">
-                  <textarea className={`${textareaClass} h-32`} value={mqttPayload} onChange={(event) => setMqttPayload(event.target.value)} />
+                  <textarea className={`${textareaClass} h-32`} disabled={loading} value={mqttPayload} onChange={(event) => setMqttPayload(event.target.value)} />
                 </Field>
                 <div className="space-y-2">
-                  <Check label="TLS" checked={mqttTls} onChange={setMqttTls} />
-                  <Check label="订阅并接收消息" checked={mqttSubscribe} onChange={setMqttSubscribe} />
+                  <Check label="TLS" checked={mqttTls} disabled={loading} onChange={setMqttTls} />
+                  <Check label="订阅并接收消息" checked={mqttSubscribe} disabled={loading} onChange={setMqttSubscribe} />
                 </div>
               </>
             )}
@@ -320,20 +347,74 @@ function Field(props: { label: string; children: React.ReactNode }) {
   );
 }
 
-function Check(props: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+function Check(props: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label className="flex items-center gap-2 text-[10px] text-ink-secondary">
-      <input type="checkbox" checked={props.checked} onChange={(event) => props.onChange(event.target.checked)} />
+      <input type="checkbox" checked={props.checked} disabled={props.disabled} onChange={(event) => props.onChange(event.target.checked)} />
       {props.label}
     </label>
   );
 }
 
-function ToolButton(props: { icon: React.ReactNode; label: string; onClick: () => void }) {
+function ToolButton(props: { icon: React.ReactNode; label: string; disabled?: boolean; onClick: () => void }) {
   return (
-    <button className="flex h-7 items-center gap-1.5 border border-line-soft bg-surface-0 px-2 text-[10px] text-ink-secondary hover:text-ink-primary" onClick={props.onClick}>
+    <button className="flex h-7 items-center gap-1.5 border border-line-soft bg-surface-0 px-2 text-[10px] text-ink-secondary hover:text-ink-primary disabled:opacity-50" disabled={props.disabled} onClick={props.onClick}>
       {props.icon}
       {props.label}
     </button>
   );
+}
+
+function validateProtocolInput(input: {
+  tab: ProtocolTab;
+  webSocketUrl: string;
+  sseUrl: string;
+  grpcEndpoint: string;
+  grpcMethod: string;
+  grpcBody: string;
+  hasGrpcSchema: boolean;
+  mqttHost: string;
+  mqttPort: number;
+  mqttTopic: string;
+}) {
+  if (input.tab === "websocket") {
+    validateUrl(input.webSocketUrl, ["ws:", "wss:"], "WebSocket URL");
+    return;
+  }
+  if (input.tab === "sse") {
+    validateUrl(input.sseUrl, ["http:", "https:"], "SSE URL");
+    return;
+  }
+  if (input.tab === "grpc") {
+    validateUrl(input.grpcEndpoint, ["http:", "https:"], "gRPC Endpoint");
+    if (!input.hasGrpcSchema) throw new Error("请先导入 proto 或执行服务反射");
+    if (!input.grpcMethod.trim()) throw new Error("请选择或输入 gRPC Method path");
+    if (input.grpcBody.trim()) {
+      try {
+        JSON.parse(input.grpcBody);
+      } catch {
+        throw new Error("gRPC Request 必须是有效 JSON");
+      }
+    }
+    return;
+  }
+  if (!input.mqttHost.trim()) throw new Error("MQTT Broker 不能为空");
+  if (!Number.isInteger(input.mqttPort) || input.mqttPort < 1 || input.mqttPort > 65535) {
+    throw new Error("MQTT 端口必须在 1 到 65535 之间");
+  }
+  if (!input.mqttTopic.trim()) throw new Error("MQTT Topic 不能为空");
+}
+
+function validateUrl(value: string, protocols: string[], label: string) {
+  const raw = value.trim();
+  if (!raw) throw new Error(`${label} 不能为空`);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${label} 格式无效`);
+  }
+  if (!protocols.includes(parsed.protocol)) {
+    throw new Error(`${label} 仅支持 ${protocols.map((item) => item.slice(0, -1)).join(" / ")} 协议`);
+  }
 }

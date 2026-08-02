@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -9,9 +9,11 @@ import {
   MoreHorizontal,
   Package,
   PackagePlus,
+  Pencil,
   Plus,
   Search,
   TerminalSquare,
+  Trash2,
   Upload,
 } from "lucide-react";
 import type {
@@ -71,8 +73,13 @@ export function CollectionTree(props: {
   onImport: (file: File) => void;
   onImportCurl: () => void;
   onQuickRequest: () => void;
+  onOpenModels: () => void;
+  onOpenComponents: () => void;
+  reveal?: { kind: string; id: string; version: number } | null;
   onCreateFolder: (collectionId: string, parentId: string | null) => void;
   onCreateApi: (collectionId: string, folderId: string | null) => void;
+  onRenameApi: (id: string) => void;
+  onDeleteApi: (id: string) => void;
   onMoveApi: (
     id: string,
     collectionId: string,
@@ -86,16 +93,41 @@ export function CollectionTree(props: {
     targetIndex: number,
   ) => Promise<void>;
   onContext: (
-    kind: "collection" | "folder" | "api",
+    kind: "project" | "collection" | "folder" | "api",
     id: string,
     ev: React.MouseEvent,
   ) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [methodFilter, setMethodFilter] = useState("ALL");
+  const [syncFilter, setSyncFilter] = useState<"all" | SyncState>("all");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<DragNode | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!props.reveal) return;
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (props.reveal?.kind === "collection") next.delete(props.reveal.id);
+      if (props.reveal?.kind === "folder") {
+        let folder = props.tree.folders.find((item) => item.id === props.reveal?.id);
+        while (folder) {
+          next.delete(folder.id);
+          next.delete(folder.collection_id);
+          folder = folder.parent_id ? props.tree.folders.find((item) => item.id === folder?.parent_id) : undefined;
+        }
+      }
+      const collectionId = props.reveal?.kind === "collection"
+        ? props.reveal.id
+        : props.tree.folders.find((item) => item.id === props.reveal?.id)?.collection_id;
+      const projectId = props.tree.collections.find((item) => item.id === collectionId)?.project_id;
+      if (projectId) next.delete(`project:${projectId}`);
+      return next;
+    });
+  }, [props.reveal, props.tree.collections, props.tree.folders]);
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -109,18 +141,24 @@ export function CollectionTree(props: {
 
   /** 命中搜索的接口 id；搜索时自动展开全部层级 */
   const matched = useMemo(() => {
-    if (!q) return null;
+    if (!q && methodFilter === "ALL" && syncFilter === "all") return null;
     return new Set(
       props.tree.apis
         .filter(
-          (a) =>
-            a.name.toLowerCase().includes(q) ||
-            a.url.toLowerCase().includes(q) ||
-            a.method.toLowerCase().includes(q),
+          (a) => {
+            const keywordMatched =
+              !q ||
+              a.name.toLowerCase().includes(q) ||
+              a.url.toLowerCase().includes(q) ||
+              a.method.toLowerCase().includes(q);
+            return keywordMatched &&
+              (methodFilter === "ALL" || a.method === methodFilter) &&
+              (syncFilter === "all" || a.sync_state === syncFilter);
+          },
         )
         .map((a) => a.id),
     );
-  }, [props.tree.apis, q]);
+  }, [methodFilter, props.tree.apis, q, syncFilter]);
 
   const finishDrag = () => {
     setDrag(null);
@@ -241,27 +279,55 @@ export function CollectionTree(props: {
             className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
           />
           <input
-            className="pc-input !h-12 !rounded-[12px] !border-[#e9edf5] !bg-white !pl-12 !text-[15px]"
+            className="pc-input !h-9 !rounded-[9px] !border-[#e9edf5] !bg-white !pl-9 !text-[12px]"
             placeholder="搜索"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           </div>
           <button
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[#e9edf5] bg-white text-[#4f5b6f] hover:border-[#d8dded] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-[#e9edf5] bg-white text-[#4f5b6f] hover:border-[#d8dded] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
             title="筛选"
+            onClick={() => setShowFilters((value) => !value)}
           >
             <Filter size={22} strokeWidth={1.8} />
           </button>
           <button
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] bg-[#0f766e] text-white shadow-[0_8px_20px_rgba(15,118,110,0.2)] hover:bg-[#0d9488]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#0f766e] text-white shadow-[0_8px_20px_rgba(15,118,110,0.2)] hover:bg-[#0d9488]"
             onClick={() => props.onCreateCollection(null)}
             title="新建集合"
           >
             <Plus size={24} strokeWidth={2.2} />
           </button>
         </div>
-        <div className="mt-2 hidden grid-cols-2 gap-1.5">
+        {showFilters ? (
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <select
+              className="pc-input !h-7 !text-[11px]"
+              value={methodFilter}
+              onChange={(event) => setMethodFilter(event.target.value)}
+              aria-label="按请求方法筛选"
+            >
+              <option value="ALL">全部方法</option>
+              {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((method) => (
+                <option key={method} value={method}>{method}</option>
+              ))}
+            </select>
+            <select
+              className="pc-input !h-7 !text-[11px]"
+              value={syncFilter}
+              onChange={(event) => setSyncFilter(event.target.value as "all" | SyncState)}
+              aria-label="按同步状态筛选"
+            >
+              <option value="all">全部状态</option>
+              <option value="manual">手工创建</option>
+              <option value="synced">已同步</option>
+              <option value="updated">源码已更新</option>
+              <option value="orphaned">源码已删除</option>
+            </select>
+          </div>
+        ) : null}
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
           <button
             className="pc-btn-secondary !h-7 !text-[11px]"
             onClick={props.onCreateProject}
@@ -317,17 +383,18 @@ export function CollectionTree(props: {
           return (
             <div key={project.id}>
               <div
-                className="group flex h-8 cursor-pointer select-none items-center gap-1.5 px-4 hover:bg-[#f0fdfa]"
+                className="group flex h-[30px] cursor-pointer select-none items-center gap-1.5 px-4 hover:bg-[#f0fdfa]"
                 onClick={() => toggle(`project:${project.id}`)}
+                onContextMenu={(event) => props.onContext("project", project.id, event)}
               >
                 <span className="shrink-0 text-ink-faint">
                   {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 </span>
                 <FolderKanban size={16} className="shrink-0 text-[#a3acbd]" />
-                <span className="flex-1 truncate text-[14px] font-semibold text-[#4f5b6f]" title={project.name}>
+                <span className="flex-1 truncate text-[13px] font-semibold text-[#4f5b6f]" title={project.name}>
                   {project.name}
                 </span>
-                <span className="shrink-0 text-[13px] tabular-nums text-ink-faint">
+                <span className="shrink-0 text-[11px] tabular-nums text-ink-faint">
                   {projectCollections.length}
                 </span>
                 <button
@@ -356,13 +423,15 @@ export function CollectionTree(props: {
                       onOpenApi={props.onOpenApi}
                       onCreateFolder={props.onCreateFolder}
                       onCreateApi={props.onCreateApi}
+                      onRenameApi={props.onRenameApi}
+                      onDeleteApi={props.onDeleteApi}
                       onContext={props.onContext}
                       dnd={dnd}
                     />
                   ))}
                   {projectCollections.length === 0 ? (
                     <button
-                      className="h-8 w-full px-5 text-left text-[13px] text-ink-faint hover:text-accent"
+                      className="h-7 w-full px-5 text-left text-[11px] text-ink-faint hover:text-accent"
                       onClick={() => props.onCreateCollection(project.id)}
                     >
                       + 新建第一个集合
@@ -402,6 +471,8 @@ export function CollectionTree(props: {
               onOpenApi={props.onOpenApi}
               onCreateFolder={props.onCreateFolder}
               onCreateApi={props.onCreateApi}
+              onRenameApi={props.onRenameApi}
+              onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={dnd}
             />
@@ -409,18 +480,18 @@ export function CollectionTree(props: {
 
         {!q && (
           <div className="mt-4 border-t border-line-soft pt-3">
-            <button className="flex h-9 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]">
+            <button className="flex h-8 w-full items-center gap-2 px-4 text-left text-[12px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]" onClick={props.onOpenModels}>
               <Package size={18} className="text-[#a3acbd]" />
               <span className="flex-1">数据模型</span>
               <ChevronRight size={15} />
             </button>
-            <button className="flex h-9 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]">
+            <button className="flex h-8 w-full items-center gap-2 px-4 text-left text-[12px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]" onClick={props.onOpenComponents}>
               <PackagePlus size={18} className="text-[#a3acbd]" />
               <span className="flex-1">组件库</span>
               <ChevronRight size={15} />
             </button>
             <button
-              className="flex h-9 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+              className="flex h-8 w-full items-center gap-2 px-4 text-left text-[12px] font-medium text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
               onClick={props.onQuickRequest}
             >
               <TerminalSquare size={18} className="text-[#a3acbd]" />
@@ -445,6 +516,8 @@ function CollectionNode(props: {
   onOpenApi: (id: string) => void;
   onCreateFolder: (collectionId: string, parentId: string | null) => void;
   onCreateApi: (collectionId: string, folderId: string | null) => void;
+  onRenameApi: (id: string) => void;
+  onDeleteApi: (id: string) => void;
   onContext: (
     kind: "collection" | "folder" | "api",
     id: string,
@@ -467,7 +540,7 @@ function CollectionNode(props: {
   return (
     <div>
       <div
-        className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 px-4 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `collection:${c.id}`)}`}
+        className={`group flex h-[30px] cursor-pointer select-none items-center gap-1.5 px-4 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `collection:${c.id}`)}`}
         onClick={() => props.onToggle(c.id)}
         onContextMenu={(e) => props.onContext("collection", c.id, e)}
         onDragOver={(e) => props.dnd.overCollection(c, e)}
@@ -477,10 +550,10 @@ function CollectionNode(props: {
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </span>
         <Package size={16} className="text-[#0f766e] shrink-0" />
-        <span className="text-[14px] font-medium truncate flex-1 text-[#4f5b6f]" title={c.name}>
+        <span className="text-[13px] font-medium truncate flex-1 text-[#4f5b6f]" title={c.name}>
           {c.name}
         </span>
-        <span className="text-[13px] text-ink-faint tabular-nums shrink-0">{total}</span>
+        <span className="text-[11px] text-ink-faint tabular-nums shrink-0">{total}</span>
         <NodeActions
           onFolder={(e) => {
             e.stopPropagation();
@@ -513,6 +586,8 @@ function CollectionNode(props: {
               onOpenApi={props.onOpenApi}
               onCreateFolder={props.onCreateFolder}
               onCreateApi={props.onCreateApi}
+              onRenameApi={props.onRenameApi}
+              onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={props.dnd}
             />
@@ -526,6 +601,9 @@ function CollectionNode(props: {
                 depth={1}
                 active={props.activeApiId === a.id}
                 onOpen={props.onOpenApi}
+                onCreate={() => props.onCreateApi(c.id, null)}
+                onRename={props.onRenameApi}
+                onDelete={props.onDeleteApi}
                 onContext={props.onContext}
                 dnd={props.dnd}
               />
@@ -548,6 +626,8 @@ function FolderNode(props: {
   onOpenApi: (id: string) => void;
   onCreateFolder: (collectionId: string, parentId: string | null) => void;
   onCreateApi: (collectionId: string, folderId: string | null) => void;
+  onRenameApi: (id: string) => void;
+  onDeleteApi: (id: string) => void;
   onContext: (
     kind: "collection" | "folder" | "api",
     id: string,
@@ -572,7 +652,7 @@ function FolderNode(props: {
   return (
     <div>
       <div
-        className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `folder:${f.id}`)}`}
+        className={`group flex h-[30px] cursor-pointer select-none items-center gap-1.5 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `folder:${f.id}`)}`}
         style={{ paddingLeft: 16 + props.depth * 16, paddingRight: 16 }}
         onClick={() => props.onToggle(f.id)}
         onContextMenu={(e) => props.onContext("folder", f.id, e)}
@@ -586,8 +666,8 @@ function FolderNode(props: {
         <span className="text-ink-faint shrink-0">
           {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </span>
-        <span className="text-[14px] truncate flex-1 text-[#4f5b6f]">{f.name}</span>
-        <span className="text-[13px] text-ink-dim tabular-nums shrink-0">
+        <span className="text-[13px] truncate flex-1 text-[#4f5b6f]">{f.name}</span>
+        <span className="text-[11px] text-ink-dim tabular-nums shrink-0">
           {apis.length || ""}
         </span>
         <NodeActions
@@ -622,6 +702,8 @@ function FolderNode(props: {
               onOpenApi={props.onOpenApi}
               onCreateFolder={props.onCreateFolder}
               onCreateApi={props.onCreateApi}
+              onRenameApi={props.onRenameApi}
+              onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={props.dnd}
             />
@@ -633,6 +715,9 @@ function FolderNode(props: {
               depth={props.depth + 1}
               active={props.activeApiId === a.id}
               onOpen={props.onOpenApi}
+              onCreate={() => props.onCreateApi(f.collection_id, f.id)}
+              onRename={props.onRenameApi}
+              onDelete={props.onDeleteApi}
               onContext={props.onContext}
               dnd={props.dnd}
             />
@@ -648,6 +733,9 @@ function ApiNode(props: {
   depth: number;
   active: boolean;
   onOpen: (id: string) => void;
+  onCreate: () => void;
+  onRename: (id: string) => void;
+  onDelete: (id: string) => void;
   onContext: (kind: "api", id: string, ev: React.MouseEvent) => void;
   dnd: TreeDnd;
 }) {
@@ -655,7 +743,7 @@ function ApiNode(props: {
   const badge = SYNC_BADGE[a.sync_state];
   return (
     <div
-      className={`flex items-center gap-1.5 h-6 cursor-pointer select-none ${dropClass(
+      className={`group flex h-[30px] items-center gap-1.5 cursor-pointer select-none ${dropClass(
         props.dnd.hint,
         `api:${a.id}`,
       )} ${
@@ -672,12 +760,12 @@ function ApiNode(props: {
       title={a.url}
     >
       <span
-        className="text-[13px] font-bold shrink-0 w-[42px] text-right tabular-nums"
+        className="w-[44px] shrink-0 text-right text-[12px] font-bold tabular-nums"
         style={{ color: METHOD_COLORS[a.method] || "#a0a0a0" }}
       >
         {a.method}
       </span>
-      <span className="text-[14px] truncate flex-1">{a.name}</span>
+      <span className="flex-1 truncate text-[13px]">{a.name}</span>
       {badge && (
         <span
           className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -693,6 +781,38 @@ function ApiNode(props: {
           J
         </span>
       )}
+      <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+        <button
+          className="p-0.5 text-ink-faint hover:text-[#0f766e]"
+          title="新建同级接口"
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onCreate();
+          }}
+        >
+          <FilePlus2 size={11} />
+        </button>
+        <button
+          className="p-0.5 text-ink-faint hover:text-[#0f766e]"
+          title="重命名接口"
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onRename(a.id);
+          }}
+        >
+          <Pencil size={11} />
+        </button>
+        <button
+          className="p-0.5 text-ink-faint hover:text-rose-500"
+          title="删除接口"
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onDelete(a.id);
+          }}
+        >
+          <Trash2 size={11} />
+        </button>
+      </span>
     </div>
   );
 }

@@ -233,6 +233,9 @@ pub struct Collection {
     pub auth: Option<AuthSpec>,
     #[serde(default)]
     pub variables: HashMap<String, String>,
+    /// 集合内接口发送前统一执行的脚本。
+    #[serde(default)]
+    pub pre_request_script: String,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -249,6 +252,7 @@ impl Collection {
             vcs_branch: None,
             auth: None,
             variables: HashMap::new(),
+            pre_request_script: String::new(),
             created_at: t,
             updated_at: t,
         }
@@ -261,6 +265,9 @@ pub struct WorkspaceProject {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// 项目内所有集合发送请求前统一执行的脚本。
+    #[serde(default)]
+    pub pre_request_script: String,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -272,9 +279,55 @@ impl WorkspaceProject {
             id: uid(),
             name,
             description: String::new(),
+            pre_request_script: String::new(),
             created_at: timestamp,
             updated_at: timestamp,
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptLibraryItem {
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// pre / post / common
+    pub kind: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub sort: i32,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+impl ScriptLibraryItem {
+    pub fn normalize(mut self) -> anyhow::Result<Self> {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            anyhow::bail!("脚本名称不能为空");
+        }
+        if self.code.len() > 256 * 1024 {
+            anyhow::bail!("脚本超过 256 KiB 限制");
+        }
+        self.kind = self.kind.trim().to_ascii_lowercase();
+        if !matches!(self.kind.as_str(), "pre" | "post" | "common") {
+            anyhow::bail!("脚本类型仅支持 pre、post 或 common");
+        }
+        if self.id.trim().is_empty() {
+            self.id = uid();
+        }
+        let timestamp = now_ms();
+        if self.created_at == 0 {
+            self.created_at = timestamp;
+        }
+        self.updated_at = timestamp;
+        Ok(self)
     }
 }
 
@@ -289,7 +342,7 @@ pub struct Environment {
     pub collection_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvVar {
     pub name: String,
     pub value: String,
@@ -298,6 +351,38 @@ pub struct EnvVar {
     /// 敏感值，UI 里打码显示
     #[serde(default)]
     pub secret: bool,
+    /// 普通变量或发送时自动注入的全局参数。
+    #[serde(default = "default_env_var_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_share_scope")]
+    pub share_scope: String,
+    #[serde(default)]
+    pub local_value: Option<String>,
+}
+
+impl Default for EnvVar {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            value: String::new(),
+            enabled: true,
+            secret: false,
+            kind: default_env_var_kind(),
+            description: String::new(),
+            share_scope: default_share_scope(),
+            local_value: None,
+        }
+    }
+}
+
+fn default_env_var_kind() -> String {
+    "variable".into()
+}
+
+fn default_share_scope() -> String {
+    "project".into()
 }
 
 pub fn default_true() -> bool {
@@ -323,6 +408,8 @@ pub struct WorkspaceData {
     /// 全局变量
     #[serde(default)]
     pub globals: Vec<EnvVar>,
+    #[serde(default)]
+    pub scripts: Vec<ScriptLibraryItem>,
 }
 
 /// 前端一次性拿到的树结构视图。
@@ -336,6 +423,7 @@ pub struct WorkspaceTree {
     pub environments: Vec<Environment>,
     pub active_env_id: Option<String>,
     pub globals: Vec<EnvVar>,
+    pub scripts: Vec<ScriptLibraryItem>,
 }
 
 /// 请求历史只保存重发所需请求与响应摘要，不复制完整响应正文。

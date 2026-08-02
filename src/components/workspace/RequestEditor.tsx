@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Clock3, Database, Download, Eye, FileCode2, LibraryBig, Loader2, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
 import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
@@ -24,8 +24,9 @@ import {
   wsOAuth2Cancel,
   wsOAuth2Refresh,
 } from "../../lib/tauri";
+import { CodeTextEditor } from "./CodeTextEditor";
 
-type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
+export type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
 
 const RAW_TYPES: { label: string; ct: string }[] = [
   { label: "JSON", ct: "application/json" },
@@ -55,12 +56,21 @@ export function RequestEditor(props: {
   onSend: () => void;
   onCancel: () => void;
   onSave: () => void;
+  onSaveAs: () => void;
+  onCreateSibling?: () => void;
+  onDelete?: () => void;
   isQuickRequest?: boolean;
+  focusTab?: EditorTab | null;
+  focusTabVersion?: number;
+  onOpenScriptLibrary?: (target: "pre" | "post") => void;
+  onNotify?: (message: string) => void;
 }) {
   const [tab, setTab] = useState<EditorTab>("body");
   const d = props.draft;
-  const saveLabel = props.isQuickRequest ? "保存" : "暂存";
-  const saveAsLabel = props.isQuickRequest ? "保存为接口" : "保存为用例";
+  useEffect(() => {
+    if (props.focusTab) setTab(props.focusTab);
+  }, [props.focusTab, props.focusTabVersion]);
+  const saveLabel = props.isQuickRequest ? "保存为接口" : "保存";
 
   /** URL 里引用了但没定义的变量，直接在输入框下方提示 */
   const missingVars = useMemo(() => {
@@ -87,10 +97,18 @@ export function RequestEditor(props: {
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* URL 行 */}
-      <div className="flex shrink-0 items-center gap-4 border-b border-line-soft px-8 py-5">
-        <div className="flex h-[50px] min-w-0 flex-1 overflow-hidden rounded-[12px] border border-[#dfe4ee] bg-[#fafbff]">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line-soft px-4 py-3">
+        <input
+          className="h-9 w-[clamp(120px,18vw,210px)] shrink-0 rounded-[9px] border border-[#dfe4ee] bg-white px-3 text-[12px] font-semibold text-[#344054] outline-none focus:border-[#0f766e]"
+          value={d.name}
+          maxLength={120}
+          placeholder="接口名称"
+          aria-label="接口名称"
+          onChange={(event) => props.onChange({ name: event.target.value })}
+        />
+        <div className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-[9px] border border-[#dfe4ee] bg-[#fafbff]">
           <select
-            className="w-[104px] shrink-0 border-0 bg-[#fff3eb] px-4 text-[18px] font-bold outline-none cursor-pointer"
+            className="w-[72px] shrink-0 border-0 bg-[#fff3eb] px-2 text-[12px] font-bold outline-none cursor-pointer"
             style={{ color: METHOD_COLORS[d.method] || undefined }}
             value={d.method}
             onChange={(e) => props.onChange({ method: e.target.value })}
@@ -101,11 +119,11 @@ export function RequestEditor(props: {
               </option>
             ))}
           </select>
-          <div className="flex w-12 shrink-0 items-center justify-center border-l border-r border-[#e9edf5] text-[#98a2b3]">
-            <span className="text-[18px]">↔</span>
+          <div className="flex w-8 shrink-0 items-center justify-center border-l border-r border-[#e9edf5] text-[#98a2b3]">
+            <span className="text-[13px]">↔</span>
           </div>
           <input
-            className="min-w-0 flex-1 bg-transparent px-4 font-mono text-[18px] text-[#344054] outline-none placeholder:text-[#98a2b3]"
+            className="min-w-0 flex-1 bg-transparent px-3 font-mono text-[12px] text-[#344054] outline-none placeholder:text-[#98a2b3]"
             placeholder="/app/c1_v3/zhiwei/zhiwei/miniProgramQrCode"
             value={d.url}
             onChange={(e) => props.onChange({ url: e.target.value })}
@@ -115,29 +133,39 @@ export function RequestEditor(props: {
           />
         </div>
         {props.loading ? (
-          <button className="flex h-[50px] items-center gap-2 rounded-[12px] bg-rose-500 px-6 text-[18px] font-semibold text-white shadow-[0_8px_18px_rgba(244,63,94,0.18)]" onClick={props.onCancel}>
-            <Square size={18} /> 取消
+          <button className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[9px] bg-rose-500 px-3 text-[12px] font-semibold text-white shadow-[0_8px_18px_rgba(244,63,94,0.18)]" onClick={props.onCancel}>
+            <Square size={14} /> 取消
           </button>
         ) : (
-          <button className="flex h-[50px] items-center gap-3 rounded-[12px] bg-[#0f766e] px-7 text-[18px] font-semibold text-white shadow-[0_10px_22px_rgba(15,118,110,0.22)] hover:bg-[#0d9488]" onClick={props.onSend}>
-            发送 <span className="text-[15px] opacity-80">⌄</span>
+          <button className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[9px] bg-[#0f766e] px-3 text-[12px] font-semibold text-white shadow-[0_10px_22px_rgba(15,118,110,0.22)] hover:bg-[#0d9488]" onClick={props.onSend}>
+            发送
           </button>
         )}
         <button
-          className="flex h-[50px] items-center rounded-[12px] border border-[#e5e8f0] bg-white px-6 text-[18px] font-semibold text-[#4f5b6f] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
-          onClick={props.onSave}
-          disabled={!props.dirty}
+          className="flex h-9 items-center whitespace-nowrap rounded-[9px] border border-[#e5e8f0] bg-white px-3 text-[12px] font-semibold text-[#4f5b6f] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+          onClick={props.isQuickRequest ? props.onSaveAs : props.onSave}
+          disabled={!props.isQuickRequest && !props.dirty}
           title={`${saveLabel} (Cmd+S)`}
         >
           {saveLabel}
         </button>
-        <button
-          className="flex h-[50px] items-center rounded-[12px] border border-[#e5e8f0] bg-white px-6 text-[18px] font-semibold text-[#4f5b6f] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
-          onClick={props.onSave}
-          title={saveAsLabel}
-        >
-          {saveAsLabel}
-        </button>
+        {!props.isQuickRequest ? (
+          <>
+            <button
+              className="flex h-9 items-center whitespace-nowrap rounded-[9px] border border-[#e5e8f0] bg-white px-3 text-[12px] font-semibold text-[#4f5b6f] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+              onClick={props.onSaveAs}
+              title="把当前响应保存为用例"
+            >
+              保存为用例
+            </button>
+            <button className="pc-btn-icon !h-9 !w-9" onClick={props.onCreateSibling} title="新建同级接口">
+              <FilePlus2 size={15} />
+            </button>
+            <button className="pc-btn-icon !h-9 !w-9 hover:!border-rose-200 hover:!bg-rose-50 hover:!text-rose-500" onClick={props.onDelete} title="删除当前接口">
+              <Trash2 size={15} />
+            </button>
+          </>
+        ) : null}
       </div>
 
       {missingVars.length > 0 && (
@@ -147,12 +175,13 @@ export function RequestEditor(props: {
       )}
 
       {/* 编辑器 Tab */}
-      <div className="flex h-[64px] shrink-0 items-center gap-8 overflow-x-auto border-b border-line-soft px-8">
+      <div className="flex h-10 shrink-0 items-center gap-5 overflow-x-auto border-b border-line-soft px-4">
         <Tab active={tab === "params"} onClick={() => setTab("params")} label="Params" count={counts.params} />
         <Tab active={tab === "body"} onClick={() => setTab("body")} label="Body" dot={counts.body > 0} />
         <Tab active={tab === "headers"} onClick={() => setTab("headers")} label="Headers" count={counts.headers} />
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
         <Tab active={tab === "auth"} onClick={() => setTab("auth")} label="Auth" dot={!!d.auth && d.auth.type !== "none"} />
+        <Tab active={tab === "examples"} onClick={() => setTab("examples")} label="Examples" count={d.schema?.examples?.length ?? 0} />
         <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script} />
         <Tab active={tab === "tests"} onClick={() => setTab("tests")} label="后置操作" dot={!!d.test_script} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
@@ -176,7 +205,12 @@ export function RequestEditor(props: {
           />
         )}
 
-        {tab === "cookies" && <CookieRequestTable />}
+        {tab === "cookies" && (
+          <CookieRequestTable
+            headers={d.headers}
+            onChange={(headers) => props.onChange({ headers })}
+          />
+        )}
 
         {tab === "auth" && (
           <AuthEditor
@@ -191,7 +225,20 @@ export function RequestEditor(props: {
           <BodyEditor
             body={d.body}
             requestFields={d.schema?.request_fields ?? []}
+            requestExample={d.schema?.request_example ?? null}
+            onNotify={props.onNotify}
             onChange={(body) => props.onChange({ body })}
+            onExtractFields={(requestFields) =>
+              props.onChange({
+                schema: {
+                  request_fields: requestFields,
+                  response_fields: d.schema?.response_fields ?? [],
+                  request_example: d.body.mode === "raw" ? d.body.text : null,
+                  response_example: d.schema?.response_example ?? null,
+                  examples: d.schema?.examples ?? [],
+                },
+              })
+            }
           />
         )}
 
@@ -218,6 +265,7 @@ export function RequestEditor(props: {
             kind="pre"
             value={d.pre_request_script}
             onChange={(pre_request_script) => props.onChange({ pre_request_script })}
+            onOpenScriptLibrary={props.onOpenScriptLibrary}
           />
         )}
 
@@ -226,6 +274,7 @@ export function RequestEditor(props: {
             kind="post"
             value={d.test_script}
             onChange={(test_script) => props.onChange({ test_script })}
+            onOpenScriptLibrary={props.onOpenScriptLibrary}
           />
         )}
 
@@ -250,9 +299,9 @@ function Tab(props: {
   return (
     <button
       onClick={props.onClick}
-      className={`relative h-full shrink-0 text-[18px] font-semibold transition-colors ${
+      className={`relative h-full shrink-0 text-[13px] font-semibold transition-colors ${
         props.active
-          ? "text-[#0f766e] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[3px] after:rounded-full after:bg-[#0f766e]"
+          ? "text-[#0f766e] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-[#0f766e]"
           : "text-[#667085] hover:text-[#0f766e]"
       }`}
     >
@@ -280,41 +329,41 @@ function KeyValueTable(props: {
     props.onChange(next);
   };
   return (
-    <div className="min-h-full bg-white px-8 py-6">
-      <div className="mb-4 flex items-center gap-3">
-        <span className="text-[20px] font-semibold text-[#4f5b6f]">Params</span>
-        <span className="rounded-[10px] bg-[#f3f5f9] px-3 py-1 text-[14px] text-[#667085]">
+    <div className="min-h-full bg-white px-4 py-3">
+      <div className="mb-2 flex items-center gap-2">
+        <span className="text-[14px] font-semibold text-[#4f5b6f]">Params</span>
+        <span className="rounded-[8px] bg-[#f3f5f9] px-2 py-0.5 text-[11px] text-[#667085]">
           {props.emptyHint}
         </span>
       </div>
       <div className="overflow-hidden rounded-[12px] border border-line-soft bg-white">
         <ParamGridHeader withCheck />
         {props.rows.map((r, i) => (
-          <div key={i} className="grid min-h-[52px] grid-cols-[42px_0.8fr_1.2fr_120px_1fr_44px] items-center border-t border-line-soft text-[17px]">
+          <div key={i} className="grid min-h-9 grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-[12px]">
             <div className="flex justify-center">
               <input
                 type="checkbox"
                 checked={r.enabled}
                 onChange={(e) => update(i, { enabled: e.target.checked })}
-                className="h-5 w-5 accent-[#22c55e]"
+                className="h-4 w-4 accent-[#22c55e]"
               />
             </div>
             <input
-              className="h-full min-w-0 border-0 bg-transparent px-4 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
               placeholder={props.namePlaceholder}
               value={r.name}
               onChange={(e) => update(i, { name: e.target.value })}
             />
             <input
-              className="h-full min-w-0 border-0 bg-transparent px-4 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
               placeholder={props.valuePlaceholder}
               value={r.value}
               onChange={(e) => update(i, { value: e.target.value })}
             />
-            <span className="px-4 font-mono text-[#18a058]">string</span>
-            <span className="px-4 text-[#98a2b3]">{r.required ? "必填参数" : ""}</span>
+            <span className="px-2.5 font-mono text-[#18a058]">string</span>
+            <span className="px-2.5 text-[#98a2b3]">{r.required ? "必填参数" : ""}</span>
             <button
-              className="mx-auto rounded p-1.5 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
+              className="mx-auto rounded p-1 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
               onClick={() => props.onChange(props.rows.filter((_, x) => x !== i))}
               title="删除参数"
             >
@@ -323,11 +372,11 @@ function KeyValueTable(props: {
           </div>
         ))}
         <button
-          className="grid min-h-[52px] w-full grid-cols-[42px_0.8fr_1.2fr_120px_1fr_44px] items-center border-t border-line-soft text-left text-[17px] text-[#c5cad5] hover:bg-[#fafbff]"
+          className="grid min-h-9 w-full grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-left text-[12px] text-[#c5cad5] hover:bg-[#fafbff]"
           onClick={() => props.onChange([...props.rows, { name: "", value: "", enabled: true }])}
         >
           <span />
-          <span className="px-4">添加参数</span>
+          <span className="px-2.5">添加参数</span>
           <span />
           <span />
           <span />
@@ -349,36 +398,31 @@ function HeaderTable(props: {
     props.onChange(next);
   };
   return (
-    <div className="min-h-full bg-white px-8 py-6">
-      <div className="mb-4 flex items-center gap-3">
-        <span className="text-[20px] font-semibold text-[#4f5b6f]">Headers</span>
-        <span className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#f3f5f9] px-3 py-1 text-[14px] text-[#667085]">
-          <Eye size={15} /> 已隐藏 0 个
-        </span>
+    <div className="min-h-full bg-white px-4 py-3">
+      <div className="mb-2 flex items-center gap-2">
+        <span className="text-[14px] font-semibold text-[#4f5b6f]">Headers</span>
       </div>
       <div className="overflow-hidden rounded-[12px] border border-line-soft bg-white">
         <ParamGridHeader withCheck />
         {props.rows.map((r, i) => (
-          <div key={i} className="grid min-h-[52px] grid-cols-[42px_0.8fr_1.2fr_120px_1fr_44px] items-center border-t border-line-soft text-[17px]">
-            <div className="flex justify-center text-[#22c55e]">
-              <span className="flex h-5 w-5 items-center justify-center rounded-[6px] border border-[#22c55e] text-[13px]">✓</span>
-            </div>
+          <div key={i} className="grid min-h-9 grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-[12px]">
+            <div />
             <input
-              className="h-full min-w-0 border-0 bg-transparent px-4 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
               placeholder="参数名"
               value={r.name}
               onChange={(e) => update(i, { name: e.target.value })}
             />
             <input
-              className="h-full min-w-0 border-0 bg-transparent px-4 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono text-[#344054] outline-none placeholder:text-[#c5cad5]"
               placeholder="参数值"
               value={r.value}
               onChange={(e) => update(i, { value: e.target.value })}
             />
-            <span className="px-4 font-mono text-[#18a058]">string</span>
-            <span className="px-4 text-[#98a2b3]">{r.name.toLowerCase() === "content-type" ? "请求体类型" : ""}</span>
+            <span className="px-2.5 font-mono text-[#18a058]">string</span>
+            <span className="px-2.5 text-[#98a2b3]">{r.name.toLowerCase() === "content-type" ? "请求体类型" : ""}</span>
             <button
-              className="mx-auto rounded p-1.5 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
+              className="mx-auto rounded p-1 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
               onClick={() => props.onChange(props.rows.filter((_, x) => x !== i))}
               title="删除 Header"
             >
@@ -387,11 +431,11 @@ function HeaderTable(props: {
           </div>
         ))}
         <button
-          className="grid min-h-[52px] w-full grid-cols-[42px_0.8fr_1.2fr_120px_1fr_44px] items-center border-t border-line-soft text-left text-[17px] text-[#c5cad5] hover:bg-[#fafbff]"
+          className="grid min-h-9 w-full grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-left text-[12px] text-[#c5cad5] hover:bg-[#fafbff]"
           onClick={() => props.onChange([...props.rows, { name: "", value: "" }])}
         >
           <span />
-          <span className="px-4">添加参数</span>
+          <span className="px-2.5">添加参数</span>
           <span />
           <span />
           <span>Content-Type 留空时会按 Body 类型自动补上</span>
@@ -402,13 +446,35 @@ function HeaderTable(props: {
   );
 }
 
-function CookieRequestTable() {
+function CookieRequestTable(props: {
+  headers: HeaderPair[];
+  onChange: (headers: HeaderPair[]) => void;
+}) {
+  const cookieIndex = props.headers.findIndex((header) => header.name.toLowerCase() === "cookie");
+  const rows = parseCookieHeader(cookieIndex >= 0 ? props.headers[cookieIndex].value : "");
+  const updateRows = (nextRows: HeaderPair[]) => {
+    const nextHeaders = props.headers.filter((_, index) => index !== cookieIndex);
+    const value = nextRows
+      .filter((row) => row.name.trim())
+      .map((row) => `${row.name.trim()}=${row.value}`)
+      .join("; ");
+    if (value) nextHeaders.push({ name: "Cookie", value });
+    props.onChange(nextHeaders);
+  };
   return (
-    <div className="min-h-full bg-white px-8 py-6">
+    <div className="min-h-full bg-white px-4 py-3">
       <div className="overflow-hidden rounded-[12px] border border-line-soft bg-white">
         <ParamGridHeader />
-        <button className="grid min-h-[52px] w-full grid-cols-[0.8fr_1.2fr_120px_1fr] items-center border-t border-line-soft text-left text-[17px] text-[#c5cad5] hover:bg-[#fafbff]">
-          <span className="px-4">添加参数</span>
+        {rows.map((row, index) => (
+          <div key={index} className="grid min-h-9 grid-cols-[0.8fr_1.2fr_90px_1fr] items-center border-t border-line-soft text-[12px]">
+            <input className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono outline-none" value={row.name} onChange={(event) => updateRows(rows.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))} placeholder="Cookie 名称" />
+            <input className="h-full min-w-0 border-0 bg-transparent px-2.5 font-mono outline-none" value={row.value} onChange={(event) => updateRows(rows.map((item, itemIndex) => itemIndex === index ? { ...item, value: event.target.value } : item))} placeholder="Cookie 值" />
+            <span className="px-2.5 font-mono text-[#18a058]">string</span>
+            <button className="justify-self-start px-2.5 text-[#98a2b3] hover:text-rose-500" onClick={() => updateRows(rows.filter((_, itemIndex) => itemIndex !== index))}>删除</button>
+          </div>
+        ))}
+        <button className="grid min-h-9 w-full grid-cols-[0.8fr_1.2fr_90px_1fr] items-center border-t border-line-soft text-left text-[12px] text-[#c5cad5] hover:bg-[#fafbff]" onClick={() => updateRows([...rows, { name: "cookie", value: "" }])}>
+          <span className="px-2.5">添加参数</span>
           <span />
           <span />
           <span>Cookie Jar 会在发送时自动合并同域 Cookie</span>
@@ -418,17 +484,30 @@ function CookieRequestTable() {
   );
 }
 
+function parseCookieHeader(value: string): HeaderPair[] {
+  return value
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const separator = part.indexOf("=");
+      return separator < 0
+        ? { name: part, value: "" }
+        : { name: part.slice(0, separator).trim(), value: part.slice(separator + 1).trim() };
+    });
+}
+
 function ParamGridHeader(props: { withCheck?: boolean }) {
   const cls = props.withCheck
-    ? "grid h-[52px] grid-cols-[42px_0.8fr_1.2fr_120px_1fr_44px] items-center bg-white text-[17px] font-semibold text-[#667085]"
-    : "grid h-[52px] grid-cols-[0.8fr_1.2fr_120px_1fr] items-center bg-white text-[17px] font-semibold text-[#667085]";
+    ? "grid h-9 grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center bg-white text-[12px] font-semibold text-[#667085]"
+    : "grid h-9 grid-cols-[0.8fr_1.2fr_90px_1fr] items-center bg-white text-[12px] font-semibold text-[#667085]";
   return (
     <div className={cls}>
       {props.withCheck ? <span /> : null}
-      <span className="px-4">参数名</span>
-      <span className="px-4">参数值</span>
-      <span className="px-4">类型</span>
-      <span className="px-4">说明</span>
+      <span className="px-2.5">参数名</span>
+      <span className="px-2.5">参数值</span>
+      <span className="px-2.5">类型</span>
+      <span className="px-2.5">说明</span>
       {props.withCheck ? <span /> : null}
     </div>
   );
@@ -1170,7 +1249,10 @@ function authLabel(auth: AuthSpec | null | undefined) {
 function BodyEditor(props: {
   body: RequestBody;
   requestFields: FieldDoc[];
+  requestExample: string | null;
   onChange: (b: RequestBody) => void;
+  onExtractFields: (fields: FieldDoc[]) => void;
+  onNotify?: (message: string) => void;
 }) {
   const b = props.body;
   const setRaw = (contentType: string) =>
@@ -1192,11 +1274,11 @@ function BodyEditor(props: {
   ];
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
-      <div className="flex h-[64px] shrink-0 items-center gap-5 overflow-x-auto border-b border-line-soft px-8">
+      <div className="flex h-10 shrink-0 items-center gap-3 overflow-x-auto border-b border-line-soft px-4">
         {bodyChoices.map((choice) => (
           <button
             key={choice.key}
-            className={`shrink-0 rounded-full px-4 py-2 text-[17px] font-medium transition-colors ${
+            className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
               choice.active
                 ? "bg-[#2f96ff] text-white shadow-[0_8px_18px_rgba(47,150,255,0.2)]"
                 : "text-[#4f5b6f] hover:bg-[#eef5ff] hover:text-[#2f96ff]"
@@ -1211,12 +1293,25 @@ function BodyEditor(props: {
       </div>
 
       {b.mode === "raw" && (
-        <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line-soft px-8">
-          <button className="flex h-8 items-center rounded-[10px] bg-[#f5f7fb] px-3 text-[14px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]">自动生成 <span className="ml-2">⌄</span></button>
-          <button className="flex h-8 items-center rounded-[10px] bg-[#f5f7fb] px-3 text-[14px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]">动态值</button>
-          <button className="ml-auto flex h-8 items-center rounded-[10px] px-3 text-[14px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]">提取</button>
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line-soft px-4">
+          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: generateRequestExample(props.requestExample, props.requestFields) })}>自动生成</button>
+          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: insertDynamicValue(b.text) })}>动态值</button>
           <button
-            className="flex h-8 items-center rounded-[10px] px-3 text-[14px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
+            className="ml-auto flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
+            onClick={() => {
+              const fields = extractJsonFields(b.text);
+              if (!fields.length) {
+                props.onNotify?.("没有可提取的 JSON 字段，请检查正文格式");
+                return;
+              }
+              props.onExtractFields(fields);
+              props.onNotify?.(`已提取 ${fields.length} 个请求字段`);
+            }}
+          >
+            提取
+          </button>
+          <button
+            className="flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
             onClick={() => {
               try {
                 props.onChange({
@@ -1224,7 +1319,7 @@ function BodyEditor(props: {
                   text: JSON.stringify(JSON.parse(b.text || "{}"), null, 2),
                 });
               } catch {
-                /* 非法 JSON 时不动，交给用户自己看 */
+                props.onNotify?.("JSON 格式错误，无法格式化");
               }
             }}
           >
@@ -1240,13 +1335,12 @@ function BodyEditor(props: {
 
         {b.mode === "raw" && (
           <div className="flex h-full min-h-[240px] bg-white">
-            <div className="w-[72px] shrink-0 border-r border-line-soft bg-[#fafbff] px-4 py-3 text-right font-mono text-[17px] leading-relaxed text-[#667085]">1</div>
-            <textarea
-              className="flex-1 min-w-0 h-full bg-transparent border-0 outline-none px-5 py-3 text-[17px] font-mono leading-relaxed resize-none text-[#344054]"
-              spellCheck={false}
+            <CodeTextEditor
+              ariaLabel="请求正文编辑器"
+              language={b.content_type.toLowerCase().includes("json") ? "json" : "text"}
               placeholder='{"page": 1, "size": 20}'
               value={b.text}
-              onChange={(e) => props.onChange({ ...b, text: e.target.value })}
+              onChange={(text) => props.onChange({ ...b, text })}
             />
             {b.content_type.toLowerCase().includes("json") && props.requestFields.length > 0 && (
               <aside className="w-[220px] shrink-0 border-l border-line-soft overflow-auto bg-black/[0.06]">
@@ -1347,6 +1441,102 @@ function fieldTooltip(field: FieldDoc): string {
     );
   }
   return details.filter(Boolean).join("\n") || `${field.path}: ${field.java_type}`;
+}
+
+function generateRequestExample(source: string | null, fields: FieldDoc[]): string {
+  if (source?.trim()) {
+    try {
+      return JSON.stringify(JSON.parse(source), null, 2);
+    } catch {
+      return source;
+    }
+  }
+  const root: Record<string, unknown> = {};
+  for (const field of fields.filter((item) => item.sync_state !== "removed")) {
+    setExamplePath(root, field.path, sampleForType(field));
+  }
+  return JSON.stringify(root, null, 2);
+}
+
+function setExamplePath(root: Record<string, unknown>, path: string, value: unknown) {
+  const parts = path.split(".").filter(Boolean);
+  let current = root;
+  parts.forEach((rawPart, index) => {
+    const array = rawPart.endsWith("[]");
+    const part = array ? rawPart.slice(0, -2) : rawPart;
+    if (index === parts.length - 1) {
+      current[part] = array ? [value] : value;
+      return;
+    }
+    const child: Record<string, unknown> = {};
+    current[part] = array ? [child] : child;
+    current = child;
+  });
+}
+
+function sampleForType(field: FieldDoc): unknown {
+  if (field.enum_values.length) return field.enum_values[0].code;
+  const kind = field.java_type.toLowerCase();
+  if (kind.includes("bool")) return false;
+  if (/(int|long|short|double|float|decimal|number)/.test(kind)) return 0;
+  if (kind.includes("date") || kind.includes("time")) return "2026-01-01T00:00:00Z";
+  return "";
+}
+
+function extractJsonFields(text: string): FieldDoc[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(text || "{}");
+  } catch {
+    return [];
+  }
+  const fields: FieldDoc[] = [];
+  const visit = (current: unknown, prefix: string) => {
+    if (Array.isArray(current)) {
+      if (current.length) visit(current[0], `${prefix}[]`);
+      return;
+    }
+    if (typeof current !== "object" || current == null) return;
+    for (const [name, child] of Object.entries(current)) {
+      const path = prefix ? `${prefix}.${name}` : name;
+      const sample = Array.isArray(child) ? child[0] : child;
+      fields.push({
+        path: Array.isArray(child) ? `${path}[]` : path,
+        name,
+        java_type: inferJsonType(sample),
+        required: false,
+        constraints: [],
+        doc: "",
+        enum_values: [],
+        deprecated: false,
+        sync_state: "added",
+      });
+      visit(child, path);
+    }
+  };
+  visit(value, "");
+  return fields;
+}
+
+function inferJsonType(value: unknown): string {
+  if (value === null) return "Object";
+  if (Array.isArray(value)) return "List";
+  if (typeof value === "boolean") return "Boolean";
+  if (typeof value === "number") return Number.isInteger(value) ? "Long" : "Double";
+  if (typeof value === "object") return "Object";
+  return "String";
+}
+
+function insertDynamicValue(text: string): string {
+  try {
+    const parsed = JSON.parse(text || "{}");
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return JSON.stringify({ ...parsed, dynamicValue: "{{$randomUUID}}" }, null, 2);
+    }
+  } catch {
+    // 非 JSON 正文按纯文本插入。
+  }
+  return `${text}${text ? "\n" : ""}{{$randomUUID}}`;
 }
 
 function FormTable(props: {
@@ -1484,6 +1674,7 @@ function OperationEditor(props: {
   kind: "pre" | "post";
   value: string;
   onChange: (v: string) => void;
+  onOpenScriptLibrary?: (target: "pre" | "post") => void;
 }) {
   const title = props.kind === "pre" ? "添加前置操作" : "添加后置操作";
   const insert = (snippet: string) => {
@@ -1492,48 +1683,48 @@ function OperationEditor(props: {
   };
   const actions = [
     {
-      label: "数据库操作",
+      label: "设置变量",
       icon: <Database size={20} className="text-[#0f766e]" />,
-      snippet: "// 数据库操作：在这里配置发送请求前后的数据准备或清理逻辑",
+      snippet: "pm.variables.set(\"name\", \"value\");",
     },
     {
       label: "脚本",
       icon: <FileCode2 size={20} className="text-[#2f96ff]" />,
-      snippet: "// 脚本：可读取/写入变量，并对请求或响应做断言",
+      snippet: props.kind === "pre" ? "console.log(\"request\", pm.request.url);" : "console.log(\"response\", pm.response.code);",
     },
     {
-      label: "脚本库",
+      label: "断言模板",
       icon: <LibraryBig size={20} className="text-[#ff6b1a]" />,
-      snippet: "// 脚本库：复用公共登录、签名、加解密等脚本片段",
+      snippet: "pm.test(\"状态码为 200\", () => {\n  pm.response.to.have.status(200);\n});",
     },
     {
-      label: "等待时间",
+      label: "发送子请求",
       icon: <Clock3 size={20} className="text-[#2f96ff]" />,
-      snippet: "// 等待时间：按需在自动化流程中等待 1000ms",
+      snippet: "pm.sendRequest({ url: \"https://example.com\", method: \"GET\" }, (error, response) => {\n  if (error) throw error;\n  console.log(response.code);\n});",
     },
     {
-      label: "从其它接口/用例/目录导入",
+      label: "从项目脚本库导入",
       icon: <Download size={20} className="text-[#667085]" />,
-      snippet: "// 导入：从其它接口、用例或目录复用已有操作",
+      snippet: "pm.variables.set(\"importedValue\", pm.variables.get(\"sourceValue\"));",
     },
   ];
 
   return (
-    <div className="min-h-full bg-[#fafbff] px-8 py-9">
+    <div className="min-h-full bg-[#fafbff] px-4 py-4">
       <button
-        className="flex h-[62px] w-full items-center justify-center rounded-[16px] border border-dashed border-[#cfd6e3] bg-white text-[22px] font-semibold text-[#0f766e] hover:border-[#0f766e] hover:bg-[#f8fbff]"
+        className="flex h-10 w-full items-center justify-center rounded-[10px] border border-dashed border-[#cfd6e3] bg-white text-[13px] font-semibold text-[#0f766e] hover:border-[#0f766e] hover:bg-[#f8fbff]"
         onClick={() => insert(props.kind === "pre" ? "// 前置操作" : "// 后置操作")}
       >
-        {title} <span className="ml-2 text-[18px]">⌄</span>
+        <Plus size={13} className="mr-1" /> {title}
       </button>
 
-      <div className="mt-3 overflow-hidden rounded-[16px] border border-line-soft bg-white shadow-[0_18px_45px_rgba(37,50,75,0.06)]">
-        <div className="px-6 py-4 text-[17px] text-[#667085]">新增</div>
-        <div className="grid gap-1 px-4 pb-4">
+      <div className="mt-2 overflow-hidden rounded-[10px] border border-line-soft bg-white shadow-[0_12px_28px_rgba(37,50,75,0.05)]">
+        <div className="px-4 py-2 text-[12px] text-[#667085]">新增</div>
+        <div className="grid gap-0.5 px-2 pb-2">
           {actions.slice(0, 4).map((action) => (
             <button
               key={action.label}
-              className="flex h-12 items-center gap-4 rounded-[12px] px-3 text-left text-[18px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
+              className="flex h-8 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
               onClick={() => insert(action.snippet)}
             >
               {action.icon}
@@ -1541,11 +1732,14 @@ function OperationEditor(props: {
             </button>
           ))}
         </div>
-        <div className="border-t border-line-soft px-6 py-4 text-[17px] text-[#667085]">导入</div>
-        <div className="px-4 pb-4">
+        <div className="border-t border-line-soft px-4 py-2 text-[12px] text-[#667085]">导入</div>
+        <div className="px-2 pb-2">
           <button
-            className="flex h-12 w-full items-center gap-4 rounded-[12px] px-3 text-left text-[18px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
-            onClick={() => insert(actions[4].snippet)}
+            className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
+            onClick={() => {
+              if (props.onOpenScriptLibrary) props.onOpenScriptLibrary(props.kind);
+              else insert(actions[4].snippet);
+            }}
           >
             {actions[4].icon}
             {actions[4].label}
@@ -1553,12 +1747,12 @@ function OperationEditor(props: {
         </div>
       </div>
 
-      <div className="mt-5 overflow-hidden rounded-[16px] border border-line-soft bg-white">
-        <div className="border-b border-line-soft px-5 py-3 text-[15px] font-semibold text-[#667085]">
+      <div className="mt-3 overflow-hidden rounded-[10px] border border-line-soft bg-white">
+        <div className="border-b border-line-soft px-4 py-2 text-[12px] font-semibold text-[#667085]">
           脚本内容
         </div>
         <textarea
-          className="h-[180px] w-full resize-none border-0 bg-white px-5 py-4 font-mono text-[15px] leading-relaxed text-[#344054] outline-none placeholder:text-[#c5cad5]"
+          className="h-[150px] w-full resize-none border-0 bg-white px-4 py-3 font-mono text-[12px] leading-relaxed text-[#344054] outline-none placeholder:text-[#c5cad5]"
           spellCheck={false}
           placeholder={props.kind === "pre" ? "在发送请求前执行，例如签名、变量准备。" : "在响应返回后执行，例如断言、提取变量。"}
           value={props.value}

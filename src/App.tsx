@@ -18,6 +18,7 @@ import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
 import { pinHost } from "./lib/hostPins";
 import { writeClipboard } from "./lib/clipboard";
+import { defaultRequestOptions, type RequestSpec } from "./workspaceTypes";
 import {
   defaultSettings,
   emptyRules,
@@ -36,12 +37,18 @@ const emptyStatus: ProxyStatus = {
   port: 9080,
   listen_addr: "0.0.0.0",
   system_proxy: false,
+  system_proxy_pending: false,
+  enhanced_capture: false,
+  enhanced_capture_pending: false,
+  enhanced_capture_supported: false,
+  enhanced_capture_message: null,
   session_count: 0,
   capturing: true,
   cert_ready: false,
   lan_ips: [],
   host_rule_count: 0,
   rewrite_rule_count: 0,
+  ssl_enabled: true,
 };
 
 const emptyLan: LanInfo = {
@@ -53,15 +60,69 @@ const emptyLan: LanInfo = {
   android_url: "",
 };
 
+function uid() {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function capturedRequestSpec(detail: SessionDetail): RequestSpec {
+  const contentType = detail.req_headers.find((header) => header.name.toLowerCase() === "content-type")?.value
+    ?? "text/plain";
+  return {
+    exec_id: uid(),
+    method: detail.method,
+    url: detail.url,
+    headers: detail.req_headers.filter((header) => !["host", "content-length"].includes(header.name.toLowerCase())),
+    query: [],
+    body: detail.req_body_text
+      ? { mode: "raw", content_type: contentType, text: detail.req_body_text }
+      : { mode: "none" },
+    auth: { type: "none" },
+    options: { ...defaultRequestOptions },
+    vars: {},
+  };
+}
+
+function formatRequest(detail: SessionDetail) {
+  return `${detail.method} ${detail.url}\n${detail.req_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.req_body_text ? `\n\n${detail.req_body_text}` : ""}`;
+}
+
+function formatResponse(detail: SessionDetail) {
+  return `HTTP ${detail.status ?? 0}\n${detail.res_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.res_body_text ? `\n\n${detail.res_body_text}` : ""}`;
+}
+
+function compareText(leftLabel: string, left: string, rightLabel: string, right: string) {
+  const leftLines = left.split("\n");
+  const rightLines = right.split("\n");
+  const rows = Math.max(leftLines.length, rightLines.length);
+  const output = [`--- ${leftLabel}`, `+++ ${rightLabel}`];
+  for (let index = 0; index < rows; index += 1) {
+    const before = leftLines[index];
+    const after = rightLines[index];
+    if (before === after) {
+      if (before !== undefined) output.push(`  ${before}`);
+      continue;
+    }
+    if (before !== undefined) output.push(`- ${before}`);
+    if (after !== undefined) output.push(`+ ${after}`);
+  }
+  return output.join("\n");
+}
+
 export default function App() {
   const [nav, setNav] = useState<NavKey>("capture");
-  const [ssl, setSsl] = useState(true);
   const [status, setStatus] = useState<ProxyStatus>(emptyStatus);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
-  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pulsecap.session.notes.v1") ?? "{}") as Record<string, string>;
+    } catch {
+      return {};
+    }
+  });
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [filter, setFilter] = useState("");
   const [hostFilter, setHostFilter] = useState<string | null>(null);
@@ -76,6 +137,17 @@ export default function App() {
   const [lan, setLan] = useState<LanInfo>(emptyLan);
   const [toast, setToast] = useState<string | null>(null);
   const [diagText, setDiagText] = useState<string | null>(null);
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("pulsecap.session.bookmarks.v1") ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const [debugTabs, setDebugTabs] = useState<Array<{ id: string; name: string; proto: string; filter: string; host: string | null }>>([
+    { id: "default", name: "调试", proto: "全部", filter: "", host: null },
+  ]);
+  const [activeDebugTabId, setActiveDebugTabId] = useState("default");
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -132,6 +204,42 @@ export default function App() {
         /* vite only */
       }
     })();
+  }, [refreshLan, refreshCertInstall]);
+
+  // 事件用于即时更新，定时回读用于覆盖事件注册竞态、窗口重载和丢事件场景。
+  useEffect(() => {
+    if (!api.isTauri()) return;
+
+    let disposed = false;
+    let syncing = false;
+    const syncCaptureState = async () => {
+      if (disposed || syncing) return;
+      syncing = true;
+      try {
+        const [st, list] = await Promise.all([
+          api.getProxyStatus(),
+          api.listSessions(),
+        ]);
+        if (disposed) return;
+        setStatus(st);
+        setSessions(list);
+      } catch {
+        /* 应用关闭或 Rust 重启期间忽略一次回读失败 */
+      } finally {
+        syncing = false;
+      }
+    };
+
+    void syncCaptureState();
+    const timer = window.setInterval(() => void syncCaptureState(), 1000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
 
     const unsubs: Array<() => void> = [];
     api
@@ -149,11 +257,23 @@ export default function App() {
           return next;
         });
       })
-      .then((u) => unsubs.push(u));
-    api.onProxyStatus((s) => setStatus(s)).then((u) => unsubs.push(u));
-    api.onProxyError((msg) => showToast(msg)).then((u) => unsubs.push(u));
-    return () => unsubs.forEach((u) => u());
-  }, [refreshLan, refreshCertInstall, showToast]);
+      .then((u) => {
+        if (disposed) u();
+        else unsubs.push(u);
+      });
+    api.onProxyStatus((s) => setStatus(s)).then((u) => {
+      if (disposed) u();
+      else unsubs.push(u);
+    });
+    api.onProxyError((msg) => showToast(msg)).then((u) => {
+      if (disposed) u();
+      else unsubs.push(u);
+    });
+    return () => {
+      disposed = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [showToast]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -212,6 +332,7 @@ export default function App() {
             if (!(/\.(bin|dat|wasm|exe|dmg|zip|gz|apk)(\?|$)/i.test(path))) return false;
             break;
           default:
+            if (p !== protoFilter.toLowerCase()) return false;
             break;
         }
         void ct;
@@ -261,47 +382,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [nav, filtered, checkedIds, selectedId, showToast]);
 
-  useEffect(() => {
-    if (nav !== "capture") return;
-    const onKey = (e: KeyboardEvent) => {
-      const meta = e.metaKey || e.ctrlKey;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
-      if (meta && e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        setCheckedIds(new Set(filtered.map((s) => s.id)));
-      } else if ((e.key === "Backspace" || e.key === "Delete") && checkedIds.size > 0) {
-        e.preventDefault();
-        void (async () => {
-          const ids = [...checkedIds];
-          try {
-            const n = await api.removeSessions(ids);
-            setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
-            setCheckedIds(new Set());
-            if (selectedId && ids.includes(selectedId)) {
-              setSelectedId(null);
-              setDetail(null);
-            }
-            showToast(`已删除 ${n} 条`);
-          } catch (err) {
-            showToast(String(err));
-          }
-        })();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [nav, filtered, checkedIds, selectedId, showToast]);
-
-
   const onStart = async () => {
     try {
       const s = await api.startProxy();
       setStatus(s);
       await refreshLan();
-      showToast("代理已启动");
+      showToast(s.system_proxy ? "已开始抓包，系统代理现在生效" : "代理已启动；系统代理未开启");
     } catch (e) {
-      showToast(`启动失败: ${e}`);
+      try {
+        const current = await api.getProxyStatus();
+        setStatus(current);
+        showToast(current.running ? `抓包代理已启动，但${e}` : `启动失败: ${e}`);
+      } catch {
+        showToast(`启动失败: ${e}`);
+      }
     }
   };
 
@@ -317,13 +411,69 @@ export default function App() {
 
   const onToggleSystemProxy = async () => {
     try {
-      const s = status.system_proxy
+      const s = status.system_proxy || status.system_proxy_pending
         ? await api.disableSystemProxy()
         : await api.enableSystemProxy();
       setStatus(s);
-      showToast(s.system_proxy ? "系统代理已开启" : "系统代理已关闭");
+      showToast(
+        s.system_proxy || s.system_proxy_pending
+          ? s.running
+            ? "系统代理已开启"
+            : "已等待开启系统代理，请点击开始抓包"
+          : "系统代理已关闭",
+      );
     } catch (e) {
       showToast(`系统代理失败: ${e}`);
+    }
+  };
+
+  const onToggleEnhancedCapture = async () => {
+    if (!status.enhanced_capture_supported) {
+      showToast(status.enhanced_capture_message || "当前平台不支持增强抓包");
+      return;
+    }
+    try {
+      const s = status.enhanced_capture || status.enhanced_capture_pending
+        ? await api.disableEnhancedCapture()
+        : await api.enableEnhancedCapture();
+      setStatus(s);
+      showToast(
+        s.enhanced_capture_message
+          || (s.enhanced_capture || s.enhanced_capture_pending
+            ? s.running
+              ? "增强抓包已开启"
+              : "增强抓包将在代理启动后生效"
+            : "增强抓包已关闭"),
+      );
+    } catch (e) {
+      try {
+        setStatus(await api.getProxyStatus());
+      } catch {
+        // 保留当前状态，错误信息仍会展示给用户。
+      }
+      showToast(`增强抓包失败: ${e}`);
+    }
+  };
+
+  const onRestoreEnhancedCapture = async () => {
+    try {
+      const s = await api.restoreEnhancedCaptureSafe();
+      setStatus(s);
+      showToast(s.enhanced_capture_message || "已安全恢复增强抓包网络配置");
+    } catch (e) {
+      showToast(`恢复增强抓包失败: ${e}`);
+    }
+  };
+
+  const onToggleSsl = async () => {
+    const next = { ...settings, ssl_enabled: !status.ssl_enabled };
+    try {
+      const saved = await api.setSettings(next);
+      setSettingsState(saved);
+      setStatus((current) => ({ ...current, ssl_enabled: saved.ssl_enabled }));
+      showToast(saved.ssl_enabled ? "已开启 HTTPS 解密" : "已关闭 HTTPS 解密，HTTPS 将透明转发");
+    } catch (error) {
+      showToast(`SSL 设置失败: ${String(error)}`);
     }
   };
 
@@ -418,7 +568,8 @@ export default function App() {
           showToast(`已生成 ${result.api_ids.length} 个工作台请求`);
           break;
         }
-        case "add_to_collection": {
+        case "add_to_collection":
+        case "addto_collection": {
           const tree = await api.wsGetTree();
           if (tree.collections.length === 0) {
             showToast("工作台还没有集合，请先生成新集合");
@@ -469,7 +620,19 @@ export default function App() {
           await copy(session.path || "/", "已复制路径");
           break;
         case "copy_remote":
-          await copy(session.remote_ip || "", "已复制服务器IP");
+          await copy(session.remote_ip || "", "已复制来源 IP");
+          break;
+        case "copy_client_ip":
+        case "copy_client_addr":
+          await copy(session.remote_ip || "", action === "copy_client_ip" ? "已复制客户端 IP" : "已复制客户端地址");
+          break;
+        case "copy_server_addr": {
+          const parsed = new URL(session.url);
+          await copy(`${parsed.hostname}:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`, "已复制服务器地址");
+          break;
+        }
+        case "copy_note":
+          await copy(notes[session.id] || "", "已复制备注");
           break;
         case "copy_method":
           await copy(session.method, "已复制方法");
@@ -541,8 +704,47 @@ export default function App() {
           showToast(`已选相同 URL ${next.size} 条`);
           break;
         }
+        case "select_reuse": {
+          const next = new Set(
+            filtered
+              .filter((item) => item.host === session.host && item.protocol === session.protocol)
+              .map((item) => item.id),
+          );
+          setCheckedIds(next);
+          showToast(`已选相同域名与协议 ${next.size} 条`);
+          break;
+        }
+        case "select_partial": {
+          const matched = filtered
+            .filter((item) => item.req_size > 0 || item.res_size > 0)
+            .map((item) => item.id);
+          setCheckedIds(new Set(matched));
+          showToast(`已选包含正文 ${matched.length} 条`);
+          break;
+        }
         case "view_open_url": {
           window.open(session.url, "_blank", "noopener,noreferrer");
+          break;
+        }
+        case "view_new_window": {
+          window.open(session.url, "_blank", "noopener,noreferrer");
+          break;
+        }
+        case "view_gen_code": {
+          const current = await api.getSession(session.id);
+          const headers = current.req_headers
+            .filter((header) => !["host", "content-length"].includes(header.name.toLowerCase()))
+            .reduce<Record<string, string>>((result, header) => ({ ...result, [header.name]: header.value }), {});
+          const code = `const response = await fetch(${JSON.stringify(current.url)}, {\n  method: ${JSON.stringify(current.method)},\n  headers: ${JSON.stringify(headers, null, 2).replace(/\n/g, "\n  ")}${current.req_body_text ? `,\n  body: ${JSON.stringify(current.req_body_text)}` : ""}\n});\n\nconsole.log(await response.text());`;
+          await copy(code, "JavaScript Fetch 代码已复制");
+          break;
+        }
+        case "view_qr":
+          await copy(session.url, "分享链接已复制");
+          break;
+        case "view_app_dir": {
+          const path = await api.revealAppDir();
+          showToast(`已打开应用目录: ${path}`);
           break;
         }
         case "view_focus_host":
@@ -555,6 +757,21 @@ export default function App() {
           setHostQuery(session.host);
           showToast(`过滤 ${session.host}`);
           break;
+        case "diff_req":
+        case "diff_res": {
+          if (ids.length < 2) {
+            showToast("请先选择两条会话再进行对比");
+            break;
+          }
+          const [left, right] = await Promise.all(ids.slice(0, 2).map((id) => api.getSession(id)));
+          setDiagText(compareText(
+            `#${left.index}`,
+            action === "diff_req" ? formatRequest(left) : formatResponse(left),
+            `#${right.index}`,
+            action === "diff_req" ? formatRequest(right) : formatResponse(right),
+          ));
+          break;
+        }
         case "export_har": {
           const path = await api.exportHar(ids);
           showToast(`HAR 已导出: ${path}`);
@@ -566,9 +783,133 @@ export default function App() {
           await copy(parts.join("\n\n"), `已复制 ${Math.min(ids.length, 50)} 条 cURL`);
           break;
         }
+        case "export_req":
+        case "export_res":
+        case "export_csv": {
+          const kind = action === "export_req" ? "request" : action === "export_res" ? "response" : "csv";
+          const path = await api.exportSessionContent(ids, kind);
+          showToast(`已导出: ${path}`);
+          break;
+        }
+        case "share": {
+          const curls: string[] = [];
+          for (const id of ids.slice(0, 20)) curls.push(await api.copyAsCurl(id));
+          await copy(curls.join("\n\n"), `已复制 ${curls.length} 条分享内容`);
+          break;
+        }
+        case "edit":
+        case "resend_edit": {
+          const result = await api.wsSessionsToRequests([session.id]);
+          setNav("workspace");
+          showToast(`已生成可编辑接口：${result.api_ids.length} 个`);
+          break;
+        }
+        case "resend_as_is": {
+          const current = await api.getSession(session.id);
+          const response = await api.wsSendRequest(capturedRequestSpec(current), null, null, false);
+          showToast(`重发完成：${response.status} ${response.status_text}`);
+          break;
+        }
+        case "ssl_enable_host":
+        case "ssl_disable_host": {
+          const bypass = new Set(settings.ssl_bypass_hosts.map((host) => host.toLowerCase()));
+          if (action === "ssl_enable_host") bypass.delete(session.host.toLowerCase());
+          else bypass.add(session.host.toLowerCase());
+          const saved = await api.setSettings({ ...settings, ssl_bypass_hosts: [...bypass] });
+          setSettingsState(saved);
+          showToast(action === "ssl_enable_host" ? `已对 ${session.host} 启用 SSL 解密` : `已对 ${session.host} 使用透明转发`);
+          break;
+        }
+        case "mirror": {
+          const current = await api.getSession(session.id);
+          const contentType = current.res_headers.find((header) => header.name.toLowerCase() === "content-type")?.value ?? "text/plain";
+          const nextRules: RuleSet = {
+            ...rules,
+            rewrites: [...rules.rewrites, {
+              id: uid(),
+              enabled: true,
+              name: `镜像 #${current.index}`,
+              match_url: current.url,
+              actions: [{ mock_response: { status: current.status ?? 200, content_type: contentType, body: current.res_body_text ?? "" } }],
+            }],
+          };
+          const saved = await api.saveRules(nextRules);
+          setRules(saved);
+          showToast("已创建镜像响应规则");
+          break;
+        }
+        case "gateway_host": {
+          const target = window.prompt(`将 ${session.host} 解析到`, "127.0.0.1")?.trim();
+          if (!target) break;
+          const nextRules: RuleSet = {
+            ...rules,
+            hosts: [...rules.hosts, { id: uid(), enabled: true, host: session.host, target, comment: "由会话菜单创建" }],
+          };
+          const saved = await api.saveRules(nextRules);
+          setRules(saved);
+          setNav("rules");
+          showToast("Hosts 改写规则已创建");
+          break;
+        }
+        case "gateway_map":
+        case "rewrite_add": {
+          const target = window.prompt("替换为完整 URL", session.url)?.trim();
+          if (!target) break;
+          try {
+            new URL(target);
+          } catch {
+            showToast("请输入有效的完整 URL");
+            break;
+          }
+          const nextRules: RuleSet = {
+            ...rules,
+            rewrites: [...rules.rewrites, {
+              id: uid(),
+              enabled: true,
+              name: action === "gateway_map" ? `本地映射 ${session.host}` : `重写 #${session.index}`,
+              match_url: session.url,
+              actions: [{ replace_url: { value: target } }],
+            }],
+          };
+          const saved = await api.saveRules(nextRules);
+          setRules(saved);
+          setNav("rules");
+          showToast("URL 重写规则已创建");
+          break;
+        }
+        case "script": {
+          const result = await api.wsSessionsToRequests([session.id]);
+          const apiId = result.api_ids[0];
+          if (apiId) {
+            const item = await api.wsGetApi(apiId);
+            await api.wsSaveApi({
+              ...item,
+              pre_request_script: item.pre_request_script || `console.log("captured request", pm.request.url);`,
+            });
+          }
+          setNav("workspace");
+          showToast("已生成带前置脚本的工作台接口");
+          break;
+        }
+        case "breakpoint": {
+          const next = await api.setCapturing(false);
+          setStatus(next);
+          showToast("已暂停后续会话写入，点击继续可恢复");
+          break;
+        }
         case "pin_host": {
           pinHost(session.host);
           showToast(`已置顶 ${session.host}`);
+          break;
+        }
+        case "bookmark_add": {
+          setBookmarkedIds((current) => {
+            const next = new Set(current);
+            ids.forEach((id) => next.add(id));
+            localStorage.setItem("pulsecap.session.bookmarks.v1", JSON.stringify([...next]));
+            return next;
+          });
+          showToast(`已收藏 ${ids.length} 条会话`);
           break;
         }
         case "highlight": {
@@ -587,7 +928,11 @@ export default function App() {
           const cur = notes[session.id] || "";
           const v = window.prompt("添加备注", cur);
           if (v == null) break;
-          setNotes((prev) => ({ ...prev, [session.id]: v }));
+          setNotes((prev) => {
+            const next = { ...prev, [session.id]: v };
+            localStorage.setItem("pulsecap.session.notes.v1", JSON.stringify(next));
+            return next;
+          });
           showToast(v.trim() ? "备注已保存" : "备注已清空");
           break;
         }
@@ -620,7 +965,7 @@ export default function App() {
           break;
         }
         default:
-          showToast(`暂不支持: ${action}`);
+          showToast(`未知会话操作: ${action}`);
       }
     } catch (e) {
       showToast(String(e));
@@ -643,6 +988,10 @@ export default function App() {
           onSelectHost={setHostFilter}
           filter={filter}
           onFilter={setFilter}
+          bookmarkedIds={bookmarkedIds}
+          onSelectSession={setSelectedId}
+          proto={protoFilter}
+          onProto={setProtoFilter}
         />
       )}
 
@@ -651,12 +1000,10 @@ export default function App() {
           <div className="pc-main-body">
             <DebugToolbar
               status={status}
-              ssl={ssl}
-              onToggleSsl={() => {
-                setSsl((v) => !v);
-                showToast(ssl ? "已关闭 SSL 解密（仅界面开关）" : "已开启 SSL 解密");
-              }}
+              onToggleSsl={() => void onToggleSsl()}
               onToggleSystemProxy={onToggleSystemProxy}
+              onToggleEnhancedCapture={onToggleEnhancedCapture}
+              onRestoreEnhancedCapture={onRestoreEnhancedCapture}
               onStart={onStart}
               onStop={onStop}
               onToggleCapture={onToggleCapture}
@@ -667,7 +1014,30 @@ export default function App() {
               count={filtered.length}
               proto={protoFilter}
               onProto={setProtoFilter}
-              onAdd={() => showToast("暂不支持多标签")}
+              tabs={debugTabs}
+              activeTabId={activeDebugTabId}
+              onSelectTab={(id) => {
+                const target = debugTabs.find((tab) => tab.id === id);
+                if (!target || id === activeDebugTabId) return;
+                setDebugTabs((current) => current.map((tab) => tab.id === activeDebugTabId ? { ...tab, proto: protoFilter, filter, host: hostFilter } : tab));
+                setActiveDebugTabId(id);
+                setProtoFilter(target.proto);
+                setFilter(target.filter);
+                setHostFilter(target.host);
+              }}
+              onAdd={() => {
+                const name = window.prompt("调试标签名称", `调试 ${debugTabs.length + 1}`)?.trim();
+                if (!name) return;
+                const id = `debug-${Date.now()}`;
+                setDebugTabs((current) => [
+                  ...current.map((tab) => tab.id === activeDebugTabId ? { ...tab, proto: protoFilter, filter, host: hostFilter } : tab),
+                  { id, name, proto: "全部", filter: "", host: null },
+                ]);
+                setActiveDebugTabId(id);
+                setProtoFilter("全部");
+                setFilter("");
+                setHostFilter(null);
+              }}
             />
             <div className="pc-capture-list-pane">
               <SplitPane
@@ -825,6 +1195,15 @@ export default function App() {
             settings={settings}
             onChange={setSettingsState}
             onToast={showToast}
+            onCloudPulled={async () => {
+              const [nextSettings, nextRules] = await Promise.all([
+                api.getSettings(),
+                api.getRules(),
+              ]);
+              setSettingsState(nextSettings);
+              setRules(nextRules);
+              await refreshStatus();
+            }}
             onSave={async () => {
               try {
                 const s = await api.setSettings(settings);
@@ -850,7 +1229,13 @@ export default function App() {
               : "Idle"}
           </span>
           <span className="text-ink-dim">·</span>
-          <span>{status.system_proxy ? "系统代理 ON" : "系统代理 OFF"}</span>
+          <span>
+            {status.system_proxy
+              ? "系统代理 ON"
+              : status.system_proxy_pending
+                ? "系统代理待启动"
+                : "系统代理 OFF"}
+          </span>
           <span className="text-ink-dim">·</span>
           <span className="tabular-nums">
             共 {filtered.length}/{status.session_count} 项

@@ -72,6 +72,10 @@ export function RunnerDialog(props: {
   });
 
   const run = async () => {
+    if (target.apiCount === 0) {
+      props.onToast("当前范围没有可运行的接口");
+      return;
+    }
     const runId = uid();
     const config = makeConfig(runId);
     setActiveRunId(runId);
@@ -97,7 +101,12 @@ export function RunnerDialog(props: {
 
   const cancel = async () => {
     if (!activeRunId) return;
-    await api.wsCancelRunner(activeRunId).catch(() => false);
+    try {
+      const accepted = await api.wsCancelRunner(activeRunId);
+      if (!accepted) props.onToast("当前运行已结束，无需停止");
+    } catch (cancelError) {
+      setError(`停止 Runner 失败：${String(cancelError)}`);
+    }
   };
 
   const exportReport = async (format: "json" | "html") => {
@@ -213,11 +222,18 @@ export function RunnerDialog(props: {
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (!file) return;
+                  if (file.size > 5 * 1024 * 1024) {
+                    setError("数据文件不能超过 5 MiB");
+                    event.target.value = "";
+                    return;
+                  }
                   const format = file.name.toLowerCase().endsWith(".csv") ? "csv" : "json";
                   void file.text().then((text) => {
+                    if (format === "json") validateRunnerJson(text);
                     setDataName(file.name);
                     setDataFormat(format);
                     setDataText(text);
+                    setError(null);
                   }).catch((fileError) => setError(String(fileError)));
                 }}
               />
@@ -229,7 +245,7 @@ export function RunnerDialog(props: {
                   <Square size={12} /> 停止
                 </button>
               ) : (
-                <button className="pc-btn-primary !h-8 w-full" onClick={() => void run()}>
+                <button className="pc-btn-primary !h-8 w-full" disabled={target.apiCount === 0} onClick={() => void run()}>
                   {report ? <RotateCcw size={13} /> : <Play size={13} />}
                   {report ? "重新运行" : "运行"}
                 </button>
@@ -417,4 +433,12 @@ function runnerTarget(tree: WorkspaceTree, collectionId: string, folderId: strin
 function uid() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   return `runner-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function validateRunnerJson(text: string) {
+  const value = JSON.parse(text) as unknown;
+  const rows = Array.isArray(value) ? value : [value];
+  if (rows.some((item) => !item || Array.isArray(item) || typeof item !== "object")) {
+    throw new Error("JSON 数据必须是对象或对象数组");
+  }
 }

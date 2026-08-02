@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { Braces, FolderPlus, PackagePlus, Plus, X } from "lucide-react";
 import type { WorkspaceProject } from "../../workspaceTypes";
+import { HTTP_METHODS, METHOD_COLORS } from "../../workspaceTypes";
 
 export type CreateTarget =
   | { kind: "project" }
   | { kind: "collection"; projectId?: string | null }
   | { kind: "folder"; collectionId: string; parentId: string | null }
   | { kind: "api"; collectionId: string; folderId: string | null };
+
+export interface WorkspaceCreateValues {
+  name: string;
+  projectId: string | null;
+  method?: string;
+  url?: string;
+}
 
 const TARGET_META = {
   project: { title: "新建项目", label: "项目名称", placeholder: "例如：订单服务", icon: Plus },
@@ -20,7 +28,7 @@ export function WorkspaceCreateDialog(props: {
   projects: WorkspaceProject[];
   busy?: boolean;
   onClose: () => void;
-  onSubmit: (name: string, projectId: string | null) => void;
+  onSubmit: (values: WorkspaceCreateValues) => void;
 }) {
   const meta = TARGET_META[props.target.kind];
   const Icon = meta.icon;
@@ -30,12 +38,16 @@ export function WorkspaceCreateDialog(props: {
       : "";
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState(initialProjectId);
+  const [method, setMethod] = useState("GET");
+  const [url, setUrl] = useState("{{baseUrl}}/");
   const trimmed = name.trim();
   const canSubmit = trimmed.length > 0 && !props.busy;
 
   useEffect(() => {
     setName("");
     setProjectId(initialProjectId);
+    setMethod("GET");
+    setUrl("{{baseUrl}}/");
   }, [initialProjectId, props.target.kind]);
 
   const projectRequired = props.target.kind === "collection" && props.projects.length > 0;
@@ -57,7 +69,11 @@ export function WorkspaceCreateDialog(props: {
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     if (!canSubmit || (projectRequired && !projectId)) return;
-    props.onSubmit(trimmed, projectId || null);
+    props.onSubmit({
+      name: trimmed,
+      projectId: projectId || null,
+      ...(props.target.kind === "api" ? { method, url: url.trim() || "{{baseUrl}}/" } : {}),
+    });
   };
 
   return (
@@ -118,6 +134,34 @@ export function WorkspaceCreateDialog(props: {
               onChange={(event) => setName(event.target.value)}
             />
           </label>
+
+          {props.target.kind === "api" ? (
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] text-ink-muted">请求地址</span>
+              <div className="flex h-8 overflow-hidden rounded-[6px] border border-line bg-surface-2 focus-within:border-accent">
+                <select
+                  className="w-[82px] shrink-0 border-0 border-r border-line-soft bg-surface-1 px-2 text-[11px] font-semibold outline-none"
+                  style={{ color: METHOD_COLORS[method] || undefined }}
+                  value={method}
+                  aria-label="请求方法"
+                  onChange={(event) => setMethod(event.target.value)}
+                >
+                  {HTTP_METHODS.map((item) => (
+                    <option key={item} value={item}>{item}</option>
+                  ))}
+                </select>
+                <input
+                  className="min-w-0 flex-1 border-0 bg-transparent px-2.5 font-mono text-[11px] text-ink-primary outline-none placeholder:text-ink-faint"
+                  value={url}
+                  maxLength={2048}
+                  placeholder="{{baseUrl}}/orders/:id"
+                  aria-label="请求地址"
+                  onChange={(event) => setUrl(event.target.value)}
+                />
+              </div>
+              <span className="mt-1 block text-[10px] text-ink-faint">名称用于接口树和标签页，地址仅用于发送请求。</span>
+            </label>
+          ) : null}
 
           {projectHint ? <p className="text-[10px] leading-relaxed text-ink-faint">{projectHint}</p> : null}
         </div>

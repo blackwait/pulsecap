@@ -126,6 +126,7 @@ impl WorkspaceStore {
             environments: g.environments.clone(),
             active_env_id: g.active_env_id.clone(),
             globals: g.globals.clone(),
+            scripts: g.scripts.clone(),
         }
     }
 
@@ -133,8 +134,43 @@ impl WorkspaceStore {
         self.inner.read().apis.iter().find(|a| a.id == id).cloned()
     }
 
+    pub fn inherited_pre_request_scripts(&self, collection_id: Option<&str>) -> Vec<String> {
+        let Some(collection_id) = collection_id else {
+            return Vec::new();
+        };
+        let data = self.inner.read();
+        let Some(collection) = data
+            .collections
+            .iter()
+            .find(|collection| collection.id == collection_id)
+        else {
+            return Vec::new();
+        };
+        let project_script = collection
+            .project_id
+            .as_deref()
+            .and_then(|project_id| {
+                data.projects
+                    .iter()
+                    .find(|project| project.id == project_id)
+            })
+            .map(|project| project.pre_request_script.as_str())
+            .unwrap_or_default();
+        [project_script, collection.pre_request_script.as_str()]
+            .into_iter()
+            .filter(|script| !script.trim().is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     pub fn snapshot(&self) -> WorkspaceData {
         self.inner.read().clone()
+    }
+
+    pub fn replace_snapshot(&self, data: WorkspaceData) -> anyhow::Result<()> {
+        persist_snapshot(&mut self.db.lock(), &data)?;
+        *self.inner.write() = data;
+        Ok(())
     }
 
     pub fn record_history(&self, entry: &HistoryEntry) -> anyhow::Result<()> {
@@ -236,6 +272,30 @@ impl WorkspaceStore {
             .db
             .lock()
             .execute("DELETE FROM workspace_cookies", [])?)
+    }
+
+    pub fn replace_cookies(&self, cookies: Vec<StoredCookie>) -> anyhow::Result<()> {
+        for cookie in &cookies {
+            validate_cookie(cookie)?;
+        }
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM workspace_cookies", [])?;
+        for cookie in cookies {
+            tx.execute(
+                "INSERT INTO workspace_cookies (id, name, domain, path, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    cookie.id,
+                    cookie.name,
+                    cookie.domain,
+                    cookie.path,
+                    serde_json::to_string(&cookie)?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn record_response_cookies(
@@ -374,6 +434,121 @@ impl WorkspaceStore {
             anyhow::bail!("项目不存在");
         }
         set_meta(&self.db.lock(), "projects", &g.projects)?;
+        Ok(())
+    }
+
+    pub fn save_script(&self, mut script: ScriptLibraryItem) -> anyhow::Result<ScriptLibraryItem> {
+        let mut data = self.inner.write();
+        if let Some(project_id) = script.project_id.as_deref() {
+            if !data.projects.iter().any(|project| project.id == project_id) {
+                anyhow::bail!("脚本所属项目不存在");
+            }
+        }
+        if let Some(existing) = data.scripts.iter().find(|item| item.id == script.id) {
+            script.created_at = existing.created_at;
+        }
+        let script = script.normalize()?;
+        if let Some(existing) = data.scripts.iter_mut().find(|item| item.id == script.id) {
+            *existing = script.clone();
+        } else {
+            data.scripts.push(script.clone());
+        }
+        data.scripts.sort_by_key(|item| item.sort);
+        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        Ok(script)
+    }
+
+    pub fn delete_script(&self, id: &str) -> anyhow::Result<()> {
+        let mut data = self.inner.write();
+        let original_len = data.scripts.len();
+        data.scripts.retain(|item| item.id != id);
+        if data.scripts.len() == original_len {
+            anyhow::bail!("脚本不存在");
+        }
+        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        Ok(())
+    }
+
+    pub fn reorder_scripts(
+        &self,
+        project_id: Option<&str>,
+        ordered_ids: &[String],
+    ) -> anyhow::Result<Vec<ScriptLibraryItem>> {
+        let mut data = self.inner.write();
+        let scope_ids = data
+            .scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == project_id)
+            .map(|item| item.id.clone())
+            .collect::<HashSet<_>>();
+        if ordered_ids.len() != scope_ids.len()
+            || ordered_ids.iter().any(|id| !scope_ids.contains(id))
+        {
+            anyhow::bail!("脚本排序列表与当前项目不一致");
+        }
+        for (index, id) in ordered_ids.iter().enumerate() {
+            if let Some(item) = data.scripts.iter_mut().find(|item| item.id == *id) {
+                item.sort = index as i32;
+                item.updated_at = now_ms();
+            }
+        }
+        data.scripts.sort_by_key(|item| item.sort);
+        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        Ok(data
+            .scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == project_id)
+            .cloned()
+            .collect())
+    }
+
+    pub fn set_pre_request_script(
+        &self,
+        scope: &str,
+        id: &str,
+        script: String,
+    ) -> anyhow::Result<()> {
+        if script.len() > 256 * 1024 {
+            anyhow::bail!("前置脚本超过 256 KiB 限制");
+        }
+        let mut data = self.inner.write();
+        match scope {
+            "project" => {
+                let project = data
+                    .projects
+                    .iter_mut()
+                    .find(|project| project.id == id)
+                    .context("项目不存在")?;
+                project.pre_request_script = script;
+                project.updated_at = now_ms();
+                set_meta(&self.db.lock(), "projects", &data.projects)?;
+            }
+            "collection" => {
+                let index = data
+                    .collections
+                    .iter()
+                    .position(|collection| collection.id == id)
+                    .context("集合不存在")?;
+                let mut collection = data.collections[index].clone();
+                collection.pre_request_script = script;
+                collection.updated_at = now_ms();
+                upsert_collection(&self.db.lock(), &collection)?;
+                data.collections[index] = collection;
+            }
+            "api" => {
+                let index = data
+                    .apis
+                    .iter()
+                    .position(|api| api.id == id)
+                    .context("接口不存在")?;
+                let mut api = data.apis[index].clone();
+                api.pre_request_script = script;
+                api.updated_at = now_ms();
+                upsert_api(&self.db.lock(), &api)?;
+                data.apis[index] = api;
+            }
+            _ => anyhow::bail!("不支持的前置脚本作用域"),
+        }
         Ok(())
     }
 
@@ -547,9 +722,17 @@ impl WorkspaceStore {
         collection_id: String,
         folder_id: Option<String>,
         name: String,
+        method: Option<String>,
+        url: Option<String>,
     ) -> anyhow::Result<ApiItem> {
         let mut g = self.inner.write();
         let mut api = ApiItem::new_manual(collection_id, folder_id, name);
+        if let Some(method) = method.filter(|value| !value.trim().is_empty()) {
+            api.method = method;
+        }
+        if let Some(url) = url.filter(|value| !value.trim().is_empty()) {
+            api.url = url;
+        }
         api.sort = g
             .apis
             .iter()
@@ -984,8 +1167,18 @@ impl WorkspaceStore {
     pub fn resolve_vars(&self, collection_id: Option<&str>) -> HashMap<String, String> {
         let g = self.inner.read();
         let mut out = HashMap::new();
-        for variable in g.globals.iter().filter(|v| v.enabled) {
-            out.insert(variable.name.clone(), variable.value.clone());
+        for variable in g
+            .globals
+            .iter()
+            .filter(|v| v.enabled && v.kind == "variable")
+        {
+            out.insert(
+                variable.name.clone(),
+                variable
+                    .local_value
+                    .clone()
+                    .unwrap_or_else(|| variable.value.clone()),
+            );
         }
         if let Some(collection_id) = collection_id {
             if let Some(collection) = g.collections.iter().find(|c| c.id == collection_id) {
@@ -995,7 +1188,13 @@ impl WorkspaceStore {
         if let Some(env_id) = g.active_env_id.as_deref() {
             if let Some(env) = g.environments.iter().find(|e| e.id == env_id) {
                 for variable in env.variables.iter().filter(|v| v.enabled) {
-                    out.insert(variable.name.clone(), variable.value.clone());
+                    out.insert(
+                        variable.name.clone(),
+                        variable
+                            .local_value
+                            .clone()
+                            .unwrap_or_else(|| variable.value.clone()),
+                    );
                 }
             }
         }
@@ -1124,6 +1323,7 @@ impl WorkspaceStore {
                                 value: value.clone(),
                                 enabled: true,
                                 secret: false,
+                                ..EnvVar::default()
                             });
                         }
                     }
@@ -1139,6 +1339,7 @@ impl WorkspaceStore {
                                 value: value.clone(),
                                 enabled: true,
                                 secret: false,
+                                ..EnvVar::default()
                             })
                             .collect(),
                         collection_id: Some(collection_id.clone()),
@@ -1689,6 +1890,7 @@ fn load_snapshot(conn: &Connection) -> anyhow::Result<WorkspaceData> {
         )?,
         active_env_id: load_meta(conn, "active_env_id")?.unwrap_or(None),
         globals: load_meta(conn, "globals")?.unwrap_or_default(),
+        scripts: load_meta(conn, "scripts")?.unwrap_or_default(),
     })
 }
 
@@ -1743,6 +1945,7 @@ fn persist_snapshot(conn: &mut Connection, data: &WorkspaceData) -> anyhow::Resu
     set_meta(&tx, "active_env_id", &data.active_env_id)?;
     set_meta(&tx, "globals", &data.globals)?;
     set_meta(&tx, "projects", &data.projects)?;
+    set_meta(&tx, "scripts", &data.scripts)?;
     tx.commit()?;
     Ok(())
 }

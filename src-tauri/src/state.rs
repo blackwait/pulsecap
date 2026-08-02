@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 use crate::cert::CertAuthority;
+use crate::enhanced_capture::EnhancedCaptureController;
 use crate::rules::RuleEngine;
 use crate::store::SessionStore;
 use crate::sys_proxy::SystemProxyController;
@@ -11,6 +12,7 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::cookie::Jar;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -24,6 +26,10 @@ pub struct AppSettings {
     pub body_limit_bytes: usize,
     pub auto_scroll: bool,
     pub theme: String,
+    #[serde(default = "default_true")]
+    pub ssl_enabled: bool,
+    #[serde(default)]
+    pub ssl_bypass_hosts: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -35,6 +41,8 @@ impl Default for AppSettings {
             body_limit_bytes: 2 * 1024 * 1024,
             auto_scroll: true,
             theme: "dark".into(),
+            ssl_enabled: true,
+            ssl_bypass_hosts: Vec::new(),
         }
     }
 }
@@ -45,12 +53,18 @@ pub struct ProxyStatus {
     pub port: u16,
     pub listen_addr: String,
     pub system_proxy: bool,
+    pub system_proxy_pending: bool,
+    pub enhanced_capture: bool,
+    pub enhanced_capture_pending: bool,
+    pub enhanced_capture_supported: bool,
+    pub enhanced_capture_message: Option<String>,
     pub session_count: usize,
     pub capturing: bool,
     pub cert_ready: bool,
     pub lan_ips: Vec<String>,
     pub host_rule_count: usize,
     pub rewrite_rule_count: usize,
+    pub ssl_enabled: bool,
 }
 
 pub struct AppState {
@@ -59,6 +73,9 @@ pub struct AppState {
     pub ca: Arc<CertAuthority>,
     pub rules: Arc<RuleEngine>,
     pub sys_proxy: Mutex<SystemProxyController>,
+    pub enhanced_capture: Mutex<EnhancedCaptureController>,
+    /// 增强抓包启动前的默认接口索引；代理上游绑定该接口以避免再次进入 TUN。
+    pub upstream_interface_index: AtomicU32,
     pub running: AtomicBool,
     pub capturing: AtomicBool,
     pub proxy_handle: Mutex<Option<JoinHandle<()>>>,
@@ -97,6 +114,8 @@ impl AppState {
             ca: Arc::new(ca),
             rules: Arc::new(rules),
             sys_proxy: Mutex::new(SystemProxyController::with_app_dir(&app_dir)),
+            enhanced_capture: Mutex::new(EnhancedCaptureController::with_app_dir(&app_dir)),
+            upstream_interface_index: AtomicU32::new(0),
             running: AtomicBool::new(false),
             capturing: AtomicBool::new(true),
             proxy_handle: Mutex::new(None),
@@ -124,17 +143,26 @@ impl AppState {
     pub fn status(&self) -> ProxyStatus {
         let settings = self.settings.lock().clone();
         let rules = self.rules.snapshot();
+        let system_proxy = self.sys_proxy.lock();
+        let mut enhanced_capture = self.enhanced_capture.lock();
+        enhanced_capture.refresh();
         ProxyStatus {
             running: self.is_running(),
             port: settings.port,
             listen_addr: settings.listen_addr,
-            system_proxy: self.sys_proxy.lock().is_enabled(),
+            system_proxy: system_proxy.is_enabled(),
+            system_proxy_pending: system_proxy.is_pending(),
+            enhanced_capture: enhanced_capture.is_enabled(),
+            enhanced_capture_pending: enhanced_capture.is_pending(),
+            enhanced_capture_supported: enhanced_capture.is_supported(),
+            enhanced_capture_message: enhanced_capture.message(),
             session_count: self.store.len(),
             capturing: self.is_capturing(),
             cert_ready: true,
             lan_ips: list_lan_ips(),
             host_rule_count: rules.hosts.iter().filter(|h| h.enabled).count(),
             rewrite_rule_count: rules.rewrites.iter().filter(|r| r.enabled).count(),
+            ssl_enabled: settings.ssl_enabled,
         }
     }
 
@@ -150,6 +178,10 @@ impl AppState {
         *self.cookie_jar.write() = build_cookie_jar(&self.workspace.list_cookies()?)?;
         Ok(())
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow::Result<Arc<Jar>> {

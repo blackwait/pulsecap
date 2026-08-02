@@ -1,0 +1,517 @@
+use crate::rules::RuleSet;
+use crate::state::{AppSettings, AppState};
+use crate::workspace::http_client::RequestBody;
+use crate::workspace::model::{StoredCookie, WorkspaceData};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::State;
+
+const DEFAULT_SERVER_URL: &str = "http://118.24.80.208:8080";
+const DEFAULT_PROJECT_NAME: &str = "pulsecap.workspace";
+const SYNC_FORMAT: &str = "pulsecap-cloud-workspace";
+const SYNC_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CloudSyncConfig {
+    server_url: String,
+    project_name: String,
+    #[serde(default)]
+    user_id: Option<u64>,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    last_sync_at: Option<u64>,
+}
+
+impl Default for CloudSyncConfig {
+    fn default() -> Self {
+        Self {
+            server_url: DEFAULT_SERVER_URL.into(),
+            project_name: DEFAULT_PROJECT_NAME.into(),
+            user_id: None,
+            username: String::new(),
+            token: String::new(),
+            last_sync_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudSyncSettings {
+    pub server_url: String,
+    pub project_name: String,
+    pub username: String,
+    pub logged_in: bool,
+    pub last_sync_at: Option<u64>,
+}
+
+impl From<&CloudSyncConfig> for CloudSyncSettings {
+    fn from(config: &CloudSyncConfig) -> Self {
+        Self {
+            server_url: config.server_url.clone(),
+            project_name: config.project_name.clone(),
+            username: config.username.clone(),
+            logged_in: !config.token.trim().is_empty(),
+            last_sync_at: config.last_sync_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudSyncResult {
+    pub message: String,
+    pub project_name: String,
+    pub synced_at: u64,
+    pub projects: usize,
+    pub collections: usize,
+    pub apis: usize,
+    pub scripts: usize,
+    pub environments: usize,
+    pub cookies: usize,
+    pub rules: usize,
+    pub preferences: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CloudSyncPayload {
+    format: String,
+    version: u32,
+    exported_at: u64,
+    settings: AppSettings,
+    rules: RuleSet,
+    workspace: WorkspaceData,
+    #[serde(default)]
+    cookies: Vec<StoredCookie>,
+    #[serde(default)]
+    preferences: HashMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginResponse {
+    #[serde(default, rename = "userId")]
+    user_id: Option<u64>,
+    #[serde(default)]
+    username: String,
+    token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiResponse {
+    code: i32,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+}
+
+#[tauri::command]
+pub fn cloud_get_settings(state: State<Arc<AppState>>) -> CloudSyncSettings {
+    let config = load_config(&config_path(&state)).unwrap_or_default();
+    CloudSyncSettings::from(&config)
+}
+
+#[tauri::command]
+pub fn cloud_save_settings(
+    state: State<Arc<AppState>>,
+    server_url: String,
+    project_name: String,
+) -> Result<CloudSyncSettings, String> {
+    let path = config_path(&state);
+    let mut config = load_config(&path).unwrap_or_default();
+    let normalized_server = normalize_server_url(&server_url).map_err(|error| error.to_string())?;
+    let normalized_project =
+        normalize_project_name(&project_name).map_err(|error| error.to_string())?;
+    if config.server_url != normalized_server {
+        clear_auth(&mut config);
+    }
+    config.server_url = normalized_server;
+    config.project_name = normalized_project;
+    save_config(&path, &config).map_err(|error| error.to_string())?;
+    Ok(CloudSyncSettings::from(&config))
+}
+
+#[tauri::command]
+pub async fn cloud_login(
+    state: State<'_, Arc<AppState>>,
+    server_url: String,
+    project_name: String,
+    username: String,
+    password: String,
+) -> Result<CloudSyncSettings, String> {
+    login(state.inner(), server_url, project_name, username, password)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn cloud_logout(state: State<Arc<AppState>>) -> Result<CloudSyncSettings, String> {
+    let path = config_path(&state);
+    let mut config = load_config(&path).unwrap_or_default();
+    clear_auth(&mut config);
+    save_config(&path, &config).map_err(|error| error.to_string())?;
+    Ok(CloudSyncSettings::from(&config))
+}
+
+#[tauri::command]
+pub async fn cloud_push(
+    state: State<'_, Arc<AppState>>,
+    preferences: HashMap<String, String>,
+) -> Result<CloudSyncResult, String> {
+    push(state.inner(), preferences)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn cloud_pull(state: State<'_, Arc<AppState>>) -> Result<CloudSyncResult, String> {
+    pull(state.inner()).await.map_err(|error| error.to_string())
+}
+
+async fn login(
+    state: &Arc<AppState>,
+    server_url: String,
+    project_name: String,
+    username: String,
+    password: String,
+) -> Result<CloudSyncSettings> {
+    let server_url = normalize_server_url(&server_url)?;
+    let project_name = normalize_project_name(&project_name)?;
+    let username = username.trim();
+    anyhow::ensure!(!username.is_empty(), "用户名不能为空");
+    anyhow::ensure!(!password.is_empty(), "密码不能为空");
+
+    let response = client()?
+        .post(format!("{server_url}/api/auth/login"))
+        .json(&serde_json::json!({ "username": username, "password": password }))
+        .send()
+        .await
+        .context("无法连接云端服务")?;
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        anyhow::bail!("用户名或密码错误");
+    }
+    anyhow::ensure!(status.is_success(), "登录失败，服务端返回 {status}");
+    let body: LoginResponse = response.json().await.context("登录响应格式错误")?;
+    anyhow::ensure!(!body.token.trim().is_empty(), "登录响应缺少 token");
+
+    let config = CloudSyncConfig {
+        server_url,
+        project_name,
+        user_id: body.user_id,
+        username: if body.username.trim().is_empty() {
+            username.to_string()
+        } else {
+            body.username
+        },
+        token: body.token,
+        last_sync_at: None,
+    };
+    save_config(&config_path(state), &config)?;
+    Ok(CloudSyncSettings::from(&config))
+}
+
+async fn push(
+    state: &Arc<AppState>,
+    preferences: HashMap<String, String>,
+) -> Result<CloudSyncResult> {
+    let path = config_path(state);
+    let mut config = authenticated_config(&path)?;
+    let payload = CloudSyncPayload {
+        format: SYNC_FORMAT.into(),
+        version: SYNC_VERSION,
+        exported_at: now_ms(),
+        settings: state.settings.lock().clone(),
+        rules: state.rules.snapshot(),
+        workspace: cloud_workspace(state.workspace.snapshot()),
+        cookies: state.workspace.list_cookies()?,
+        preferences,
+    };
+    let response = client()?
+        .post(sync_url(&config))
+        .bearer_auth(&config.token)
+        .json(&serde_json::json!({ "data": payload }))
+        .send()
+        .await
+        .context("无法连接云端服务")?;
+    ensure_sync_response(response).await?;
+    let synced_at = now_ms();
+    config.last_sync_at = Some(synced_at);
+    save_config(&path, &config)?;
+    Ok(sync_result(
+        "推送完成",
+        &config.project_name,
+        synced_at,
+        &payload,
+    ))
+}
+
+async fn pull(state: &Arc<AppState>) -> Result<CloudSyncResult> {
+    let path = config_path(state);
+    let mut config = authenticated_config(&path)?;
+    let response = client()?
+        .get(sync_url(&config))
+        .bearer_auth(&config.token)
+        .send()
+        .await
+        .context("无法连接云端服务")?;
+    let data = ensure_sync_response(response)
+        .await?
+        .context("云端没有可拉取的数据")?;
+    let mut payload: CloudSyncPayload =
+        serde_json::from_value(data).context("云端同步包格式不兼容")?;
+    validate_payload(&payload)?;
+    restore_local_workspace_fields(&state.workspace.snapshot(), &mut payload.workspace);
+
+    state
+        .workspace
+        .replace_snapshot(payload.workspace.clone())?;
+    state.workspace.replace_cookies(payload.cookies.clone())?;
+    state.rules.save(payload.rules.clone())?;
+    *state.settings.lock() = payload.settings.clone();
+    state.save_settings()?;
+    state.refresh_cookie_jar()?;
+
+    let synced_at = now_ms();
+    config.last_sync_at = Some(synced_at);
+    save_config(&path, &config)?;
+    Ok(sync_result(
+        "拉取完成",
+        &config.project_name,
+        synced_at,
+        &payload,
+    ))
+}
+
+fn validate_payload(payload: &CloudSyncPayload) -> Result<()> {
+    anyhow::ensure!(
+        payload.format == SYNC_FORMAT,
+        "云端数据不是 PulseCap 同步包"
+    );
+    anyhow::ensure!(payload.version == SYNC_VERSION, "云端同步包版本不受支持");
+    anyhow::ensure!(payload.settings.port > 0, "云端抓包端口无效");
+    Ok(())
+}
+
+async fn ensure_sync_response(response: reqwest::Response) -> Result<Option<serde_json::Value>> {
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        anyhow::bail!("登录已失效，请重新登录");
+    }
+    anyhow::ensure!(status.is_success(), "云端服务返回 {status}");
+    let body: ApiResponse = response.json().await.context("云端响应格式错误")?;
+    anyhow::ensure!(
+        body.code == 0,
+        "{}",
+        if body.message.trim().is_empty() {
+            "云端同步失败"
+        } else {
+            body.message.as_str()
+        }
+    );
+    Ok(body.data)
+}
+
+fn sync_result(
+    action: &str,
+    project_name: &str,
+    synced_at: u64,
+    payload: &CloudSyncPayload,
+) -> CloudSyncResult {
+    CloudSyncResult {
+        message: format!(
+            "{action}：{} 个项目、{} 个集合、{} 个接口、{} 个脚本",
+            payload.workspace.projects.len(),
+            payload.workspace.collections.len(),
+            payload.workspace.apis.len(),
+            payload.workspace.scripts.len()
+        ),
+        project_name: project_name.to_string(),
+        synced_at,
+        projects: payload.workspace.projects.len(),
+        collections: payload.workspace.collections.len(),
+        apis: payload.workspace.apis.len(),
+        scripts: payload.workspace.scripts.len(),
+        environments: payload.workspace.environments.len(),
+        cookies: payload.cookies.len(),
+        rules: payload.rules.hosts.len() + payload.rules.rewrites.len(),
+        preferences: payload.preferences.clone(),
+    }
+}
+
+fn cloud_workspace(mut workspace: WorkspaceData) -> WorkspaceData {
+    for variable in &mut workspace.globals {
+        variable.local_value = None;
+    }
+    for environment in &mut workspace.environments {
+        for variable in &mut environment.variables {
+            variable.local_value = None;
+        }
+    }
+    for collection in &mut workspace.collections {
+        collection.project_root = None;
+    }
+    for api in &mut workspace.apis {
+        if let Some(options) = &mut api.options {
+            options.ca_cert_path = None;
+            options.client_identity_path = None;
+        }
+        match &mut api.body {
+            RequestBody::Binary { path, .. } => path.clear(),
+            RequestBody::Multipart { fields } => {
+                for field in fields {
+                    field.path = None;
+                }
+            }
+            _ => {}
+        }
+        if let Some(source) = &mut api.source {
+            source.file.clear();
+        }
+    }
+    workspace
+}
+
+fn restore_local_workspace_fields(local: &WorkspaceData, incoming: &mut WorkspaceData) {
+    for variable in &mut incoming.globals {
+        variable.local_value = local
+            .globals
+            .iter()
+            .find(|saved| saved.name == variable.name)
+            .and_then(|saved| saved.local_value.clone());
+    }
+    for environment in &mut incoming.environments {
+        if let Some(saved_environment) = local
+            .environments
+            .iter()
+            .find(|saved| saved.id == environment.id)
+        {
+            for variable in &mut environment.variables {
+                variable.local_value = saved_environment
+                    .variables
+                    .iter()
+                    .find(|saved| saved.name == variable.name)
+                    .and_then(|saved| saved.local_value.clone());
+            }
+        }
+    }
+    for collection in &mut incoming.collections {
+        collection.project_root = local
+            .collections
+            .iter()
+            .find(|saved| saved.id == collection.id)
+            .and_then(|saved| saved.project_root.clone());
+    }
+    for api in &mut incoming.apis {
+        let Some(saved) = local.apis.iter().find(|saved| saved.id == api.id) else {
+            continue;
+        };
+        if let (Some(options), Some(saved_options)) = (&mut api.options, &saved.options) {
+            options.ca_cert_path = saved_options.ca_cert_path.clone();
+            options.client_identity_path = saved_options.client_identity_path.clone();
+        }
+        match (&mut api.body, &saved.body) {
+            (
+                RequestBody::Binary { path, .. },
+                RequestBody::Binary {
+                    path: saved_path, ..
+                },
+            ) => *path = saved_path.clone(),
+            (
+                RequestBody::Multipart { fields },
+                RequestBody::Multipart {
+                    fields: saved_fields,
+                },
+            ) => {
+                for field in fields {
+                    field.path = saved_fields
+                        .iter()
+                        .find(|saved_field| saved_field.name == field.name)
+                        .and_then(|saved_field| saved_field.path.clone());
+                }
+            }
+            _ => {}
+        }
+        if let (Some(source), Some(saved_source)) = (&mut api.source, &saved.source) {
+            source.file = saved_source.file.clone();
+        }
+    }
+}
+
+fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("PulseCap/0.2 CloudSync")
+        .build()?)
+}
+
+fn sync_url(config: &CloudSyncConfig) -> String {
+    let encoded: String =
+        url::form_urlencoded::byte_serialize(config.project_name.as_bytes()).collect();
+    format!("{}/api/sync/{encoded}", config.server_url)
+}
+
+fn authenticated_config(path: &Path) -> Result<CloudSyncConfig> {
+    let config = load_config(path)?;
+    anyhow::ensure!(!config.token.trim().is_empty(), "请先登录云端账号");
+    Ok(config)
+}
+
+fn normalize_server_url(value: &str) -> Result<String> {
+    let value = value.trim().trim_end_matches('/');
+    anyhow::ensure!(!value.is_empty(), "服务端地址不能为空");
+    let normalized = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("http://{value}")
+    };
+    let parsed = url::Url::parse(&normalized).context("服务端地址格式错误")?;
+    anyhow::ensure!(
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
+        "服务端地址仅支持 http 或 https"
+    );
+    Ok(normalized)
+}
+
+fn normalize_project_name(value: &str) -> Result<String> {
+    let normalized = value.trim();
+    anyhow::ensure!(!normalized.is_empty(), "远端项目名称不能为空");
+    anyhow::ensure!(normalized.len() <= 128, "远端项目名称不能超过 128 个字符");
+    Ok(normalized.to_string())
+}
+
+fn config_path(state: &AppState) -> PathBuf {
+    state.app_dir.join("cloud_sync.json")
+}
+
+fn load_config(path: &Path) -> Result<CloudSyncConfig> {
+    if !path.exists() {
+        return Ok(CloudSyncConfig::default());
+    }
+    let text = std::fs::read_to_string(path).context("无法读取云同步配置")?;
+    serde_json::from_str(&text).context("云同步配置格式错误")
+}
+
+fn save_config(path: &Path, config: &CloudSyncConfig) -> Result<()> {
+    std::fs::write(path, serde_json::to_vec_pretty(config)?).context("无法保存云同步配置")?;
+    Ok(())
+}
+
+fn clear_auth(config: &mut CloudSyncConfig) {
+    config.user_id = None;
+    config.username.clear();
+    config.token.clear();
+    config.last_sync_at = None;
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}

@@ -27,7 +27,11 @@ export function DevicePage(props: {
       </div>
 
       <div className="grid grid-cols-3 gap-3">
-        <Info label="代理主机" value={primary} onCopy={() => props.onCopy(primary)} />
+        <Info
+          label="代理主机"
+          value={primary}
+          onCopy={props.ips.length > 0 ? () => props.onCopy(primary) : undefined}
+        />
         <Info label="端口" value={String(props.port)} onCopy={() => props.onCopy(String(props.port))} />
         <Info label="状态" value={props.running ? `监听 0.0.0.0:${props.port}` : "未启动"} />
       </div>
@@ -102,9 +106,10 @@ function Info(props: { label: string; value: string; onCopy?: () => void }) {
 function CopyChip(props: { label: string; value: string; onCopy: (v: string) => void }) {
   return (
     <button
-      onClick={() => props.value && props.onCopy(props.value)}
+      disabled={!props.value}
+      onClick={() => props.onCopy(props.value)}
       className="pc-chip hover:border-accent/40 hover:text-ink-primary transition cursor-pointer"
-      title={props.value}
+      title={props.value || "启动代理后生成"}
     >
       {props.label} <Copy size={10} />
     </button>

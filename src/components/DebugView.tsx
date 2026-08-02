@@ -17,7 +17,9 @@ import {
   Power,
   Radio,
   Search,
+  ScanLine,
   Shield,
+  Undo2,
 } from "lucide-react";
 import type { ProxyStatus, SessionSummary } from "../types";
 import { loadHostPins, toggleHostPin, PINS_EVENT } from "../lib/hostPins";
@@ -54,6 +56,10 @@ export function DebugSidePanel(props: {
   onSelectHost: (host: string | null) => void;
   filter: string;
   onFilter: (v: string) => void;
+  bookmarkedIds: Set<string>;
+  onSelectSession: (id: string) => void;
+  proto: string;
+  onProto: (value: string) => void;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({
     fav: false,
@@ -127,6 +133,23 @@ export function DebugSidePanel(props: {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [props.sessions]);
 
+  const bookmarked = useMemo(
+    () => props.sessions.filter((session) => props.bookmarkedIds.has(session.id)),
+    [props.bookmarkedIds, props.sessions],
+  );
+
+  const deviceGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    props.sessions.forEach((session) => counts.set(session.source, (counts.get(session.source) ?? 0) + 1));
+    return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
+  }, [props.sessions]);
+
+  const protocolGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    props.sessions.forEach((session) => counts.set(session.protocol || "未知", (counts.get(session.protocol || "未知") ?? 0) + 1));
+    return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
+  }, [props.sessions]);
+
   const pinSet = useMemo(() => new Set(pins), [pins]);
 
   // 置顶域名排前，其余按字母序
@@ -163,14 +186,31 @@ export function DebugSidePanel(props: {
       <div className="pc-debug-panel-head">工作台</div>
 
       <div className="pc-debug-tree">
-        <Section k="fav" label="收藏" />
-        <Section k="bookmark" label="书签">
-          <div className="pc-tree-child">
-            <Folder size={13} className="shrink-0 text-ink-faint" />
-            <span className="flex-1 truncate">我的书签</span>
-          </div>
+        <Section k="fav" label="收藏">
+          {bookmarked.length === 0 ? <div className="pc-tree-empty">暂无收藏</div> : bookmarked.map((session) => (
+            <button key={session.id} className="pc-tree-child pc-tree-clickable" title={session.url} onClick={() => props.onSelectSession(session.id)}>
+              <Radio size={13} className="shrink-0 text-ink-faint" />
+              <span className="flex-1 truncate text-left">{session.method} {session.path}</span>
+            </button>
+          ))}
         </Section>
-        <Section k="device" label="设备" />
+        <Section k="bookmark" label="书签">
+          {pins.length === 0 ? <div className="pc-tree-empty">暂无置顶域名</div> : pins.map((host) => (
+            <button key={host} className="pc-tree-child pc-tree-clickable" title={host} onClick={() => props.onSelectHost(host)}>
+              <Folder size={13} className="shrink-0 text-ink-faint" />
+              <span className="flex-1 truncate text-left">{host}</span>
+            </button>
+          ))}
+        </Section>
+        <Section k="device" label="设备">
+          {deviceGroups.length === 0 ? <div className="pc-tree-empty">暂无设备流量</div> : deviceGroups.map(([source, count]) => (
+            <button key={source} className={`pc-tree-child pc-tree-clickable ${props.filter === source ? "pc-tree-child-active" : ""}`} onClick={() => props.onFilter(props.filter === source ? "" : source)}>
+              <Shield size={13} className="shrink-0 text-ink-faint" />
+              <span className="flex-1 truncate text-left">{source === "local" ? "本机" : source === "android" ? "Android" : "其他设备"}</span>
+              <span className="pc-tree-count">{count}</span>
+            </button>
+          ))}
+        </Section>
         <Section k="app" label="应用程序">
           {apps.length === 0 ? (
             <div className="pc-tree-empty">暂无</div>
@@ -178,9 +218,9 @@ export function DebugSidePanel(props: {
             apps.map((a) => (
               <button
                 key={a.name}
-                className="pc-tree-child pc-tree-clickable"
+                className={`pc-tree-child pc-tree-clickable ${props.filter === a.name ? "pc-tree-child-active" : ""}`}
                 title={a.name}
-                onClick={() => props.onFilter(a.name)}
+                onClick={() => props.onFilter(props.filter === a.name ? "" : a.name)}
               >
                 <AppWindow size={13} className="shrink-0 text-ink-faint" />
                 <span className="flex-1 truncate text-left">{a.name}</span>
@@ -242,20 +282,28 @@ export function DebugSidePanel(props: {
           })}
           {shownHosts.length === 0 ? <div className="pc-tree-empty">无匹配域名</div> : null}
         </Section>
-        <Section k="struct" label="结构" />
+        <Section k="struct" label="结构">
+          {protocolGroups.length === 0 ? <div className="pc-tree-empty">暂无协议数据</div> : protocolGroups.map(([protocol, count]) => (
+            <button key={protocol} className={`pc-tree-child pc-tree-clickable ${props.proto === protocol ? "pc-tree-child-active" : ""}`} onClick={() => props.onProto(props.proto === protocol ? "全部" : protocol)}>
+              <Cloud size={13} className="shrink-0 text-ink-faint" />
+              <span className="flex-1 truncate text-left">{protocol}</span>
+              <span className="pc-tree-count">{count}</span>
+            </button>
+          ))}
+        </Section>
       </div>
 
       <div className="pc-debug-panel-search">
         <div className="relative">
           <Search
-            size={12}
-            className="absolute left-2 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
+            size={14}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
           />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索域名"
-            className="pc-input h-7 pl-7 pr-2 text-micro"
+            className="pc-input h-7 !pl-9 !pr-3 text-micro"
             aria-label="搜索域名"
           />
         </div>
@@ -279,9 +327,10 @@ export function DebugSidePanel(props: {
 
 export function DebugToolbar(props: {
   status: ProxyStatus;
-  ssl: boolean;
   onToggleSsl: () => void;
   onToggleSystemProxy: () => void;
+  onToggleEnhancedCapture: () => void;
+  onRestoreEnhancedCapture: () => void;
   onStart: () => void;
   onStop: () => void;
   onToggleCapture: () => void;
@@ -305,29 +354,75 @@ export function DebugToolbar(props: {
       <div className="flex items-center gap-2 shrink-0">
         <button
           onClick={props.onToggleSystemProxy}
-          disabled={!status.running}
           className={
             status.system_proxy
               ? "pc-btn-secondary is-active-blue"
+              : status.system_proxy_pending
+                ? "pc-btn-secondary is-pending"
               : "pc-btn-secondary"
           }
-          title="将本机 HTTP/HTTPS 系统代理指向 PulseCap"
+          title={
+            status.running
+              ? "将本机 HTTP/HTTPS 系统代理指向 PulseCap"
+              : status.system_proxy_pending
+                ? "等待点击开始抓包，当前尚未修改系统代理"
+                : "可先选择系统代理，再点击开始抓包让流量生效"
+          }
         >
           <Shield size={12} />
-          {status.system_proxy ? "系统代理 ON" : "系统代理"}
+          {status.system_proxy
+            ? "系统代理 ON"
+            : status.system_proxy_pending
+              ? "系统代理待启动"
+              : "系统代理"}
+        </button>
+
+        <button
+          onClick={props.onToggleEnhancedCapture}
+          disabled={!status.enhanced_capture_supported}
+          className={
+            status.enhanced_capture
+              ? "pc-btn-secondary is-active-green"
+              : status.enhanced_capture_pending
+                ? "pc-btn-secondary is-pending"
+                : "pc-btn-secondary"
+          }
+          title={
+            status.enhanced_capture_message
+              || (status.enhanced_capture_supported
+                ? "增强抓包可接入不遵循系统代理的应用流量"
+                : "当前平台不支持增强抓包")
+          }
+        >
+          <ScanLine size={12} />
+          {status.enhanced_capture
+            ? "增强 ON"
+            : status.enhanced_capture_pending
+              ? "增强待启动"
+              : "增强抓包"}
+        </button>
+
+        <button
+          onClick={props.onRestoreEnhancedCapture}
+          disabled={!status.enhanced_capture_supported}
+          className="pc-btn-ghost !w-7 !px-0"
+          title="安全恢复增强抓包相关网络配置"
+          aria-label="安全恢复增强抓包"
+        >
+          <Undo2 size={12} />
         </button>
 
         <button
           onClick={props.onToggleSsl}
           className={
-            props.ssl
+            status.ssl_enabled
               ? "pc-btn-secondary is-active-green"
               : "pc-btn-secondary"
           }
           title="SSL 解密（HTTPS MITM）开关"
         >
           <Lock size={12} />
-          {props.ssl ? "SSL ON" : "SSL"}
+          {status.ssl_enabled ? "SSL ON" : "SSL"}
         </button>
 
         {!status.running ? (
@@ -358,14 +453,19 @@ export function DebugSubBar(props: {
   count: number;
   proto: string;
   onProto: (v: string) => void;
+  tabs: Array<{ id: string; name: string }>;
+  activeTabId: string;
+  onSelectTab: (id: string) => void;
   onAdd: () => void;
 }) {
   return (
     <div className="pc-subbar">
-      <button className="pc-debug-tab pc-debug-tab-active">
-        <Radio size={13} />
-        调试({props.count})
-      </button>
+      {props.tabs.map((tab) => (
+        <button key={tab.id} className={`pc-debug-tab ${props.activeTabId === tab.id ? "pc-debug-tab-active" : ""}`} onClick={() => props.onSelectTab(tab.id)}>
+          <Radio size={13} />
+          {tab.name}{props.activeTabId === tab.id ? `(${props.count})` : ""}
+        </button>
+      ))}
       <button className="pc-tab-add" title="新建调试" onClick={props.onAdd}>
         <Plus size={14} />
       </button>

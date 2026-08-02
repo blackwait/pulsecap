@@ -413,8 +413,8 @@ function CopyBtn(props: { text: string }) {
     <button
       className="pc-btn-ghost h-6 px-1.5"
       title="复制"
+      disabled={!props.text}
       onClick={async () => {
-        if (!props.text) return;
         try {
           await copyToClipboard(props.text);
           setOk(true);

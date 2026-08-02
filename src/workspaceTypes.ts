@@ -394,6 +394,7 @@ export interface Collection {
   vcs_branch?: string | null;
   auth?: AuthSpec | null;
   variables: Record<string, string>;
+  pre_request_script: string;
   created_at: number;
   updated_at: number;
 }
@@ -403,6 +404,22 @@ export interface WorkspaceProject {
   id: string;
   name: string;
   description: string;
+  pre_request_script: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export type ScriptLibraryKind = "pre" | "post" | "common";
+
+export interface ScriptLibraryItem {
+  id: string;
+  project_id?: string | null;
+  name: string;
+  description: string;
+  kind: ScriptLibraryKind;
+  code: string;
+  enabled: boolean;
+  sort: number;
   created_at: number;
   updated_at: number;
 }
@@ -412,6 +429,10 @@ export interface EnvVar {
   value: string;
   enabled: boolean;
   secret: boolean;
+  kind?: "variable" | "header" | "cookie" | "query" | "body";
+  description?: string;
+  share_scope?: "project" | "team";
+  local_value?: string | null;
 }
 
 export interface Environment {
@@ -429,6 +450,7 @@ export interface WorkspaceTree {
   environments: Environment[];
   active_env_id?: string | null;
   globals: EnvVar[];
+  scripts: ScriptLibraryItem[];
 }
 
 export interface ImportResult {
@@ -632,6 +654,7 @@ export const emptyTree: WorkspaceTree = {
   environments: [],
   active_env_id: null,
   globals: [],
+  scripts: [],
 };
 
 export const HTTP_METHODS = [
