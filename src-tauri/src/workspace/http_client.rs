@@ -3,7 +3,7 @@
 //! 与抓包代理（proxy 模块）相互独立：这里是「主动发起」，proxy 是「被动拦截」。
 //! 但两者共享 store 里的 HeaderPair / 二进制判定逻辑，导出 HAR 时格式一致。
 
-use crate::store::{is_binary_content_type, HeaderPair};
+use crate::store::{prepare_captured_body, HeaderPair};
 use crate::workspace::auth::{
     build_aws_sigv4, build_digest_authorization, build_hawk_authorization,
     build_oauth1_authorization, find_digest_challenge, is_stale_challenge, AwsSigV4Credentials,
@@ -1106,16 +1106,8 @@ async fn execute_ntlm_bound_inner(
             .map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?
             .to_bytes();
         let total = started.elapsed();
-        let encoded = response_headers
-            .get(reqwest::header::CONTENT_ENCODING)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| !value.trim().eq_ignore_ascii_case("identity"));
-        let binary = encoded || is_binary_content_type(&collect_headers(&response_headers));
-        let (body_text, body_b64) = if binary {
-            (None, Some(BASE64.encode(&bytes)))
-        } else {
-            (Some(String::from_utf8_lossy(&bytes).to_string()), None)
-        };
+        let res_headers = collect_headers(&response_headers);
+        let (body_text, body_b64) = prepare_captured_body(&res_headers, &bytes);
 
         Ok(ResponseResult {
             exec_id,
@@ -1123,7 +1115,7 @@ async fn execute_ntlm_bound_inner(
             status_text: status.canonical_reason().unwrap_or_default().to_string(),
             http_version,
             final_url: url.to_string(),
-            headers: collect_headers(&response_headers),
+            headers: res_headers,
             cookies,
             body_text,
             body_b64,
@@ -1197,8 +1189,14 @@ fn collect_headers(headers: &HeaderMap) -> Vec<HeaderPair> {
         .map(|(k, v)| HeaderPair {
             name: k.as_str().to_string(),
             value: v.to_str().unwrap_or("<非 UTF-8>").to_string(),
+            ..Default::default()
         })
         .collect()
+}
+
+fn normalize_request_header_name(name: &str) -> &str {
+    let name = name.trim();
+    name.strip_suffix(';').unwrap_or(name).trim()
 }
 
 fn version_label(v: reqwest::Version) -> String {
@@ -1270,10 +1268,12 @@ pub async fn execute(
         if h.name.trim().is_empty() {
             continue;
         }
-        let name = interpolate(&h.name, vars);
+        let raw_name = interpolate(&h.name, vars);
+        // 兼容早期 cURL 导入保存的无值 Header（例如 "track_seed;"）。
+        let name = normalize_request_header_name(&raw_name);
         let value = interpolate(&h.value, vars);
         match (
-            HeaderName::from_bytes(name.trim().as_bytes()),
+            HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(&value),
         ) {
             (Ok(n), Ok(v)) => {
@@ -1714,6 +1714,7 @@ pub async fn execute(
             sent_headers.push(HeaderPair {
                 name: "authorization".into(),
                 value: authorization,
+                ..Default::default()
             });
             sent_url = target_url.to_string();
             drop(response);
@@ -1751,12 +1752,7 @@ pub async fn execute(
     // 先取出来，避免 MutexGuard 的临时借用活到函数尾表达式之后
     let redirect_chain = redirects.lock().clone();
 
-    let binary = is_binary_content_type(&res_headers);
-    let (body_text, body_b64) = if binary {
-        (None, Some(BASE64.encode(&bytes)))
-    } else {
-        (Some(String::from_utf8_lossy(&bytes).to_string()), None)
-    };
+    let (body_text, body_b64) = prepare_captured_body(&res_headers, &bytes);
 
     Ok(ResponseResult {
         exec_id: spec.exec_id,

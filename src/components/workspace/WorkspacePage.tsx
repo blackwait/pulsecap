@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cookie as CookieIcon, ChevronDown, Code2, FolderTree, GitBranch, Globe2, History, LibraryBig, Menu, MoreHorizontal, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
+import { Cookie as CookieIcon, ChevronDown, Code2, FolderTree, Globe2, History, LibraryBig, Menu, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
@@ -15,9 +15,9 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ShortcutSettingsDialog } from "./ShortcutSettingsDialog";
 import { MockServerDialog } from "./MockServerDialog";
 import { CurlImportDialog } from "./CurlImportDialog";
-import { SchemaCatalogDialog } from "./SchemaCatalogDialog";
 import { ScriptLibraryDialog, type ScriptApplyTarget } from "./ScriptLibraryDialog";
 import { WorkspaceRenameDialog, type RenameKind } from "./WorkspaceRenameDialog";
+import { WorkspaceAlertDialog } from "./WorkspaceAlertDialog";
 import {
   WorkspaceCreateDialog,
   type CreateTarget,
@@ -49,6 +49,7 @@ import {
   emptyTree,
   isDynamicVariable,
 } from "../../workspaceTypes";
+import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type SideTab = "collections" | "env" | "history" | "cookies";
 type TreeNodeKind = RenameKind;
@@ -57,6 +58,10 @@ const STUDIO_SIDEBAR_MIN = 220;
 const STUDIO_SIDEBAR_MAX = 560;
 const STUDIO_SIDEBAR_DEFAULT = 280;
 const STUDIO_SIDEBAR_KEY = "pulsecap.studio.sidebar.width.v1";
+const STUDIO_RESPONSE_RATIO_MIN = 0.2;
+const STUDIO_RESPONSE_RATIO_MAX = 0.72;
+const STUDIO_RESPONSE_RATIO_DEFAULT = 0.4;
+const STUDIO_RESPONSE_RATIO_KEY = "pulsecap.studio.response.ratio.v1";
 
 function uid() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
@@ -111,6 +116,25 @@ function hasJsonPathValue(value: unknown, path: string): boolean {
   return current !== null && current !== undefined && current !== "";
 }
 
+
+function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
+  const body = api.body;
+  if (!body || typeof body !== "object") return api;
+  if (body.mode === "raw" && typeof body.text === "string") {
+    const formatted = formatJsonBodyText(body.text, body.content_type);
+    if (formatted && formatted !== body.text) {
+      return { ...api, body: { ...body, text: formatted } };
+    }
+  }
+  if (body.mode === "graph_ql" && typeof body.variables === "string") {
+    const formatted = tryFormatJson(body.variables);
+    if (formatted && formatted !== body.variables) {
+      return { ...api, body: { ...body, variables: formatted } };
+    }
+  }
+  return api;
+}
+
 export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
   const [sideTab, setSideTab] = useState<SideTab>("collections");
@@ -151,10 +175,10 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     name: string;
   } | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
+  const [successAlert, setSuccessAlert] = useState<string | null>(null);
   const [curlImportOpen, setCurlImportOpen] = useState(false);
   const [curlImportBusy, setCurlImportBusy] = useState(false);
-  const [catalogMode, setCatalogMode] = useState<"models" | "components" | null>(null);
-  const [studioMode, setStudioMode] = useState<"规格" | "编排" | "发送" | "校验" | "Mock Lab">("发送");
+  const [studioMode, setStudioMode] = useState<"编排" | "发送" | "校验" | "Mock Lab">("发送");
   const [editorFocus, setEditorFocus] = useState<{ tab: EditorTab; version: number } | null>(null);
   const [runValidation, setRunValidation] = useState(true);
   const [scriptLibraryOpen, setScriptLibraryOpen] = useState(false);
@@ -175,6 +199,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   });
   const sidebarWidthRef = useRef(sidebarWidth);
   const sidebarDrag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [responseRatio, setResponseRatio] = useState(() => {
+    const saved = Number(localStorage.getItem(STUDIO_RESPONSE_RATIO_KEY));
+    return saved >= STUDIO_RESPONSE_RATIO_MIN && saved <= STUDIO_RESPONSE_RATIO_MAX
+      ? saved
+      : STUDIO_RESPONSE_RATIO_DEFAULT;
+  });
+  const responseRatioRef = useRef(responseRatio);
+  const responseSplitRef = useRef<HTMLDivElement>(null);
+  const responseSplitDrag = useRef(false);
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
 
@@ -186,6 +219,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     const next = Math.round(Math.max(STUDIO_SIDEBAR_MIN, Math.min(viewportMax, value)));
     sidebarWidthRef.current = next;
     setSidebarWidth(next);
+  }, []);
+
+  const updateResponseRatio = useCallback((value: number) => {
+    const next = Math.max(
+      STUDIO_RESPONSE_RATIO_MIN,
+      Math.min(STUDIO_RESPONSE_RATIO_MAX, value),
+    );
+    responseRatioRef.current = next;
+    setResponseRatio(next);
   }, []);
 
   useEffect(() => {
@@ -212,6 +254,30 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       document.body.style.userSelect = "";
     };
   }, [updateSidebarWidth]);
+
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      if (!responseSplitDrag.current || !responseSplitRef.current) return;
+      const rect = responseSplitRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      updateResponseRatio((rect.bottom - event.clientY) / rect.height);
+    };
+    const finishResize = () => {
+      if (!responseSplitDrag.current) return;
+      responseSplitDrag.current = false;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      localStorage.setItem(STUDIO_RESPONSE_RATIO_KEY, String(responseRatioRef.current));
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finishResize);
+    window.addEventListener("pointercancel", finishResize);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishResize);
+      window.removeEventListener("pointercancel", finishResize);
+    };
+  }, [updateResponseRatio]);
 
   const reload = useCallback(async () => {
     try {
@@ -279,10 +345,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       }
       try {
         const item = await api.wsGetApi(id);
+        const draft = formatApiDraftJsonBodies(item);
         const tab: OpenTab = {
           apiId: id,
           key: `api:${id}`,
-          draft: item,
+          draft,
           dirty: false,
           response: null,
           error: null,
@@ -831,9 +898,9 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       }
       try {
         const saved = await api.wsSaveApi({ ...tab.draft, name });
-        patchTab(tab.key, { draft: saved, dirty: false });
+        patchTab(tab.key, { draft: formatApiDraftJsonBodies(saved), dirty: false });
         await reload();
-        props.onToast("已保存");
+        setSuccessAlert("修改成功");
       } catch (e) {
         props.onToast(String(e));
       }
@@ -1179,15 +1246,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               <div className="pc-studio-eyebrow">API Studio</div>
               <div className="pc-studio-title">接口工坊</div>
             </div>
-            <button
-              className="pc-studio-branch"
-              onClick={onCreateProject}
-              title="新建项目 / 分支入口"
-            >
-              <GitBranch size={18} strokeWidth={1.8} />
-              <span>新建项目</span>
-              <Plus size={16} />
-            </button>
           </div>
 
           <div className="flex-1 min-h-0">
@@ -1201,8 +1259,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                 onImport={(file) => void onImportFile(file)}
                 onImportCurl={() => setCurlImportOpen(true)}
                 onQuickRequest={createQuickRequest}
-                onOpenModels={() => setCatalogMode("models")}
-                onOpenComponents={() => setCatalogMode("components")}
                 reveal={treeReveal}
                 onCreateFolder={onCreateFolder}
                 onCreateApi={onCreateApi}
@@ -1425,13 +1481,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               >
                 <Plus size={24} />
               </button>
-              <button
-                className="pc-tabbar-action"
-                onClick={() => setCurlImportOpen(true)}
-                title="导入 cURL"
-              >
-                <MoreHorizontal size={24} />
-              </button>
             </div>
             <div className="pc-studio-top-actions">
               <button
@@ -1449,7 +1498,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           </div>
 
           <div className="pc-mode-strip">
-            {["规格", "编排", "发送", "校验", "Mock Lab"].map((item) => (
+            {["编排", "发送", "校验", "Mock Lab"].map((item) => (
               <button
                 key={item}
                 className={`relative mr-3 h-full text-[13px] font-semibold ${
@@ -1460,8 +1509,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                 onClick={() => {
                   const mode = item as typeof studioMode;
                   setStudioMode(mode);
-                  if (mode === "规格") setCatalogMode("models");
-                  else if (mode === "编排") {
+                  if (mode === "编排") {
                     if (active?.draft.collection_id) setRunnerTarget({ collectionId: active.draft.collection_id, folderId: active.draft.folder_id ?? null });
                     else props.onToast("请先打开集合中的接口");
                   } else if (mode === "校验") {
@@ -1500,8 +1548,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           </div>
 
           {active ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="min-h-0 flex-[1_1_58%]">
+            <div ref={responseSplitRef} className="pc-workspace-vsplit">
+              <div
+                className="pc-workspace-request"
+                style={{ flexGrow: 1 - responseRatio, flexBasis: 0 }}
+              >
                 <RequestEditor
                   draft={active.draft}
                   dirty={active.dirty}
@@ -1549,7 +1600,48 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   onNotify={props.onToast}
                 />
               </div>
-              <div className="pc-response-dock">
+              <div
+                className="pc-workspace-vsplit-handle"
+                role="separator"
+                aria-label="调整请求与响应区域高度"
+                aria-orientation="horizontal"
+                aria-valuemin={Math.round(STUDIO_RESPONSE_RATIO_MIN * 100)}
+                aria-valuemax={Math.round(STUDIO_RESPONSE_RATIO_MAX * 100)}
+                aria-valuenow={Math.round(responseRatio * 100)}
+                tabIndex={0}
+                title="上下拖动调整请求和响应区域，双击恢复默认"
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  responseSplitDrag.current = true;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  document.body.style.cursor = "row-resize";
+                  document.body.style.userSelect = "none";
+                }}
+                onDoubleClick={() => {
+                  updateResponseRatio(STUDIO_RESPONSE_RATIO_DEFAULT);
+                  localStorage.setItem(
+                    STUDIO_RESPONSE_RATIO_KEY,
+                    String(STUDIO_RESPONSE_RATIO_DEFAULT),
+                  );
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                  event.preventDefault();
+                  const step = event.shiftKey ? 0.08 : 0.03;
+                  updateResponseRatio(
+                    responseRatioRef.current + (event.key === "ArrowUp" ? step : -step),
+                  );
+                  localStorage.setItem(
+                    STUDIO_RESPONSE_RATIO_KEY,
+                    String(responseRatioRef.current),
+                  );
+                }}
+              />
+              <div
+                className="pc-response-dock"
+                style={{ flexGrow: responseRatio, flexBasis: 0 }}
+              >
                 <div className="pc-response-head">
                   <span>响应控制台</span>
                   <div className="pc-response-meta">
@@ -1590,6 +1682,14 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           y={treeMenu.y}
           items={treeMenuItems()}
           onClose={() => setTreeMenu(null)}
+        />
+      ) : null}
+      {successAlert ? (
+        <WorkspaceAlertDialog
+          title="提示"
+          message={successAlert}
+          confirmLabel="知道了"
+          onClose={() => setSuccessAlert(null)}
         />
       ) : null}
       {renameTarget ? (
@@ -1753,14 +1853,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               .catch((error) => props.onToast(`cURL 导入失败：${String(error)}`))
               .finally(() => setCurlImportBusy(false));
           }}
-        />
-      ) : null}
-      {catalogMode ? (
-        <SchemaCatalogDialog
-          mode={catalogMode}
-          tree={tree}
-          onClose={() => setCatalogMode(null)}
-          onOpenApi={(id) => void openApi(id)}
         />
       ) : null}
       {scriptLibraryOpen ? (

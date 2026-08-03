@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { SessionList } from "./components/SessionList";
@@ -275,16 +275,44 @@ export default function App() {
     };
   }, [showToast]);
 
+  // 仅在选中会话本身变化时拉详情，避免抓包列表高频 upsert/轮询导致整表详情反复 IPC + 重渲染卡顿
+  const selectedFingerprint = useMemo(() => {
+    if (!selectedId) return null;
+    const s = sessions.find((item) => item.id === selectedId);
+    if (!s) return selectedId;
+    return [
+      s.id,
+      s.status ?? "",
+      s.ended_at ?? "",
+      s.res_size,
+      s.req_size,
+      s.error ?? "",
+      s.timings.total_ms ?? "",
+      s.timings.ttfb_ms ?? "",
+    ].join("|");
+  }, [selectedId, sessions]);
+
+  const [, startDetailTransition] = useTransition();
+
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       return;
     }
+    let cancelled = false;
     api
       .getSession(selectedId)
-      .then(setDetail)
-      .catch(() => setDetail(null));
-  }, [selectedId, sessions]);
+      .then((next) => {
+        if (cancelled) return;
+        startDetailTransition(() => setDetail(next));
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, selectedFingerprint, startDetailTransition]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -296,46 +324,47 @@ export default function App() {
         const p = (s.protocol || "").toLowerCase();
         const path = (s.path || "").toLowerCase();
         const url = (s.url || "").toLowerCase();
-        const ct = ""; // summary 无 content-type，用 url/path/protocol 近似
+        const ct = (s.res_content_type || "").toLowerCase();
+        const bodyKind = s.res_body_kind;
+        const httpVersion = (s.http_version || "").toLowerCase();
         switch (protoFilter) {
           case "HTTP":
             if (!(p.includes("http") || url.startsWith("http"))) return false;
             break;
           case "WebSocket":
-            if (!(p.includes("ws") || url.startsWith("ws"))) return false;
+            if (!(s.is_websocket || (!s.http_version && (p.includes("ws") || url.startsWith("ws"))))) return false;
             break;
           case "SSE":
-            if (!(path.includes("sse") || url.includes("event-stream") || p.includes("sse"))) return false;
+            if (!(ct === "text/event-stream" || (!ct && (path.includes("sse") || url.includes("event-stream") || p.includes("sse"))))) return false;
             break;
           case "HTTP1":
-            if (!(p.includes("http/1") || p === "http/1.1" || p === "http/1.0")) return false;
+            if (!(httpVersion.startsWith("http/1") || (!httpVersion && p.includes("http/1")))) return false;
             break;
           case "HTTP2":
-            if (!(p.includes("http/2") || p.includes("h2"))) return false;
+            if (!(httpVersion === "http/2" || (!httpVersion && (p.includes("http/2") || p.includes("h2"))))) return false;
             break;
           case "JSON":
-            if (!(url.includes(".json") || path.endsWith(".json") || path.includes("json"))) return false;
+            if (!(bodyKind === "json" || (!bodyKind && (url.includes(".json") || path.endsWith(".json") || path.includes("json"))))) return false;
             break;
           case "文本":
-            if (!(path.endsWith(".txt") || path.endsWith(".csv") || path.endsWith(".log"))) return false;
+            if (!(bodyKind === "text" || (!bodyKind && (path.endsWith(".txt") || path.endsWith(".csv") || path.endsWith(".log"))))) return false;
             break;
           case "HTML":
-            if (!(path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))) return false;
+            if (!(bodyKind === "html" || (!bodyKind && (path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))))) return false;
             break;
           case "图片":
-            if (!(/\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(url))) return false;
+            if (!(bodyKind === "image" || (!bodyKind && (/\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(url))))) return false;
             break;
           case "媒体":
-            if (!(/\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(path) || /\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(url))) return false;
+            if (!(bodyKind === "media" || (!bodyKind && (/\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(path) || /\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(url))))) return false;
             break;
           case "二进制":
-            if (!(/\.(bin|dat|wasm|exe|dmg|zip|gz|apk)(\?|$)/i.test(path))) return false;
+            if (!(bodyKind === "binary" || (!bodyKind && /\.(bin|dat|wasm|exe|dmg|zip|gz|7z|rar|apk|pdf|woff2?|ttf|otf)(\?|$)/i.test(path)))) return false;
             break;
           default:
             if (p !== protoFilter.toLowerCase()) return false;
             break;
         }
-        void ct;
       }
       if (!q) return true;
       return (

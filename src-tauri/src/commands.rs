@@ -223,7 +223,7 @@ pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDet
     state
         .store
         .get(&id)
-        .ok_or_else(|| "session not found".into())
+        .ok_or_else(|| "session not found".to_string())
 }
 
 #[tauri::command]

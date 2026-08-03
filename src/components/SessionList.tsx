@@ -382,6 +382,8 @@ export function SessionList(props: {
           { type: "item", key: "copy_client_addr", label: "客户端地址", onClick: () => act("copy_client_addr") },
           { type: "sep", key: "copy_sep2" },
           { type: "item", key: "copy_line", label: "行", onClick: () => act("copy_line") },
+          { type: "item", key: "copy_method", label: "方法", onClick: () => act("copy_method") },
+          { type: "item", key: "copy_status", label: "状态码", onClick: () => act("copy_status") },
           { type: "item", key: "copy_note", label: "备注", onClick: () => act("copy_note") },
         ],
       },

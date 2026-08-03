@@ -1637,6 +1637,7 @@ fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
                 spec.headers.push(HeaderPair {
                     name: name.into(),
                     value,
+                    ..Default::default()
                 });
             }
             "query" if !spec.query.iter().any(|query| query.name == name) => {
@@ -1662,6 +1663,7 @@ fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
                     spec.headers.push(HeaderPair {
                         name: "Cookie".into(),
                         value: format!("{name}={value}"),
+                        ..Default::default()
                     });
                 }
             }

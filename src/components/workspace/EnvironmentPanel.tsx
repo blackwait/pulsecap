@@ -108,12 +108,12 @@ export function EnvironmentPanel(props: {
   };
 
   return (
-    <div className="flex h-full max-h-full w-full flex-col overflow-hidden rounded-[18px] border border-[#edf0f6] bg-white shadow-[0_26px_80px_rgba(20,30,50,0.18)]">
-      <div className="flex h-[64px] shrink-0 items-center border-b border-[#edf0f6] px-8">
-        <div className="text-[21px] font-bold tracking-[-0.01em] text-[#344054]">环境管理</div>
+    <div className="flex h-full max-h-full w-full flex-col overflow-hidden rounded-[12px] border border-[#edf0f6] bg-white shadow-[0_18px_50px_rgba(20,30,50,0.16)]">
+      <div className="flex h-11 shrink-0 items-center border-b border-[#edf0f6] px-4">
+        <div className="text-[15px] font-bold tracking-[-0.01em] text-[#344054]">环境管理</div>
         {props.onClose ? (
           <button
-            className="ml-auto flex h-10 w-10 items-center justify-center rounded-[10px] text-[#4f5b6f] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
+            className="ml-auto flex h-8 w-8 items-center justify-center rounded-[8px] text-[#4f5b6f] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
             aria-label="关闭环境管理"
             onClick={props.onClose}
           >
@@ -123,8 +123,8 @@ export function EnvironmentPanel(props: {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[398px] shrink-0 flex-col border-r border-[#edf0f6] bg-white">
-          <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+        <aside className="flex w-[260px] shrink-0 flex-col border-r border-[#edf0f6] bg-white">
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
             <SectionLabel text="全局" />
             <SidebarItem
               active={selected === "global-vars"}
@@ -169,7 +169,7 @@ export function EnvironmentPanel(props: {
             </div>
 
             {envList.length === 0 ? (
-              <div className="mt-4 rounded-[12px] border border-dashed border-[#e5e8f0] px-4 py-5 text-[14px] leading-relaxed text-[#98a2b3]">
+              <div className="mt-3 rounded-[8px] border border-dashed border-[#e5e8f0] px-3 py-3 text-[12px] leading-relaxed text-[#98a2b3]">
                 暂无环境。点击右上角 + 创建，或通过项目导入自动生成。
               </div>
             ) : (
@@ -222,7 +222,7 @@ export function EnvironmentPanel(props: {
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col bg-white">
-          <div className="min-h-0 flex-1 overflow-y-auto px-[34px] py-9">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             {selected === "global-vars" ? (
               <GlobalVariablesView
                 vars={globalVariables}
@@ -275,15 +275,15 @@ export function EnvironmentPanel(props: {
             ) : null}
           </div>
 
-          <div className="flex h-[84px] shrink-0 items-center justify-end gap-3 border-t border-[#edf0f6] bg-white px-8">
+          <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-[#edf0f6] bg-white px-4">
             <button
-              className="h-[50px] rounded-[14px] bg-[#f0fdfa] px-6 text-[20px] font-semibold text-[#0f766e] transition-colors hover:bg-[#ccfbf1]"
+              className="h-8 rounded-[8px] bg-[#f0fdfa] px-3.5 text-[12px] font-semibold text-[#0f766e] transition-colors hover:bg-[#ccfbf1]"
               onClick={() => void saveCurrent(true)}
             >
               保存并关闭
             </button>
             <button
-              className="h-[50px] rounded-[14px] bg-[#0f766e] px-7 text-[20px] font-semibold text-white shadow-[0_10px_24px_rgba(15,118,110,0.22)] transition-colors hover:bg-[#0d9488]"
+              className="h-8 rounded-[8px] bg-[#0f766e] px-4 text-[12px] font-semibold text-white shadow-[0_6px_14px_rgba(15,118,110,0.18)] transition-colors hover:bg-[#0d9488]"
               onClick={() => void saveCurrent(false)}
             >
               保存
@@ -348,7 +348,7 @@ function GlobalVariablesView(props: {
       <PageTitle title="全局变量" />
       <ShareTabs value={props.scope} onChange={props.onScopeChange} />
       <div className="mt-3 overflow-hidden rounded-[12px] border border-[#e9edf5]">
-        <div className="grid h-[52px] grid-cols-[1.1fr_1.65fr_1.9fr] border-b border-[#edf0f6] bg-white text-[20px] font-bold text-[#667085]">
+        <div className="grid h-9 grid-cols-[1.1fr_1.65fr_1.9fr] border-b border-[#edf0f6] bg-white text-[12px] font-semibold text-[#667085]">
           <TableHeaderCell>变量名</TableHeaderCell>
           <TableHeaderCell>远程值 <HelpMark /></TableHeaderCell>
           <TableHeaderCell>本地值 <HelpMark /></TableHeaderCell>
@@ -356,7 +356,7 @@ function GlobalVariablesView(props: {
         {props.vars.map((variable, index) => (
           <div
             key={index}
-            className="grid min-h-[52px] grid-cols-[1.1fr_1.65fr_1.9fr] border-b border-[#f0f2f7] text-[20px] text-[#344054]"
+            className="grid min-h-9 grid-cols-[1.1fr_1.65fr_1.9fr] border-b border-[#f0f2f7] text-[12px] text-[#344054]"
           >
             <EditableCell
               placeholder="变量名"
@@ -414,18 +414,18 @@ function GlobalParamsView(props: {
     <div>
       <PageTitle title="全局参数" />
       <ShareTabs value={props.scope} onChange={props.onScopeChange} />
-      <div className="mt-3 flex h-11 items-center gap-8 border-b border-[#edf0f6]">
+      <div className="mt-2 flex h-9 items-center gap-5 border-b border-[#edf0f6]">
         {PARAM_TABS.map((tab) => (
           <button
             key={tab}
-            className={`relative h-full text-[20px] font-semibold ${
+            className={`relative h-full text-[13px] font-semibold ${
               props.tab === tab ? "text-[#0f766e]" : "text-[#667085] hover:text-[#0f766e]"
             }`}
             onClick={() => props.onTabChange(tab)}
           >
             {tab}
             {tab === "Header" ? (
-              <span className="ml-3 rounded-full bg-[#eafaf2] px-2 py-0.5 text-[15px] text-[#16a34a]">
+              <span className="ml-1.5 rounded-full bg-[#eafaf2] px-1.5 py-0.5 text-[11px] text-[#16a34a]">
                 {props.headerCount}
               </span>
             ) : null}
@@ -437,7 +437,7 @@ function GlobalParamsView(props: {
       </div>
 
       <div className="overflow-hidden border-b border-[#edf0f6]">
-        <div className="grid h-[52px] grid-cols-[1.2fr_0.78fr_1.65fr_0.62fr_1.9fr_44px] text-[18px] font-bold text-[#667085]">
+        <div className="grid h-9 grid-cols-[1.2fr_0.78fr_1.65fr_0.62fr_1.9fr_40px] text-[12px] font-semibold text-[#667085]">
           <TableHeaderCell>参数名</TableHeaderCell>
           <TableHeaderCell>类型</TableHeaderCell>
           <TableHeaderCell>默认值</TableHeaderCell>
@@ -448,7 +448,7 @@ function GlobalParamsView(props: {
         {props.vars.map((variable, index) => (
           <div
             key={index}
-            className="grid min-h-[52px] grid-cols-[1.2fr_0.78fr_1.65fr_0.62fr_1.9fr_44px] border-t border-[#edf0f6] text-[18px] text-[#344054]"
+            className="grid min-h-9 grid-cols-[1.2fr_0.78fr_1.65fr_0.62fr_1.9fr_40px] border-t border-[#edf0f6] text-[12px] text-[#344054]"
           >
             <EditableCell
               placeholder="参数名"
@@ -494,11 +494,11 @@ function VaultSecretsView(props: {
   return (
     <div>
       <PageTitle title="Vault Secrets（密钥库）" />
-      <div className="mt-7 rounded-[14px] border border-[#e9edf5] bg-[#fbfcff] p-5 text-[16px] leading-relaxed text-[#667085]">
+      <div className="mt-4 rounded-[10px] border border-[#e9edf5] bg-[#fbfcff] p-3 text-[12px] leading-relaxed text-[#667085]">
         敏感值仍使用现有变量模型持久化，界面会以密码框展示，适合存放 token、密钥和 Cookie。
       </div>
       <div className="mt-5 overflow-hidden rounded-[12px] border border-[#e9edf5]">
-        <div className="grid h-[52px] grid-cols-[1.1fr_2fr_44px] border-b border-[#edf0f6] text-[18px] font-bold text-[#667085]">
+        <div className="grid h-9 grid-cols-[1.1fr_2fr_40px] border-b border-[#edf0f6] text-[12px] font-semibold text-[#667085]">
           <TableHeaderCell>密钥名</TableHeaderCell>
           <TableHeaderCell>密钥值</TableHeaderCell>
           <span />
@@ -506,7 +506,7 @@ function VaultSecretsView(props: {
         {secretRows.map(({ variable, index }) => (
           <div
             key={index}
-            className="grid min-h-[52px] grid-cols-[1.1fr_2fr_44px] border-b border-[#edf0f6] text-[18px] text-[#344054]"
+            className="grid min-h-9 grid-cols-[1.1fr_2fr_40px] border-b border-[#edf0f6] text-[12px] text-[#344054]"
           >
             <EditableCell
               placeholder="secretName"
@@ -553,18 +553,18 @@ function EnvironmentDetailView(props: {
       <div className="flex items-center">
         <Badge text={envBadgeText(props.env.name)} tone={envBadgeTone(props.env.name)} large />
         <input
-          className="ml-4 h-11 min-w-0 flex-1 rounded-[10px] px-2 text-[22px] font-bold text-[#344054] outline-none hover:bg-[#f8f9fc] focus:bg-[#f8f5ff]"
+          className="ml-2 h-8 min-w-0 flex-1 rounded-[8px] px-2 text-[14px] font-semibold text-[#344054] outline-none hover:bg-[#f8f9fc] focus:bg-[#f8f5ff]"
           value={props.env.name}
           onChange={(event) => props.onRename(event.target.value)}
         />
         {props.active ? (
-          <span className="ml-auto flex h-10 items-center gap-2 rounded-[10px] bg-[#f0fdfa] px-3 text-[18px] font-semibold text-[#0f766e]">
+          <span className="ml-auto flex h-8 items-center gap-1.5 rounded-[8px] bg-[#f0fdfa] px-2.5 text-[12px] font-semibold text-[#0f766e]">
             <Check size={19} />
             当前环境
           </span>
         ) : (
           <button
-            className="ml-auto flex h-10 items-center gap-2 rounded-[10px] px-3 text-[18px] font-semibold text-[#344054] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
+            className="ml-auto flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-semibold text-[#344054] hover:bg-[#ecfdf5] hover:text-[#0f766e]"
             onClick={props.onActivate}
           >
             <Globe2 size={21} />
@@ -572,7 +572,7 @@ function EnvironmentDetailView(props: {
           </button>
         )}
         <button
-          className="ml-2 flex h-10 w-10 items-center justify-center rounded-[10px] text-[#98a2b3] hover:bg-[#fff1f2] hover:text-[#ef4444]"
+          className="ml-2 flex h-8 w-8 items-center justify-center rounded-[8px] text-[#98a2b3] hover:bg-[#fff1f2] hover:text-[#ef4444]"
           aria-label="删除环境"
           title="删除环境"
           onClick={() => void props.onDelete()}
@@ -584,11 +584,11 @@ function EnvironmentDetailView(props: {
       <section className="mt-8">
         <SubTitle title="前置 URL" />
         <div className="mt-4 overflow-hidden rounded-[12px] border border-[#e9edf5]">
-          <div className="grid h-[52px] grid-cols-[0.75fr_3fr] border-b border-[#edf0f6] text-[20px] font-bold text-[#667085]">
+          <div className="grid h-9 grid-cols-[0.75fr_3fr] border-b border-[#edf0f6] text-[12px] font-semibold text-[#667085]">
             <TableHeaderCell>模块</TableHeaderCell>
             <TableHeaderCell>前置 URL</TableHeaderCell>
           </div>
-          <div className="grid min-h-[52px] grid-cols-[0.75fr_3fr] text-[20px] text-[#344054]">
+          <div className="grid min-h-9 grid-cols-[0.75fr_3fr] text-[12px] text-[#344054]">
             <div className="flex items-center px-5">默认模块</div>
             <EditableCell
               placeholder="https://example.com"
@@ -602,7 +602,7 @@ function EnvironmentDetailView(props: {
       <section className="mt-8">
         <SubTitle title="环境变量" />
         <div className="mt-8 overflow-hidden rounded-[12px] border border-[#e9edf5]">
-          <div className="grid h-[52px] grid-cols-[1.1fr_1.65fr_1.9fr_44px] border-b border-[#edf0f6] bg-white text-[20px] font-bold text-[#667085]">
+          <div className="grid h-9 grid-cols-[1.1fr_1.65fr_1.9fr_40px] border-b border-[#edf0f6] bg-white text-[12px] font-semibold text-[#667085]">
             <TableHeaderCell>变量名</TableHeaderCell>
             <TableHeaderCell>远程值 <HelpMark /></TableHeaderCell>
             <TableHeaderCell>本地值 <HelpMark /></TableHeaderCell>
@@ -611,7 +611,7 @@ function EnvironmentDetailView(props: {
           {variableRows.map(({ variable, index }) => (
             <div
               key={index}
-              className="grid min-h-[52px] grid-cols-[1.1fr_1.65fr_1.9fr_44px] border-b border-[#edf0f6] text-[20px] text-[#344054]"
+              className="grid min-h-9 grid-cols-[1.1fr_1.65fr_1.9fr_40px] border-b border-[#edf0f6] text-[12px] text-[#344054]"
             >
               <EditableCell
                 placeholder="变量名"
@@ -661,7 +661,7 @@ function SidebarItem(props: {
 }) {
   return (
     <button
-      className={`group mt-1 flex h-[58px] w-full items-center rounded-[12px] px-2 text-left text-[22px] font-semibold transition-colors ${
+      className={`group mt-0.5 flex h-9 w-full items-center rounded-[8px] px-2 text-left text-[13px] font-semibold transition-colors ${
         props.active ? "bg-[#f2f4f8] text-[#344054]" : "text-[#445066] hover:bg-[#f8f9fc]"
       }`}
       onClick={props.onClick}
@@ -676,30 +676,30 @@ function SidebarItem(props: {
 
 function SectionLabel(props: { text: string; compact?: boolean }) {
   return (
-    <div className={`text-[17px] font-medium text-[#98a2b3] ${props.compact ? "" : "mb-4"}`}>
+    <div className={`text-[12px] font-medium text-[#98a2b3] ${props.compact ? "" : "mb-4"}`}>
       {props.text}
     </div>
   );
 }
 
 function PageTitle(props: { title: string }) {
-  return <h2 className="text-[26px] font-bold tracking-[-0.01em] text-[#344054]">{props.title}</h2>;
+  return <h2 className="text-[15px] font-bold tracking-[-0.01em] text-[#344054]">{props.title}</h2>;
 }
 
 function SubTitle(props: { title: string }) {
-  return <h3 className="text-[21px] font-bold text-[#344054]">{props.title}</h3>;
+  return <h3 className="text-[13px] font-bold text-[#344054]">{props.title}</h3>;
 }
 
 function ShareTabs(props: { value: ShareScope; onChange: (scope: ShareScope) => void }) {
   return (
-    <div className="mt-8 flex h-11 items-center gap-8 border-b border-[#edf0f6]">
+    <div className="mt-3 flex h-9 items-center gap-5 border-b border-[#edf0f6]">
       {[
         ["project", "项目内共享"],
         ["team", "团队内共享"],
       ].map(([scope, label]) => (
         <button
           key={scope}
-          className={`relative h-full text-[21px] font-bold ${
+          className={`relative h-full text-[13px] font-semibold ${
             props.value === scope ? "text-[#0f766e]" : "text-[#667085] hover:text-[#0f766e]"
           }`}
           onClick={() => props.onChange(scope as ShareScope)}
@@ -729,7 +729,7 @@ function EditableCell(props: {
   return (
     <div className="flex min-w-0 items-center border-l border-[#edf0f6] px-4 first:border-l-0">
       <input
-        className={`h-10 min-w-0 flex-1 rounded-[8px] bg-transparent px-0 text-[inherit] outline-none placeholder:text-[#c5cad4] focus:bg-[#f8f5ff] focus:px-2 ${
+        className={`h-8 min-w-0 flex-1 rounded-[6px] bg-transparent px-0 text-[12px] outline-none placeholder:text-[#c5cad4] focus:bg-[#f8f5ff] focus:px-2 ${
           props.muted ? "text-[#98a2b3]" : ""
         }`}
         type={props.type ?? "text"}
@@ -746,7 +746,7 @@ function EditableCell(props: {
 function AddRow(props: { label: string; onClick: () => void }) {
   return (
     <button
-      className="flex h-[52px] w-full items-center px-4 text-left text-[20px] text-[#c5cad4] hover:bg-[#f8fbff] hover:text-[#0f766e]"
+      className="flex h-9 w-full items-center px-3 text-left text-[12px] text-[#c5cad4] hover:bg-[#f8fbff] hover:text-[#0f766e]"
       onClick={props.onClick}
     >
       {props.label}
@@ -779,7 +779,7 @@ function RowMinus(props: { onClick: () => void }) {
       aria-label="删除行"
       onClick={props.onClick}
     >
-      <span className="flex h-[21px] w-[21px] items-center justify-center rounded-full border-2 border-current text-[16px] leading-none">
+      <span className="flex h-4 w-4 items-center justify-center rounded-full border border-current text-[11px] leading-none">
         −
       </span>
     </button>
@@ -805,7 +805,7 @@ function Badge(props: { text: string; tone: "slate" | "purple" | "cyan" | "orang
   return (
     <span
       className={`inline-flex shrink-0 items-center justify-center rounded-[8px] font-bold ${
-        props.large ? "h-10 w-10 text-[21px]" : "h-8 w-8 text-[18px]"
+        props.large ? "h-8 w-8 text-[14px]" : "h-7 w-7 text-[13px]"
       } ${colors[props.tone]}`}
     >
       {props.text}

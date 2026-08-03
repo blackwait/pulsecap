@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ApiSchema, FieldDoc, ResponseResult } from "../../workspaceTypes";
 import { CodeTextEditor } from "./CodeTextEditor";
+import { tryFormatJson } from "../../lib/jsonFormat";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "schema" | "diff";
 
@@ -85,7 +86,13 @@ export function ResponsePanel(props: {
         }
       />
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div
+        className={
+          tab === "body"
+            ? "pc-response-body-viewport flex-1"
+            : "min-h-0 flex-1 overflow-auto"
+        }
+      >
         {tab === "body" && <BodyView response={r} />}
         {tab === "headers" && <PairList pairs={r.headers} />}
         {tab === "cookies" && <CookieList response={r} />}
@@ -310,32 +317,141 @@ function TestResultsView(props: { response: ResponseResult }) {
   );
 }
 
+function sniffImageMimeFromB64(b64?: string | null): string | null {
+  if (!b64) return null;
+  try {
+    const s = b64.replace(/\s+/g, "").slice(0, 64);
+    const bin = atob(s.slice(0, s.length - (s.length % 4)));
+    const b = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+    if (b.length >= 6) {
+      const sig = String.fromCharCode(...b.slice(0, 6));
+      if (sig === "GIF87a" || sig === "GIF89a") return "image/gif";
+    }
+    if (b.length >= 12) {
+      const riff = String.fromCharCode(...b.slice(0, 4));
+      const webp = String.fromCharCode(...b.slice(8, 12));
+      if (riff === "RIFF" && webp === "WEBP") return "image/webp";
+    }
+    if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
-  const [mode, setMode] = useState<"pretty" | "raw" | "preview" | "visualize">("pretty");
+  const [mode, setMode] = useState<"json" | "raw" | "preview" | "visualize">("json");
 
   const contentType =
     r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
-  const isImage = contentType.startsWith("image/");
+  const ctMain = (contentType.split(";")[0].trim() || "").toLowerCase();
+  const sniffed = useMemo(() => sniffImageMimeFromB64(r.body_b64), [r.body_b64]);
+  const imageMime =
+    ctMain === "image/jpg" ? "image/jpeg" : ctMain.startsWith("image/") ? ctMain : sniffed;
+  const isImage = !!imageMime && !!r.body_b64;
 
   const text = r.body_text ?? "";
-  const parsedJson = tryFormatJson(text);
+  const parsedJson = useMemo(() => tryFormatJson(text), [text]);
   const isJson = contentType.toLowerCase().includes("json") || parsedJson !== null;
-  const [editorText, setEditorText] = useState(() => parsedJson ?? text);
+  const prettyText = parsedJson ?? text;
+  const [editorText, setEditorText] = useState(() => prettyText);
 
   useEffect(() => {
-    setMode("pretty");
+    setMode(isImage ? "preview" : "json");
     setEditorText(tryFormatJson(text) ?? text);
-  }, [r]);
+  }, [r.exec_id, text, isImage]);
 
-  if (isImage && r.body_b64) {
+  const imgSrc = isImage && r.body_b64 && imageMime
+    ? `data:${imageMime};base64,${r.body_b64}`
+    : "";
+  const [imgOpen, setImgOpen] = useState(false);
+  const [imgDimensions, setImgDimensions] = useState<{ width: number; height: number } | null>(null);
+  const isTinyImage =
+    !!imgDimensions && imgDimensions.width <= 2 && imgDimensions.height <= 2;
+  useEffect(() => {
+    setImgOpen(false);
+    setImgDimensions(null);
+  }, [imgSrc]);
+  useEffect(() => {
+    if (!imgOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setImgOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [imgOpen]);
+
+  if (imgSrc) {
     return (
-      <div className="flex items-start justify-center p-5">
-        <img
-          src={`data:${contentType};base64,${r.body_b64}`}
-          alt="响应图片"
-          className="max-w-full rounded-[12px] border border-line-soft"
-        />
+      <div className="pc-img-preview-panel p-4">
+        {isTinyImage ? (
+          <div className="pc-img-thumb pc-img-tiny" role="status">
+            <span className="pc-img-tiny-pixel" aria-hidden="true" />
+            <span className="pc-img-tiny-size">
+              {imgDimensions.width} x {imgDimensions.height} px
+            </span>
+            <span className="pc-img-tiny-desc">透明埋点图片，不提供放大预览</span>
+          </div>
+        ) : (
+          <button type="button" className="pc-img-thumb" title="点击放大查看" onClick={() => setImgOpen(true)}>
+            <img
+              src={imgSrc}
+              alt="响应图片"
+              draggable={false}
+              className="pc-img-thumb-el"
+              onLoad={(event) => {
+                const dimensions = {
+                  width: event.currentTarget.naturalWidth,
+                  height: event.currentTarget.naturalHeight,
+                };
+                setImgDimensions(dimensions);
+                if (dimensions.width <= 2 && dimensions.height <= 2) setImgOpen(false);
+              }}
+            />
+            <span className="pc-img-thumb-hint">点击放大</span>
+          </button>
+        )}
+        <div className="flex items-center gap-2">
+          {!isTinyImage ? (
+            <button type="button" className="pc-btn-ghost h-7 px-2 text-2xs" onClick={() => setImgOpen(true)}>
+              放大查看
+            </button>
+          ) : null}
+          {imgDimensions ? (
+            <span className="text-[10px] font-mono text-[#667085]">
+              {imgDimensions.width} x {imgDimensions.height} px
+            </span>
+          ) : null}
+        </div>
+        {imgOpen && !isTinyImage ? (
+          <div
+            className="pc-img-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label="图片放大预览"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setImgOpen(false);
+            }}
+          >
+            <div className="pc-img-lightbox-panel">
+              <div className="pc-img-lightbox-bar">
+                <span className="pc-img-lightbox-title">
+                  图片预览{imgDimensions ? ` - ${imgDimensions.width} x ${imgDimensions.height} px` : ""}
+                </span>
+                <button type="button" className="pc-img-lightbox-close" onClick={() => setImgOpen(false)}>
+                  关闭
+                </button>
+              </div>
+              <div className="pc-img-lightbox-body">
+                <img src={imgSrc} alt="enlarged preview" draggable={false} />
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -361,17 +477,20 @@ function BodyView(props: { response: ResponseResult }) {
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line-soft px-4">
         <button
-          className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "pretty" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
+          className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "json" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
           onClick={() => {
-            setMode("pretty");
-            if (isJson) setEditorText(tryFormatJson(editorText) ?? editorText);
+            setMode("json");
+            setEditorText(isJson ? (tryFormatJson(text) ?? tryFormatJson(editorText) ?? editorText) : text);
           }}
         >
-          Pretty
+          JSON
         </button>
         <button
           className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "raw" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
-          onClick={() => setMode("raw")}
+          onClick={() => {
+            setMode("raw");
+            setEditorText(text);
+          }}
         >
           Raw
         </button>
@@ -389,6 +508,12 @@ function BodyView(props: { response: ResponseResult }) {
             language={isJson ? "json" : "text"}
             value={editorText}
             onChange={setEditorText}
+            readOnly
+            onBlur={() => {
+              if (!isJson) return;
+              const formatted = tryFormatJson(editorText);
+              if (formatted && formatted !== editorText) setEditorText(formatted);
+            }}
           />
         ) : null}
       </div>
@@ -396,14 +521,6 @@ function BodyView(props: { response: ResponseResult }) {
   );
 }
 
-function tryFormatJson(text: string): string | null {
-  if (!text.trim()) return null;
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return null;
-  }
-}
 
 function JsonVisualize(props: { text: string }) {
   let value: unknown;

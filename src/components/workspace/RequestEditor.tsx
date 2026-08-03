@@ -25,6 +25,7 @@ import {
   wsOAuth2Refresh,
 } from "../../lib/tauri";
 import { CodeTextEditor } from "./CodeTextEditor";
+import { formatJsonBodyText, isJsonContentType, tryFormatJson } from "../../lib/jsonFormat";
 
 export type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
 
@@ -419,8 +420,21 @@ function HeaderTable(props: {
               value={r.value}
               onChange={(e) => update(i, { value: e.target.value })}
             />
-            <span className="px-2.5 font-mono text-[#18a058]">string</span>
-            <span className="px-2.5 text-[#98a2b3]">{r.name.toLowerCase() === "content-type" ? "请求体类型" : ""}</span>
+            <input
+              className="h-full min-w-0 border-0 bg-transparent px-2 font-mono text-[#18a058] outline-none placeholder:text-[#c5cad5]"
+              placeholder="string"
+              list="header-value-types"
+              value={r.value_type ?? ""}
+              onChange={(e) => update(i, { value_type: e.target.value })}
+              title="类型"
+            />
+            <input
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 text-[#4f5b6f] outline-none placeholder:text-[#c5cad5]"
+              placeholder="说明"
+              value={r.description ?? ""}
+              onChange={(e) => update(i, { description: e.target.value })}
+              title="说明"
+            />
             <button
               className="mx-auto rounded p-1 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
               onClick={() => props.onChange(props.rows.filter((_, x) => x !== i))}
@@ -430,9 +444,17 @@ function HeaderTable(props: {
             </button>
           </div>
         ))}
+        <datalist id="header-value-types">
+          <option value="string" />
+          <option value="number" />
+          <option value="boolean" />
+          <option value="integer" />
+          <option value="array" />
+          <option value="object" />
+        </datalist>
         <button
           className="grid min-h-9 w-full grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-left text-[12px] text-[#c5cad5] hover:bg-[#fafbff]"
-          onClick={() => props.onChange([...props.rows, { name: "", value: "" }])}
+          onClick={() => props.onChange([...props.rows, { name: "", value: "", value_type: "string", description: "" }])}
         >
           <span />
           <span className="px-2.5">添加参数</span>
@@ -1255,12 +1277,39 @@ function BodyEditor(props: {
   onNotify?: (message: string) => void;
 }) {
   const b = props.body;
-  const setRaw = (contentType: string) =>
+  const setRaw = (contentType: string) => {
+    const prevText = b.mode === "raw" ? b.text : "";
+    const text =
+      isJsonContentType(contentType) ? formatJsonBodyText(prevText, contentType) ?? prevText : prevText;
     props.onChange({
       mode: "raw",
       content_type: contentType,
-      text: b.mode === "raw" ? b.text : "",
+      text,
     });
+  };
+
+  const formatRawJsonIfNeeded = () => {
+    if (b.mode !== "raw") return;
+    if (!isJsonContentType(b.content_type) && !formatJsonBodyText(b.text)) return;
+    const formatted = tryFormatJson(b.text);
+    if (formatted && formatted !== b.text) {
+      props.onChange({ ...b, text: formatted });
+    }
+  };
+
+  const rawContentType = b.mode === "raw" ? b.content_type : "";
+  const rawText = b.mode === "raw" ? b.text : "";
+
+  useEffect(() => {
+    if (b.mode !== "raw") return;
+    if (!isJsonContentType(rawContentType) && !tryFormatJson(rawText)) return;
+    const formatted = tryFormatJson(rawText);
+    if (formatted && formatted !== rawText) {
+      props.onChange({ mode: "raw", content_type: rawContentType, text: formatted });
+    }
+    // Format when switching to JSON / opening a different content type.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [b.mode, rawContentType]);
   const bodyChoices = [
     { key: "none", label: "none", active: b.mode === "none", run: () => props.onChange({ mode: "none" as const }) },
     { key: "multipart", label: "form-data", active: b.mode === "multipart", run: () => props.onChange({ mode: "multipart" as const, fields: [] }) },
@@ -1337,10 +1386,11 @@ function BodyEditor(props: {
           <div className="flex h-full min-h-[240px] bg-white">
             <CodeTextEditor
               ariaLabel="请求正文编辑器"
-              language={b.content_type.toLowerCase().includes("json") ? "json" : "text"}
+              language={isJsonContentType(b.content_type) || !!tryFormatJson(b.text) ? "json" : "text"}
               placeholder='{"page": 1, "size": 20}'
               value={b.text}
               onChange={(text) => props.onChange({ ...b, text })}
+              onBlur={formatRawJsonIfNeeded}
             />
             {b.content_type.toLowerCase().includes("json") && props.requestFields.length > 0 && (
               <aside className="w-[220px] shrink-0 border-l border-line-soft overflow-auto bg-black/[0.06]">
@@ -1424,6 +1474,12 @@ function BodyEditor(props: {
                 spellCheck={false}
                 value={b.variables}
                 onChange={(e) => props.onChange({ ...b, variables: e.target.value })}
+                onBlur={() => {
+                  const formatted = tryFormatJson(b.variables);
+                  if (formatted && formatted !== b.variables) {
+                    props.onChange({ ...b, variables: formatted });
+                  }
+                }}
               />
             </div>
           </div>

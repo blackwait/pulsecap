@@ -1,6 +1,7 @@
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
@@ -65,6 +66,16 @@ const jsonHighlight = HighlightStyle.define([
 
 const baseExtensions = [editorTheme];
 const jsonExtensions = [editorTheme, json(), syntaxHighlighting(jsonHighlight)];
+const readOnlyBaseExtensions = [
+  ...baseExtensions,
+  EditorState.readOnly.of(true),
+  EditorView.editable.of(false),
+];
+const readOnlyJsonExtensions = [
+  ...jsonExtensions,
+  EditorState.readOnly.of(true),
+  EditorView.editable.of(false),
+];
 
 export function CodeTextEditor(props: {
   value: string;
@@ -72,13 +83,23 @@ export function CodeTextEditor(props: {
   language?: "json" | "text";
   placeholder?: string;
   ariaLabel: string;
+  onBlur?: () => void;
+  readOnly?: boolean;
 }) {
+  const extensions = props.language === "json"
+    ? props.readOnly
+      ? readOnlyJsonExtensions
+      : jsonExtensions
+    : props.readOnly
+      ? readOnlyBaseExtensions
+      : baseExtensions;
+
   return (
     <CodeMirror
       className="h-full min-h-0 min-w-0 flex-1 overflow-hidden"
       height="100%"
       value={props.value}
-      extensions={props.language === "json" ? jsonExtensions : baseExtensions}
+      extensions={extensions}
       placeholder={props.placeholder}
       aria-label={props.ariaLabel}
       spellCheck={false}
@@ -87,9 +108,10 @@ export function CodeTextEditor(props: {
         autocompletion: false,
         rectangularSelection: false,
         crosshairCursor: false,
-        highlightSelectionMatches: true,
+        highlightSelectionMatches: !props.readOnly,
       }}
       onChange={props.onChange}
+      onBlur={props.onBlur}
     />
   );
 }
