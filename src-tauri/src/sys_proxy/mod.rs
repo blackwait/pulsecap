@@ -1,13 +1,21 @@
-//! 系统代理控制：macOS 使用 networksetup，Windows 使用 WinINET；两端均先快照再修改。
-//! 关键点：tauri dev 热重载会直接杀进程，内存状态丢失，必须落盘 marker。
+//! 系统代理控制（按平台分开）：
+//! - macOS: networksetup (+ 可选 overlay)
+//! - Windows: WinINET 注册表
+//! - Linux: GNOME gsettings（Ubuntu 等）
+//! 痛点：tauri dev 热重载会直接杀进程，内存状态丢失，必须落盘 marker。
 #[cfg(target_os = "macos")]
 mod macos_overlay;
+#[cfg(target_os = "linux")]
+mod linux;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use anyhow::Context;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceProxySnapshot {
@@ -36,6 +44,9 @@ pub struct ProxySnapshot {
     /// 抓包期间可能切换 Wi-Fi/有线网络，因此同时保存其他已启用服务的原配置。
     #[serde(default)]
     pub additional_services: Vec<ServiceProxySnapshot>,
+    /// Linux gsettings: none / manual / auto
+    #[serde(default)]
+    pub proxy_mode: String,
     /// 我们开启时使用的目标，便于识别“残留是我们设的”
     pub owned_host: String,
     pub owned_port: u16,
@@ -104,104 +115,153 @@ impl SystemProxyController {
         {
             return self.enable_windows_inner(host, port);
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
-            let service = primary_network_service()?;
-            // 只在第一次开启时拍快照，避免覆盖用户原始配置
-            if self.snapshot.is_none() {
-                let mut snap = read_snapshot(&service)?;
-                // 若当前已经是我们自己的端口，不要把“自己”当原始快照
-                if is_our_proxy(&snap, host, port) {
-                    // 尝试读 marker 里的旧快照
-                    if let Some(prev) = self.load_marker() {
-                        snap = prev;
-                        // 清空 owned 字段作为“用户原始”
-                        snap.owned_host.clear();
-                        snap.owned_port = 0;
-                    } else {
-                        // 没有历史：恢复时直接 off
-                        snap.web_enabled = false;
-                        snap.secure_enabled = false;
-                    }
+            return self.enable_macos_inner(host, port);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return self.enable_linux_inner(host, port);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (host, port);
+            Err(anyhow!("当前平台暂不支持一键系统代理"))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn enable_macos_inner(&mut self, host: &str, port: u16) -> Result<()> {
+        let service = primary_network_service()?;
+        // 只在第一次开启时拍快照，避免覆盖用户原始配置
+        if self.snapshot.is_none() {
+            let mut snap = read_snapshot(&service)?;
+            // 若当前已经是我们自己的端口，不要把“自己”当原始快照
+            if is_our_proxy(&snap, host, port) {
+                // 尝试读 marker 里的旧快照
+                if let Some(prev) = self.load_marker() {
+                    snap = prev;
+                    // 清空 owned 字段作为“用户原始”
+                    snap.owned_host.clear();
+                    snap.owned_port = 0;
+                } else {
+                    // 没有历史：恢复时直接 off
+                    snap.web_enabled = false;
+                    snap.secure_enabled = false;
                 }
-                snap.additional_services = enabled_network_services()?
-                    .into_iter()
-                    .filter(|candidate| candidate != &service)
-                    .filter_map(|candidate| match read_service_snapshot(&candidate) {
-                        Ok(snapshot) => Some(snapshot),
-                        Err(error) => {
-                            tracing::warn!("读取网络服务 {candidate} 代理失败: {error:#}");
-                            None
-                        }
-                    })
-                    .collect();
-                snap.owned_host = host.to_string();
-                snap.owned_port = port;
-                self.snapshot = Some(snap);
-            } else if let Some(snap) = self.snapshot.as_mut() {
-                snap.owned_host = host.to_string();
-                snap.owned_port = port;
             }
+            snap.additional_services = enabled_network_services()?
+                .into_iter()
+                .filter(|candidate| candidate != &service)
+                .filter_map(|candidate| match read_service_snapshot(&candidate) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(error) => {
+                        tracing::warn!("读取网络服务 {candidate} 代理失败: {error:#}");
+                        None
+                    }
+                })
+                .collect();
+            snap.owned_host = host.to_string();
+            snap.owned_port = port;
+            self.snapshot = Some(snap);
+        } else if let Some(snap) = self.snapshot.as_mut() {
+            snap.owned_host = host.to_string();
+            snap.owned_port = port;
+        }
 
-            // 修改系统设置前先保存快照，进程在 networksetup 中途退出时也能在下次启动恢复。
-            self.persist_marker()?;
+        // 修改系统设置前先保存快照，进程在 networksetup 中途退出时也能在下次启动恢复。
+        self.persist_marker()?;
 
-            let service_bypasses = self
+        let service_bypasses = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                let mut values = vec![(service.clone(), snapshot.bypass_domains.clone())];
+                values.extend(snapshot.additional_services.iter().map(|additional| {
+                    (
+                        additional.service.clone(),
+                        additional.bypass_domains.clone(),
+                    )
+                }));
+                values
+            })
+            .unwrap_or_default();
+        for (service, bypass_domains) in service_bypasses {
+            set_service_proxy(
+                &service,
+                host,
+                port,
+                &capture_bypass_domains(&bypass_domains),
+            )?;
+        }
+
+        // configd 合并服务配置有短暂延迟；Edge 只认这里的非 scoped 顶层状态。
+        let mut effective = false;
+        for _ in 0..20 {
+            if dynamic_global_matches(host, port) {
+                effective = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !effective {
+            let control_dir = self
+                .overlay_control_dir
+                .as_deref()
+                .ok_or_else(|| anyhow!("macOS 全局代理辅助目录未初始化"))?;
+            let bypass_domains = self
                 .snapshot
                 .as_ref()
-                .map(|snapshot| {
-                    let mut values = vec![(service.clone(), snapshot.bypass_domains.clone())];
-                    values.extend(snapshot.additional_services.iter().map(|additional| {
-                        (
-                            additional.service.clone(),
-                            additional.bypass_domains.clone(),
-                        )
-                    }));
-                    values
-                })
+                .map(|snapshot| capture_bypass_domains(&snapshot.bypass_domains))
                 .unwrap_or_default();
-            for (service, bypass_domains) in service_bypasses {
-                set_service_proxy(
-                    &service,
-                    host,
-                    port,
-                    &capture_bypass_domains(&bypass_domains),
-                )?;
-            }
-
-            // configd 合并服务配置有短暂延迟；Edge 只认这里的非 scoped 顶层状态。
-            let mut effective = false;
-            for _ in 0..20 {
-                if dynamic_global_matches(host, port) {
-                    effective = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            #[cfg(target_os = "macos")]
-            if !effective {
-                let control_dir = self
-                    .overlay_control_dir
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("macOS 全局代理辅助目录未初始化"))?;
-                let bypass_domains = self
-                    .snapshot
-                    .as_ref()
-                    .map(|snapshot| capture_bypass_domains(&snapshot.bypass_domains))
-                    .unwrap_or_default();
-                macos_overlay::start(control_dir, host, port, &bypass_domains)?;
-                effective = dynamic_global_matches(host, port);
-            }
-            if !effective {
-                return Err(anyhow!(
-                    "macOS 全局代理未生效，系统仍未把 Edge 流量切换到 {host}:{port}"
-                ));
-            }
-
-            self.enabled = true;
-            self.pending = false;
-            Ok(())
+            macos_overlay::start(control_dir, host, port, &bypass_domains)?;
+            effective = dynamic_global_matches(host, port);
         }
+        if !effective {
+            return Err(anyhow!(
+                "macOS 全局代理未生效，系统仍未把 Edge 流量切换到 {host}:{port}"
+            ));
+        }
+
+        self.enabled = true;
+        self.pending = false;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn enable_linux_inner(&mut self, host: &str, port: u16) -> Result<()> {
+        linux::ensure_supported()?;
+        if self.snapshot.is_none() {
+            let mut snap = linux::read_snapshot()?;
+            if is_our_proxy(&snap, host, port) {
+                if let Some(prev) = self.load_marker() {
+                    snap = prev;
+                    snap.owned_host.clear();
+                    snap.owned_port = 0;
+                } else {
+                    snap.web_enabled = false;
+                    snap.secure_enabled = false;
+                    snap.proxy_mode = "none".into();
+                }
+            }
+            snap.owned_host = host.to_string();
+            snap.owned_port = port;
+            self.snapshot = Some(snap);
+        } else if let Some(snap) = self.snapshot.as_mut() {
+            snap.owned_host = host.to_string();
+            snap.owned_port = port;
+        }
+
+        self.persist_marker()?;
+        let bypass = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| linux::capture_bypass_domains(&snapshot.bypass_domains))
+            .unwrap_or_else(|| linux::capture_bypass_domains(&[]));
+        linux::set_proxy(host, port, &bypass)?;
+        self.enabled = true;
+        self.pending = false;
+        Ok(())
     }
 
     pub fn disable(&mut self) -> Result<()> {
@@ -209,30 +269,76 @@ impl SystemProxyController {
         {
             return self.disable_windows();
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
-            #[cfg(target_os = "macos")]
-            let overlay_result = self
-                .overlay_control_dir
-                .as_deref()
-                .map(macos_overlay::stop)
-                .unwrap_or(Ok(()));
+            return self.disable_macos();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return self.disable_linux();
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            self.enabled = false;
+            self.pending = false;
+            self.snapshot = None;
+            self.clear_marker();
+            Ok(())
+        }
+    }
 
-            // 优先用内存快照，其次 marker，最后强制 off 我们的端口
-            let snap = self
-                .snapshot
-                .clone()
-                .or_else(|| self.load_marker())
-                .unwrap_or_else(|| {
-                    let service = primary_network_service().unwrap_or_else(|_| "Wi-Fi".into());
-                    ProxySnapshot {
-                        service,
-                        ..Default::default()
-                    }
-                });
+    #[cfg(target_os = "macos")]
+    fn disable_macos(&mut self) -> Result<()> {
+        let overlay_result = self
+            .overlay_control_dir
+            .as_deref()
+            .map(macos_overlay::stop)
+            .unwrap_or(Ok(()));
 
-            // 仅当我们当前确实占用了系统代理，或 marker 表明我们占用时才恢复
-            let current = read_snapshot(&snap.service).ok();
+        // 优先用内存快照，其次 marker，最后强制 off 我们的端口
+        let snap = self
+            .snapshot
+            .clone()
+            .or_else(|| self.load_marker())
+            .unwrap_or_else(|| {
+                let service = primary_network_service().unwrap_or_else(|_| "Wi-Fi".into());
+                ProxySnapshot {
+                    service,
+                    ..Default::default()
+                }
+            });
+
+        // 仅当我们当前确实占用了系统代理，或 marker 表明我们占用时才恢复
+        let current = read_snapshot(&snap.service).ok();
+        let should_restore = self.enabled
+            || current
+                .as_ref()
+                .map(|c| {
+                    is_our_proxy(c, &snap.owned_host, snap.owned_port)
+                        || (snap.owned_port != 0
+                            && (c.web_port == snap.owned_port.to_string()
+                                || c.secure_port == snap.owned_port.to_string()))
+                            || looks_like_pulsecap(c)
+                })
+                .unwrap_or(self.enabled);
+
+        if should_restore || self.enabled {
+            restore_snapshot(&snap)?;
+        }
+
+        self.enabled = false;
+        self.pending = false;
+        self.snapshot = None;
+        self.clear_marker();
+        overlay_result?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn disable_linux(&mut self) -> Result<()> {
+        let snap = self.snapshot.clone().or_else(|| self.load_marker());
+        if let Some(snap) = snap {
+            let current = linux::read_snapshot().ok();
             let should_restore = self.enabled
                 || current
                     .as_ref()
@@ -244,19 +350,18 @@ impl SystemProxyController {
                             || looks_like_pulsecap(c)
                     })
                     .unwrap_or(self.enabled);
-
             if should_restore || self.enabled {
-                restore_snapshot(&snap)?;
+                linux::restore_snapshot(&snap)?;
             }
-
-            self.enabled = false;
-            self.pending = false;
-            self.snapshot = None;
-            self.clear_marker();
-            #[cfg(target_os = "macos")]
-            overlay_result?;
-            Ok(())
+        } else if self.enabled {
+            let _ = linux::force_off_orphan("", 0);
         }
+
+        self.enabled = false;
+        self.pending = false;
+        self.snapshot = None;
+        self.clear_marker();
+        Ok(())
     }
 
     /// 进程退出时尽力恢复（不依赖 enabled 内存标志）
@@ -266,7 +371,7 @@ impl SystemProxyController {
             let _ = self.disable_windows();
             return;
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
             self.pending = false;
             let _ = self.disable();
@@ -281,6 +386,33 @@ impl SystemProxyController {
                     }
                 }
             }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.pending = false;
+            let owned = self
+                .snapshot
+                .as_ref()
+                .map(|s| (s.owned_host.clone(), s.owned_port))
+                .or_else(|| {
+                    self.load_marker()
+                        .map(|s| (s.owned_host.clone(), s.owned_port))
+                });
+            let _ = self.disable();
+            if let Some((host, port)) = owned {
+                let _ = linux::force_off_orphan(&host, port);
+            } else {
+                let _ = linux::force_off_orphan("127.0.0.1", 9080);
+            }
+            return;
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            self.pending = false;
+            self.enabled = false;
+            self.snapshot = None;
+            self.clear_marker();
         }
     }
 
@@ -289,50 +421,98 @@ impl SystemProxyController {
         {
             return self.heal_windows_on_startup();
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
-            #[cfg(target_os = "macos")]
-            if let Some(control_dir) = self.overlay_control_dir.as_deref() {
-                if let Err(error) = macos_overlay::stop(control_dir) {
-                    tracing::warn!("恢复上次 macOS 全局代理覆盖失败: {error:#}");
-                }
-            }
-            let marker = self.load_marker();
-            let service = primary_network_service().unwrap_or_else(|_| "Wi-Fi".into());
-            let current = read_snapshot(&service).ok();
-
-            let orphan = if let Some(ref m) = marker {
-                current
-                    .as_ref()
-                    .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
-                    .unwrap_or(true)
-            } else {
-                current
-                    .as_ref()
-                    .map(|c| {
-                        looks_like_pulsecap(c)
-                            && !port_is_listening(c.web_port.parse().unwrap_or(0))
-                    })
-                    .unwrap_or(false)
-            };
-
-            if orphan {
-                if let Some(m) = marker {
-                    restore_snapshot(&m)?;
-                } else if let Some(c) = current {
-                    // 无快照：直接关掉 HTTP/HTTPS 代理，避免整机断网
-                    if looks_like_pulsecap(&c) {
-                        let _ = run_networksetup(&["-setwebproxystate", &c.service, "off"]);
-                        let _ = run_networksetup(&["-setsecurewebproxystate", &c.service, "off"]);
-                    }
-                }
-                self.clear_marker();
-                self.enabled = false;
-                self.pending = false;
-                self.snapshot = None;
-            }
+            return self.heal_macos_on_startup();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return self.heal_linux_on_startup();
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
             Ok(())
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn heal_macos_on_startup(&mut self) -> Result<()> {
+        if let Some(control_dir) = self.overlay_control_dir.as_deref() {
+            if let Err(error) = macos_overlay::stop(control_dir) {
+                tracing::warn!("恢复上次 macOS 全局代理覆盖失败: {error:#}");
+            }
+        }
+        let marker = self.load_marker();
+        let service = primary_network_service().unwrap_or_else(|_| "Wi-Fi".into());
+        let current = read_snapshot(&service).ok();
+
+        let orphan = if let Some(ref m) = marker {
+            current
+                .as_ref()
+                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .unwrap_or(true)
+        } else {
+            current
+                .as_ref()
+                .map(|c| {
+                    looks_like_pulsecap(c)
+                        && !port_is_listening(c.web_port.parse().unwrap_or(0))
+                })
+                .unwrap_or(false)
+        };
+
+        if orphan {
+            if let Some(m) = marker {
+                restore_snapshot(&m)?;
+            } else if let Some(c) = current {
+                // 无快照：直接关掉 HTTP/HTTPS 代理，避免整机断网
+                if looks_like_pulsecap(&c) {
+                    let _ = run_networksetup(&["-setwebproxystate", &c.service, "off"]);
+                    let _ = run_networksetup(&["-setsecurewebproxystate", &c.service, "off"]);
+                }
+            }
+            self.clear_marker();
+            self.enabled = false;
+            self.pending = false;
+            self.snapshot = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn heal_linux_on_startup(&mut self) -> Result<()> {
+        let marker = self.load_marker();
+        let current = linux::read_snapshot().ok();
+
+        let orphan = if let Some(ref m) = marker {
+            current
+                .as_ref()
+                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .unwrap_or(true)
+        } else {
+            current
+                .as_ref()
+                .map(|c| {
+                    looks_like_pulsecap(c)
+                        && !port_is_listening(c.web_port.parse().unwrap_or(0))
+                })
+                .unwrap_or(false)
+        };
+
+        if orphan {
+            if let Some(m) = marker {
+                linux::restore_snapshot(&m)?;
+            } else if let Some(c) = current {
+                if looks_like_pulsecap(&c) {
+                    let _ = linux::force_off_orphan(&c.web_server, c.web_port.parse().unwrap_or(9080));
+                }
+            }
+            self.clear_marker();
+            self.enabled = false;
+            self.pending = false;
+            self.snapshot = None;
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
@@ -453,6 +633,7 @@ fn port_is_listening(port: u16) -> bool {
     .is_ok()
 }
 
+#[cfg(target_os = "macos")]
 fn primary_network_service() -> Result<String> {
     let services = enabled_network_services()?;
 
@@ -477,6 +658,7 @@ fn primary_network_service() -> Result<String> {
         .ok_or_else(|| anyhow!("no network service"))
 }
 
+#[cfg(target_os = "macos")]
 fn enabled_network_services() -> Result<Vec<String>> {
     let out = Command::new("networksetup")
         .args(["-listallnetworkservices"])
@@ -498,6 +680,7 @@ fn enabled_network_services() -> Result<Vec<String>> {
     Ok(services)
 }
 
+#[cfg(target_os = "macos")]
 fn default_route_interface() -> Option<String> {
     let out = Command::new("route")
         .args(["-n", "get", "default"])
@@ -516,6 +699,7 @@ fn default_route_interface() -> Option<String> {
         .map(str::to_owned)
 }
 
+#[cfg(target_os = "macos")]
 fn service_for_interface(interface: &str) -> Option<String> {
     let out = Command::new("networksetup")
         .args(["-listnetworkserviceorder"])
@@ -550,6 +734,7 @@ fn service_for_interface(interface: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn read_snapshot(service: &str) -> Result<ProxySnapshot> {
     let web = run_networksetup_capture(&["-getwebproxy", service])?;
     let secure = run_networksetup_capture(&["-getsecurewebproxy", service])?;
@@ -564,11 +749,13 @@ fn read_snapshot(service: &str) -> Result<ProxySnapshot> {
         secure_port: parse_field(&secure, "Port:"),
         bypass_domains: parse_bypass_domains(&bypass),
         additional_services: Vec::new(),
+        proxy_mode: String::new(),
         owned_host: String::new(),
         owned_port: 0,
     })
 }
 
+#[cfg(target_os = "macos")]
 fn restore_snapshot(snap: &ProxySnapshot) -> Result<()> {
     let service = if snap.service.is_empty() {
         primary_network_service()?
@@ -611,6 +798,7 @@ fn restore_snapshot(snap: &ProxySnapshot) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn restore_service_snapshot(snap: &ServiceProxySnapshot) -> Result<()> {
     if snap.web_enabled && !snap.web_server.is_empty() && !snap.web_port.is_empty() {
         run_networksetup(&[
@@ -637,6 +825,7 @@ fn restore_service_snapshot(snap: &ServiceProxySnapshot) -> Result<()> {
     set_bypass_domains(&snap.service, &snap.bypass_domains)
 }
 
+#[cfg(target_os = "macos")]
 fn capture_bypass_domains(domains: &[String]) -> Vec<String> {
     let mut filtered = domains
         .iter()
@@ -665,6 +854,7 @@ fn capture_bypass_domains(domains: &[String]) -> Vec<String> {
     filtered
 }
 
+#[cfg(target_os = "macos")]
 fn set_bypass_domains(service: &str, domains: &[String]) -> Result<()> {
     let mut args = vec!["-setproxybypassdomains".to_string(), service.to_string()];
     if domains.is_empty() {
@@ -676,6 +866,7 @@ fn set_bypass_domains(service: &str, domains: &[String]) -> Result<()> {
     run_networksetup(&refs)
 }
 
+#[cfg(target_os = "macos")]
 fn set_service_proxy(service: &str, host: &str, port: u16, bypass: &[String]) -> Result<()> {
     let port = port.to_string();
     run_networksetup(&["-setwebproxy", service, host, &port])?;
@@ -685,6 +876,7 @@ fn set_service_proxy(service: &str, host: &str, port: u16, bypass: &[String]) ->
     set_bypass_domains(service, bypass)
 }
 
+#[cfg(target_os = "macos")]
 fn read_service_snapshot(service: &str) -> Result<ServiceProxySnapshot> {
     let web = run_networksetup_capture(&["-getwebproxy", service])?;
     let secure = run_networksetup_capture(&["-getsecurewebproxy", service])?;
@@ -701,6 +893,7 @@ fn read_service_snapshot(service: &str) -> Result<ServiceProxySnapshot> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn dynamic_global_matches(host: &str, port: u16) -> bool {
     let Ok(output) = Command::new("scutil").arg("--proxy").output() else {
         return false;
@@ -718,6 +911,7 @@ fn dynamic_global_matches(host: &str, port: u16) -> bool {
         && parse_scutil_field(top_level, "HTTPSPort") == port.to_string()
 }
 
+#[cfg(target_os = "macos")]
 fn parse_scutil_field(text: &str, key: &str) -> String {
     text.lines()
         .map(str::trim)
@@ -728,6 +922,7 @@ fn parse_scutil_field(text: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn run_networksetup(args: &[&str]) -> Result<()> {
     let out = Command::new("networksetup").args(args).output()?;
     if !out.status.success() {
@@ -740,6 +935,7 @@ fn run_networksetup(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn run_networksetup_capture(args: &[&str]) -> Result<String> {
     let out = Command::new("networksetup").args(args).output()?;
     if !out.status.success() {
@@ -748,6 +944,7 @@ fn run_networksetup_capture(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn parse_enabled(text: &str) -> bool {
     text.lines()
         .find(|l| l.starts_with("Enabled:"))
@@ -755,6 +952,7 @@ fn parse_enabled(text: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "macos")]
 fn parse_field(text: &str, prefix: &str) -> String {
     text.lines()
         .find(|l| l.starts_with(prefix))
@@ -762,6 +960,7 @@ fn parse_field(text: &str, prefix: &str) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn parse_bypass_domains(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -809,6 +1008,7 @@ fn read_windows_snapshot() -> Result<ProxySnapshot> {
         secure_port: String::new(),
         bypass_domains: bypass,
         additional_services: Vec::new(),
+        proxy_mode: String::new(),
         owned_host: String::new(),
         owned_port: 0,
     })
