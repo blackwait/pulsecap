@@ -69,12 +69,10 @@ const jsonExtensions = [editorTheme, json(), syntaxHighlighting(jsonHighlight)];
 const readOnlyBaseExtensions = [
   ...baseExtensions,
   EditorState.readOnly.of(true),
-  EditorView.editable.of(false),
 ];
 const readOnlyJsonExtensions = [
   ...jsonExtensions,
   EditorState.readOnly.of(true),
-  EditorView.editable.of(false),
 ];
 
 export function CodeTextEditor(props: {

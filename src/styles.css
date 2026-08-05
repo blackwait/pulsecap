@@ -588,6 +588,7 @@ body,
 }
 .pc-split-right {
   flex: 0 0 auto;
+  container-type: inline-size;
 }
 
 /* 捕获工作台：主机树 + 列表 */
@@ -647,6 +648,17 @@ body,
   height: 100%;
   color: inherit;
   cursor: pointer;
+}
+.pc-session-sort-button:hover,
+.pc-session-sort-button.is-active {
+  color: var(--pc-text);
+}
+.pc-session-sort-icon {
+  display: inline-flex;
+  flex: 0 0 11px;
+}
+.pc-session-sort-icon.is-hidden {
+  visibility: hidden;
 }
 
 /* JSON / code 展示区：像输入框，可选中复制 */
@@ -3934,20 +3946,54 @@ textarea:focus {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 11px;
   line-height: 1.35;
-  overflow-wrap: normal;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 .pc-detail-summary {
   display: grid;
   grid-template-columns:
-    minmax(58px, 0.65fr)
-    minmax(72px, 0.9fr)
-    minmax(82px, 1fr)
-    minmax(82px, 1fr)
-    minmax(112px, 1.35fr);
+    minmax(0, 0.65fr)
+    minmax(0, 0.9fr)
+    minmax(0, 1fr)
+    minmax(0, 1fr)
+    minmax(0, 1.35fr);
   margin-top: 7px;
   padding-top: 7px;
   border-top: 1px solid var(--pc-border-soft);
+}
+.pc-body-view-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
+}
+.pc-body-view-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pc-body-view-tabs::-webkit-scrollbar {
+  display: none;
+}
+.pc-body-view-tabs > * {
+  flex-shrink: 0;
+}
+.pc-body-view-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pc-body-view-copy {
+  justify-self: end;
 }
 .pc-detail-metric {
   min-width: 0;
@@ -4057,6 +4103,126 @@ textarea:focus {
 .pc-detail-vsplit-handle:hover::before,
 .pc-detail-vsplit-handle:active::before {
   background: rgba(15, 118, 110, 0.7);
+}
+
+.pc-sse-list,
+.pc-sse-chat {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--pc-border-soft);
+  background: var(--pc-surface-0, #fff);
+}
+.pc-sse-list-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  border-bottom: 1px solid var(--pc-border-soft);
+}
+.pc-sse-list-row:last-child {
+  border-bottom: 0;
+}
+.pc-sse-list-index {
+  padding: 9px 6px;
+  border-right: 1px solid var(--pc-border-soft);
+  color: var(--pc-faint);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pc-sse-list-content {
+  min-width: 0;
+  padding: 7px 9px 9px;
+}
+.pc-sse-event-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 4px;
+  color: var(--pc-faint);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+}
+.pc-sse-event-meta span:first-child {
+  color: var(--pc-text);
+  font-weight: 700;
+}
+.pc-sse-list-content pre {
+  margin: 0;
+  color: var(--pc-text);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pc-sse-chat {
+  padding: 10px;
+}
+.pc-sse-chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pc-sse-chat-row:last-child {
+  margin-bottom: 0;
+}
+.pc-sse-chat-row.is-user {
+  flex-direction: row-reverse;
+}
+.pc-sse-chat-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--pc-border);
+  border-radius: 50%;
+  background: var(--pc-surface-2, #f4f5f7);
+  color: var(--pc-text);
+  font-size: 9px;
+  font-weight: 700;
+}
+.pc-sse-chat-main {
+  max-width: calc(100% - 42px);
+  min-width: 0;
+}
+.pc-sse-chat-row.is-user .pc-sse-event-meta {
+  justify-content: flex-end;
+}
+.pc-sse-chat-bubble {
+  padding: 7px 9px;
+  border: 1px solid var(--pc-border-soft);
+  border-radius: 6px;
+  background: var(--pc-surface-1, #fafbfc);
+  color: var(--pc-text);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pc-sse-chat-row.is-user .pc-sse-chat-bubble {
+  border-color: rgba(15, 118, 110, 0.28);
+  background: rgba(15, 118, 110, 0.08);
+}
+
+@container (max-width: 520px) {
+  .pc-detail-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 7px;
+  }
+  .pc-detail-metric:nth-child(4) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .pc-detail-metric:nth-child(n + 4) {
+    padding-top: 7px;
+    border-top: 1px solid var(--pc-border-soft);
+  }
 }
 
 /* 抓包检查器：固定缩略图 + 点击放大 */

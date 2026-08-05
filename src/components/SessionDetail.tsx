@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, memo } from "
 import { Copy, FileDown, Check } from "lucide-react";
 import type { HeaderPair, SessionDetail } from "../types";
 import { writeClipboard } from "../lib/clipboard";
+import { CodeTextEditor } from "./workspace/CodeTextEditor";
 
 type ReqPaneTab = "headers" | "body" | "cookies" | "raw";
 type ResPaneTab = "headers" | "body" | "timing" | "raw";
-type BodyView = "json" | "raw" | "hex" | "preview";
+type BodyView = "json" | "list" | "chat" | "raw" | "hex" | "preview";
 type ImageDimensions = { width: number; height: number };
 
 const DETAIL_SPLIT_KEY = "pulsecap.detail.vsplit.topRatio.v1";
+const REQUEST_TAB_KEY = "pulsecap.detail.requestTab.v1";
+const RESPONSE_TAB_KEY = "pulsecap.detail.responseTab.v1";
 const DETAIL_SPLIT_DEFAULT = 0.46;
 const DETAIL_SPLIT_MIN = 0.22;
 const DETAIL_SPLIT_MAX = 0.78;
@@ -29,14 +32,35 @@ function clampRatio(value: number) {
   return Math.min(DETAIL_SPLIT_MAX, Math.max(DETAIL_SPLIT_MIN, value));
 }
 
+function loadPaneTab<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key) as T | null;
+    return saved && allowed.includes(saved) ? saved : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePaneTab(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
 export const SessionDetailView = memo(function SessionDetailView(props: {
   detail: SessionDetail | null;
   onCopyCurl: () => void;
   onExportOne: () => void;
 }) {
   const d = props.detail;
-  const [reqTab, setReqTab] = useState<ReqPaneTab>("headers");
-  const [resTab, setResTab] = useState<ResPaneTab>("body");
+  const [reqTab, setReqTab] = useState<ReqPaneTab>(() =>
+    loadPaneTab(REQUEST_TAB_KEY, ["headers", "body", "cookies", "raw"] as const, "headers"),
+  );
+  const [resTab, setResTab] = useState<ResPaneTab>(() =>
+    loadPaneTab(RESPONSE_TAB_KEY, ["headers", "body", "timing", "raw"] as const, "body"),
+  );
   const splitRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const [topRatio, setTopRatio] = useState(() => {
@@ -48,18 +72,6 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
     if (!d) return [] as HeaderPair[];
     return (d.req_headers || []).filter((h) => h.name.toLowerCase() === "cookie");
   }, [d]);
-
-  useEffect(() => {
-    // 切换会话时：请求默认头；响应优先体（图片/有正文时方便直接看）
-    if (!d) return;
-    setReqTab("headers");
-    const resCt = pickContentType(d.res_headers);
-    const imageLike =
-      /^image\//.test(resCt) ||
-      !!d.res_body_b64 ||
-      /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(d.path || d.url || "");
-    setResTab(d.error && !imageLike ? "headers" : "body");
-  }, [d?.id]);
 
   useEffect(() => {
     const onMove = (event: MouseEvent) => {
@@ -188,7 +200,10 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
               ).map(([key, label]) => (
                 <button
                   key={key}
-                  onClick={() => setReqTab(key)}
+                  onClick={() => {
+                    setReqTab(key);
+                    savePaneTab(REQUEST_TAB_KEY, key);
+                  }}
                   className={`pc-tab ${reqTab === key ? "pc-tab-active" : ""}`}
                 >
                   {label}
@@ -248,7 +263,10 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
               ).map(([key, label]) => (
                 <button
                   key={key}
-                  onClick={() => setResTab(key)}
+                  onClick={() => {
+                    setResTab(key);
+                    savePaneTab(RESPONSE_TAB_KEY, key);
+                  }}
                   className={`pc-tab ${resTab === key ? "pc-tab-active" : ""}`}
                 >
                   {label}
@@ -348,7 +366,6 @@ function HeaderTable(props: { headers: HeaderPair[] }) {
 }
 
 const PRETTY_MAX_CHARS = 300_000;
-const HIGHLIGHT_MAX_CHARS = 8_000;
 
 function tryPretty(text?: string | null) {
   if (!text) return null;
@@ -440,43 +457,6 @@ function toHexDump(bytes?: number[] | null, text?: string | null) {
   return lines.join("\n");
 }
 
-/** 轻量 JSON 语法高亮（安全转义） */
-function highlightJson(src: string): string {
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  // 超大正文跳过高亮，避免点击详情时主线程卡死
-  if (src.length > HIGHLIGHT_MAX_CHARS) {
-    const cut = src.slice(0, HIGHLIGHT_MAX_CHARS);
-    return `${esc(cut)}\n… 内容过大，已关闭语法高亮（仅显示前 ${HIGHLIGHT_MAX_CHARS / 1000}K 字符）`;
-  }
-  // tokenize roughly: strings, numbers, literals, punctuation
-  const re =
-    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],]/g;
-  let out = "";
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) {
-    out += esc(src.slice(last, m.index));
-    const [full, str, colon, lit] = m;
-    if (str != null) {
-      if (colon) {
-        out += `<span class="jk">${esc(str)}</span>${esc(colon)}`;
-      } else {
-        out += `<span class="js">${esc(str)}</span>`;
-      }
-    } else if (lit != null) {
-      out += `<span class="jl">${esc(full)}</span>`;
-    } else if (/^-?\d/.test(full)) {
-      out += `<span class="jn">${esc(full)}</span>`;
-    } else {
-      out += `<span class="jp">${esc(full)}</span>`;
-    }
-    last = m.index + full.length;
-  }
-  out += esc(src.slice(last));
-  return out;
-}
-
 async function copyToClipboard(text: string) {
   await writeClipboard(text);
 }
@@ -506,7 +486,7 @@ function CopyBtn(props: { text: string }) {
 
 function CodePane(props: { title?: string; text: string; json?: boolean }) {
   const pretty = props.json ? tryPretty(props.text) || props.text : props.text;
-  const useHl = props.json && isJsonLike(pretty);
+  const useJson = props.json && isJsonLike(pretty);
   return (
     <div className="space-y-1 min-h-0">
       {props.title ? (
@@ -517,45 +497,19 @@ function CodePane(props: { title?: string; text: string; json?: boolean }) {
           </div>
         </div>
       ) : null}
-      <EditableCode text={pretty} highlight={useHl} />
+      <EditableCode text={pretty} json={useJson} />
     </div>
   );
 }
 
 /**
  * 可点选/复制的代码区。
- * 默认用 textarea 纯文本，避免 JSON 高亮拆成海量 span 导致拖选卡顿。
- * 仅小体积内容才启用语法高亮。
+ * JSON 统一由 CodeMirror 管理选区，避免全选后方向键把选区扩展到页面其他区域。
+ * 非 JSON 文本使用 textarea，选区同样被控件自身限制。
  */
-function EditableCode(props: { text: string; highlight?: boolean }) {
+function EditableCode(props: { text: string; json?: boolean }) {
   const areaRef = useRef<HTMLTextAreaElement>(null);
-  const preRef = useRef<HTMLPreElement>(null);
   const [focused, setFocused] = useState(false);
-
-  // 高亮会生成大量 DOM 节点，拖选时布局/命中测试很贵；超过阈值直接纯文本
-  const canHighlight =
-    !!props.highlight &&
-    props.text.length > 0 &&
-    props.text.length <= HIGHLIGHT_MAX_CHARS;
-
-  const highlighted = useMemo(() => {
-    if (!canHighlight) return "";
-    return highlightJson(props.text);
-  }, [canHighlight, props.text]);
-
-  const onKeyDownPre = (e: KeyboardEvent<HTMLPreElement>) => {
-    const meta = e.metaKey || e.ctrlKey;
-    if (meta && (e.key === "a" || e.key === "A")) {
-      e.preventDefault();
-      const sel = window.getSelection();
-      const range = document.createRange();
-      if (preRef.current) {
-        range.selectNodeContents(preRef.current);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-    }
-  };
 
   const onKeyDownArea = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const meta = e.metaKey || e.ctrlKey;
@@ -567,15 +521,15 @@ function EditableCode(props: { text: string; highlight?: boolean }) {
 
   return (
     <div className={`pc-code-box flex-1 min-h-0 ${focused ? "pc-code-box-focus" : ""}`}>
-      {canHighlight ? (
-        <pre
-          ref={preRef}
-          className="pc-code-pre pc-json"
-          tabIndex={0}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={onKeyDownPre}
-          dangerouslySetInnerHTML={{ __html: highlighted }}
+      {props.json ? (
+        <CodeTextEditor
+          value={props.text}
+          onChange={() => {
+            /* readOnly */
+          }}
+          language="json"
+          ariaLabel="JSON 响应体"
+          readOnly
         />
       ) : (
         <textarea
@@ -699,6 +653,173 @@ function normalizeImageMime(ct: string, sniffed: string | null): string {
   return "application/octet-stream";
 }
 
+interface SseEvent {
+  index: number;
+  event: string;
+  id: string;
+  retry: string;
+  data: string;
+  comments: string[];
+}
+
+interface ChatMessage {
+  role: "user" | "assistant" | "system" | "event";
+  content: string;
+  extracted: boolean;
+}
+
+function parseSseEvents(text?: string | null): SseEvent[] {
+  if (!text) return [];
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const frames = normalized.split(/\n{2,}/);
+  const events: SseEvent[] = [];
+
+  for (const frame of frames) {
+    if (!frame.trim()) continue;
+    const data: string[] = [];
+    const comments: string[] = [];
+    let event = "message";
+    let id = "";
+    let retry = "";
+    let recognized = false;
+
+    for (const line of frame.split("\n")) {
+      if (line.startsWith(":")) {
+        comments.push(line.slice(1).trimStart());
+        recognized = true;
+        continue;
+      }
+      const colon = line.indexOf(":");
+      const field = colon >= 0 ? line.slice(0, colon) : line;
+      let value = colon >= 0 ? line.slice(colon + 1) : "";
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "data") {
+        data.push(value);
+        recognized = true;
+      } else if (field === "event") {
+        event = value || "message";
+        recognized = true;
+      } else if (field === "id") {
+        id = value;
+        recognized = true;
+      } else if (field === "retry") {
+        retry = value;
+        recognized = true;
+      }
+    }
+
+    if (!recognized) {
+      data.push(frame);
+    }
+    events.push({
+      index: events.length + 1,
+      event,
+      id,
+      retry,
+      data: data.join("\n"),
+      comments,
+    });
+  }
+  return events;
+}
+
+function firstString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+function toChatMessage(event: SseEvent): ChatMessage {
+  const fallback = tryPretty(event.data) || event.data || event.comments.join("\n") || event.event;
+  try {
+    const payload = JSON.parse(event.data) as Record<string, any>;
+    const choice = Array.isArray(payload.choices) ? payload.choices[0] : undefined;
+    const message = payload.message && typeof payload.message === "object" ? payload.message : undefined;
+    const delta = payload.delta && typeof payload.delta === "object"
+      ? payload.delta
+      : choice?.delta && typeof choice.delta === "object"
+        ? choice.delta
+        : undefined;
+    const rawRole = firstString(payload.role, message?.role, delta?.role, choice?.message?.role).toLowerCase();
+    const role: ChatMessage["role"] =
+      rawRole === "user" || rawRole === "assistant" || rawRole === "system"
+        ? rawRole
+        : "event";
+    const content = firstString(
+      payload.content,
+      payload.text,
+      payload.answer,
+      message?.content,
+      message?.text,
+      delta?.content,
+      delta?.text,
+      choice?.text,
+      choice?.message?.content,
+    );
+    return { role, content: content || fallback, extracted: !!content };
+  } catch {
+    return { role: "event", content: fallback, extracted: false };
+  }
+}
+
+function SseList(props: { events: SseEvent[] }) {
+  return (
+    <div className="pc-sse-list">
+      {props.events.map((event) => {
+        const content = tryPretty(event.data) || event.data || event.comments.join("\n");
+        return (
+          <div key={event.index} className="pc-sse-list-row">
+            <div className="pc-sse-list-index">{event.index}</div>
+            <div className="pc-sse-list-content">
+              <div className="pc-sse-event-meta">
+                <span>{event.event}</span>
+                {event.id ? <span>id: {event.id}</span> : null}
+                {event.retry ? <span>retry: {event.retry}</span> : null}
+              </div>
+              <pre>{content || "(空事件)"}</pre>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SseChat(props: { events: SseEvent[] }) {
+  return (
+    <div className="pc-sse-chat">
+      {props.events.map((event) => {
+        const message = toChatMessage(event);
+        const isUser = message.role === "user";
+        const avatar = isUser ? "我" : message.role === "assistant" ? "AI" : message.role === "system" ? "系" : "事";
+        return (
+          <div key={event.index} className={`pc-sse-chat-row ${isUser ? "is-user" : ""}`}>
+            <div className="pc-sse-chat-avatar">{avatar}</div>
+            <div className="pc-sse-chat-main">
+              <div className="pc-sse-event-meta">
+                <span>{message.role === "event" ? event.event : message.role}</span>
+                <span>#{event.index}</span>
+              </div>
+              <div className="pc-sse-chat-bubble">{message.content || "(空事件)"}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ssePreview(events: SseEvent[]): string {
+  const messages = events.map(toChatMessage);
+  const extracted = messages.filter((message) => message.extracted).map((message) => message.content);
+  if (extracted.length) return extracted.join("");
+  return events
+    .map((event) => tryPretty(event.data) || event.data || event.comments.join("\n"))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 function BodyBlock(props: {
   text?: string | null;
   truncated?: boolean;
@@ -716,6 +837,8 @@ function BodyBlock(props: {
   const pathLooksImage = /\.(png|jpe?g|gif|webp|bmp|svg|ico|img|avif|jfif)(\?|#|$)/i.test(props.urlHint || "");
   const sniffed = useMemo(() => sniffImageMimeFromB64(props.b64), [props.b64]);
   const ct = ctRaw || sniffed || "";
+  const isSse = ct === "text/event-stream";
+  const sseEvents = useMemo(() => parseSseEvents(props.text), [props.text]);
   const canJson = !sniffed && !headerLooksImage && isJsonLike(props.text);
   const hasBin = !!props.b64;
   // 文本里也可能塞了 dataURL / 极少数代理把图片当 latin1 塞进 text
@@ -746,13 +869,15 @@ function BodyBlock(props: {
     !!sniffed ||
     (!!textLooksImage &&
       (textLooksImage.startsWith("data:image") || textLooksImage === "binary-in-text"));
-  const defaultView: BodyView = canJson
-    ? "json"
-    : isImage
-      ? "preview"
-      : binary
-        ? "hex"
-        : "raw";
+  const defaultView: BodyView = isSse
+    ? "list"
+    : canJson
+      ? "json"
+      : isImage
+        ? "preview"
+        : binary
+          ? "hex"
+          : "raw";
   const [view, setView] = useState<BodyView>(defaultView);
   useEffect(() => {
     setView(defaultView);
@@ -856,6 +981,8 @@ function BodyBlock(props: {
   // 文本类视图按需计算并限长，避免超大正文一次性进 DOM
   const current = useMemo(() => {
     if (view === "json") return tryPretty(props.text) || props.text || "";
+    if (view === "preview" && isSse) return ssePreview(sseEvents);
+    if (view === "list" || view === "chat") return props.text || "";
     if (view === "hex") return toHexDump(hexBytes, props.text);
     if (view === "raw") {
       const raw = props.text || "";
@@ -864,7 +991,7 @@ function BodyBlock(props: {
     }
     return "";
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, props.text, hexBytes, hasBin]);
+  }, [view, props.text, hexBytes, hasBin, isSse, sseEvents]);
 
   if (!props.text && !hasBin) {
     if (!props.empty) return <div className="flex-1 min-h-0" />;
@@ -876,22 +1003,26 @@ function BodyBlock(props: {
     );
   }
 
-  const views: BodyView[] = isImage
-    ? ["preview", "hex", "raw"]
-    : canJson
-      ? ["json", "raw", "hex"]
-      : binary
-        ? ["hex", "raw"]
-        : ["raw", "hex"];
+  const views: BodyView[] = isSse
+    ? ["list", "chat", "preview", "raw", "hex"]
+    : isImage
+      ? ["preview", "hex", "raw"]
+      : canJson
+        ? ["json", "raw", "hex"]
+        : binary
+          ? ["hex", "raw"]
+          : ["raw", "hex"];
 
   const rawTooLong = view === "raw" && (props.text?.length || 0) > RAW_MAX_CHARS;
   const hexTruncated =
     view === "hex" && !!props.b64 && (props.b64.length * 3) / 4 > HEX_MAX_BYTES;
   const label: Record<BodyView, string> = {
     json: "JSON",
+    list: "List",
+    chat: "Chat",
     raw: "Raw",
     hex: "Hex",
-    preview: "预览",
+    preview: isSse ? "Preview" : "预览",
   };
 
   return (
@@ -902,22 +1033,24 @@ function BodyBlock(props: {
         </div>
       ) : null}
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        {views.map((v) => (
-          <button
-            key={v}
-            className={`pc-proto-chip ${view === v ? "pc-proto-chip-active" : ""}`}
-            onClick={() => setView(v)}
-          >
-            {label[v]}
-          </button>
-        ))}
-        <span className="text-2xs text-ink-dim tabular-nums ml-1">
+      <div className="pc-body-view-toolbar shrink-0">
+        <div className="pc-body-view-tabs">
+          {views.map((v) => (
+            <button
+              key={v}
+              className={`pc-proto-chip ${view === v ? "pc-proto-chip-active" : ""}`}
+              onClick={() => setView(v)}
+            >
+              {label[v]}
+            </button>
+          ))}
+        </div>
+        <span className="pc-body-view-meta text-2xs text-ink-dim tabular-nums">
           {ct || "—"}
           {props.size ? ` · ${formatBytes(props.size)}` : ""}
         </span>
-        {view !== "preview" ? (
-          <div className="ml-auto">
+        {view !== "preview" || isSse ? (
+          <div className="pc-body-view-copy">
             <CopyBtn text={current} />
           </div>
         ) : null}
@@ -939,7 +1072,13 @@ function BodyBlock(props: {
       ) : null}
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {view === "preview" ? (
+        {isSse && view === "list" ? (
+          <SseList events={sseEvents} />
+        ) : isSse && view === "chat" ? (
+          <SseChat events={sseEvents} />
+        ) : isSse && view === "preview" ? (
+          <EditableCode text={current} />
+        ) : view === "preview" ? (
           <div className="pc-img-preview-panel">
             {isImage && imgUrl && isTinyImage ? (
               <div className="pc-img-thumb pc-img-tiny" role="status">
@@ -1064,7 +1203,10 @@ function BodyBlock(props: {
             ) : null}
           </div>
         ) : (
-          <EditableCode text={current} highlight={view === "json" && canJson && current.length <= HIGHLIGHT_MAX_CHARS} />
+          <EditableCode
+            text={current}
+            json={view === "json" && canJson}
+          />
         )}
       </div>
     </div>

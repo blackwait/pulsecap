@@ -911,6 +911,8 @@ export default function App() {
             />
             <div className="pc-capture-list-pane">
               <SplitPane
+                initialRightRatio={0.32}
+                storageKey="pulsecap.split.rightPx.v3"
                 left={
                   <SessionList
                     sessions={filtered}

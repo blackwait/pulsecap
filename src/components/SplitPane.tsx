@@ -16,7 +16,7 @@ export function SplitPane(props: {
 
   const minLeft = props.minLeft ?? 320;
   const minRight = props.minRight ?? 300;
-  const key = props.storageKey ?? "pulsecap.split.rightPx.v2";
+  const key = props.storageKey ?? "pulsecap.split.rightPx.v3";
 
   useEffect(() => {
     const el = containerRef.current;
@@ -35,7 +35,7 @@ export function SplitPane(props: {
       apply(saved);
       return;
     }
-    const ratio = props.initialRightRatio ?? 0.38;
+    const ratio = props.initialRightRatio ?? 0.32;
     const total = el?.clientWidth || 1200;
     apply(Math.round(total * ratio));
   }, [key, minLeft, minRight, props.initialRightRatio]);
@@ -82,7 +82,7 @@ export function SplitPane(props: {
     return () => window.removeEventListener("resize", onResize);
   }, [onResize]);
 
-  const width = rightPx ?? Math.round((typeof window !== "undefined" ? window.innerWidth : 1200) * 0.38);
+  const width = rightPx ?? Math.round((typeof window !== "undefined" ? window.innerWidth : 1200) * 0.32);
 
   return (
     <div ref={containerRef} className="pc-split-root">

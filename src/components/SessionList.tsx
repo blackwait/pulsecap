@@ -14,6 +14,7 @@ import {
 
 const ROW_HEIGHT = 28;
 const OVERSCAN = 14;
+type SortDirection = "asc" | "desc";
 
 function statusClass(status?: number | null) {
   if (!status) return "text-ink-faint";
@@ -58,6 +59,54 @@ function timeLabel(ts: number) {
   }
 }
 
+function sortValue(session: SessionSummary, key: ColumnKey): string | number | null | undefined {
+  switch (key) {
+    case "index":
+      return session.index;
+    case "method":
+      return session.method.toUpperCase();
+    case "status":
+      return session.status;
+    case "host":
+      return session.host;
+    case "path":
+      return session.path || "/";
+    case "process":
+      return session.process_name;
+    case "remote":
+      return session.remote_ip;
+    case "time":
+      return session.timings.total_ms;
+    case "size":
+      return session.res_size || session.req_size;
+    case "source":
+      return sourceLabel(session.source);
+    case "at":
+      return session.started_at;
+  }
+}
+
+function compareSortValues(
+  left: string | number | null | undefined,
+  right: string | number | null | undefined,
+  direction: SortDirection,
+) {
+  const leftEmpty = left == null || left === "";
+  const rightEmpty = right == null || right === "";
+  if (leftEmpty || rightEmpty) {
+    if (leftEmpty && rightEmpty) return 0;
+    return leftEmpty ? 1 : -1;
+  }
+  const compared =
+    typeof left === "number" && typeof right === "number"
+      ? left - right
+      : String(left).localeCompare(String(right), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+  return compared * (direction === "asc" ? 1 : -1);
+}
+
 export function SessionList(props: {
   sessions: SessionSummary[];
   selectedId?: string | null;
@@ -72,7 +121,10 @@ export function SessionList(props: {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
   const stickToBottom = useRef(true);
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const [sort, setSort] = useState<{ key: ColumnKey; direction: SortDirection }>({
+    key: "index",
+    direction: "asc",
+  });
   const [cols] = useState<ColumnKey[]>(() => loadVisibleColumns());
   const [widths, setWidths] = useState<Partial<Record<ColumnKey, number>>>(() => loadColumnWidths());
   const [ctxMenu, setCtxMenu] = useState<{
@@ -92,9 +144,16 @@ export function SessionList(props: {
     [visibleCols, widths],
   );
   const sortedSessions = useMemo(() => {
-    const direction = sortDirection === "asc" ? 1 : -1;
-    return [...props.sessions].sort((left, right) => (left.index - right.index) * direction);
-  }, [props.sessions, sortDirection]);
+    return [...props.sessions].sort((left, right) => {
+      const compared = compareSortValues(
+        sortValue(left, sort.key),
+        sortValue(right, sort.key),
+        sort.direction,
+      );
+      if (compared !== 0) return compared;
+      return left.index - right.index;
+    });
+  }, [props.sessions, sort]);
 
   useEffect(() => {
     const el = parentRef.current;
@@ -107,12 +166,13 @@ export function SessionList(props: {
 
   useEffect(() => {
     if (!props.autoScroll) return;
+    if (sort.key !== "index") return;
     const el = parentRef.current;
     if (!el) return;
     if (stickToBottom.current) {
-      el.scrollTop = sortDirection === "desc" ? 0 : el.scrollHeight;
+      el.scrollTop = sort.direction === "desc" ? 0 : el.scrollHeight;
     }
-  }, [props.sessions.length, props.autoScroll, sortDirection]);
+  }, [props.sessions.length, props.autoScroll, sort]);
 
   useEffect(() => {
     const onMove = (e: globalThis.MouseEvent) => {
@@ -169,9 +229,13 @@ export function SessionList(props: {
     props.onSelect(id);
   };
 
-  const toggleSortDirection = () => {
+  const toggleSort = (key: ColumnKey) => {
     stickToBottom.current = true;
-    setSortDirection((current) => current === "asc" ? "desc" : "asc");
+    setSort((current) => ({
+      key,
+      direction:
+        current.key === key && current.direction === "asc" ? "desc" : "asc",
+    }));
   };
 
   const renderCell = (key: ColumnKey, s: SessionSummary) => {
@@ -461,9 +525,11 @@ export function SessionList(props: {
           onScroll={(e) => {
             const el = e.currentTarget;
             setScrollTop(el.scrollTop);
-            stickToBottom.current = sortDirection === "desc"
-              ? el.scrollTop < 48
-              : el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            stickToBottom.current = sort.key === "index" && (
+              sort.direction === "desc"
+                ? el.scrollTop < 48
+                : el.scrollHeight - el.scrollTop - el.clientHeight < 48
+            );
           }}
         >
           {/* sticky header inside scroll so column resize aligns with body */}
@@ -478,20 +544,26 @@ export function SessionList(props: {
                   key={key}
                   className="pc-session-header-cell relative px-1.5 flex items-center select-none"
                 >
-                  {key === "index" ? (
-                    <button
-                      type="button"
-                      className="pc-session-sort-button"
-                      onClick={toggleSortDirection}
-                      title={sortDirection === "asc" ? "切换为倒序" : "切换为正序"}
-                      aria-label={`序号${sortDirection === "asc" ? "正序" : "倒序"}，点击切换`}
-                    >
-                      <span>{def.label}</span>
-                      {sortDirection === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}
-                    </button>
-                  ) : (
+                  <button
+                    type="button"
+                    className={`pc-session-sort-button ${sort.key === key ? "is-active" : ""}`}
+                    onClick={() => toggleSort(key)}
+                    title={
+                      sort.key === key && sort.direction === "asc"
+                        ? `${def.label}切换为倒序`
+                        : `${def.label}按升序排列`
+                    }
+                    aria-label={`${def.label}${
+                      sort.key === key
+                        ? sort.direction === "asc" ? "升序" : "倒序"
+                        : "未排序"
+                    }，点击排序`}
+                  >
                     <span className="truncate">{def.label}</span>
-                  )}
+                    <span className={`pc-session-sort-icon ${sort.key === key ? "" : "is-hidden"}`}>
+                      {sort.direction === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}
+                    </span>
+                  </button>
                   <div
                     className="pc-col-resizer"
                     onMouseDown={(e) => beginResize(e, key)}
