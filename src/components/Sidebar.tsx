@@ -6,7 +6,6 @@ import {
   Route,
   Settings,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import type { NavKey } from "../types";
 
@@ -97,11 +96,6 @@ export function Sidebar(props: {
           ))}
         </NavGroup>
       </nav>
-
-      <div className="pc-dock-foot">
-        <Sparkles size={14} />
-        <span>Ivory Workbench</span>
-      </div>
     </aside>
   );
 }

@@ -7,10 +7,15 @@ export type NavKey =
   | "settings";
 
 export type TrafficSource = "local" | "android" | "unknown";
+export type ResponseBodyKind = "json" | "text" | "html" | "image" | "media" | "binary";
 
 export interface HeaderPair {
   name: string;
   value: string;
+  /** 文档用类型（string/number/...），发请求不用 */
+  value_type?: string;
+  /** Header 说明/备注，发请求不用 */
+  description?: string;
 }
 
 export interface SessionTimings {
@@ -31,11 +36,19 @@ export interface SessionSummary {
   path: string;
   status?: number | null;
   protocol: string;
+  /** 实际 HTTP 版本，例如 HTTP/1.1、HTTP/2 */
+  http_version?: string | null;
+  /** 请求是否为 WebSocket Upgrade 握手 */
+  is_websocket?: boolean;
   source: TrafficSource;
   remote_ip?: string | null;
   process_name?: string | null;
   req_size: number;
   res_size: number;
+  /** 标准化后的响应 Content-Type（不含 charset 等参数） */
+  res_content_type?: string | null;
+  /** 后端基于响应文件特征、Content-Type 和字节内容判定的正文类型 */
+  res_body_kind?: ResponseBodyKind | null;
   started_at: number;
   ended_at?: number | null;
   error?: string | null;

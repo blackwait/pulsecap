@@ -433,6 +433,7 @@ fn parse_openapi(content: &str) -> anyhow::Result<ImportBundle> {
                     Some("header") => api.headers.push(HeaderPair {
                         name: name.into(),
                         value: parameter_value,
+                        ..Default::default()
                     }),
                     _ => {}
                 }
@@ -689,13 +690,17 @@ fn parse_curl(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle
                 let option = tokens[index].clone();
                 index += 1;
                 let value = required_curl_value(&tokens, index, &option)?;
-                let (name, value) = value
-                    .split_once(':')
-                    .ok_or_else(|| anyhow::anyhow!("cURL Header 缺少冒号: {value}"))?;
+                // cURL 用末尾分号表示无值 Header：-H "X-Custom-Header;"
+                // 实际发送的是 "X-Custom-Header:"，不能把分号保存进 Header 名称。
+                let (name, value) = value.split_once(':').unwrap_or_else(|| {
+                    let name = value.trim().strip_suffix(';').unwrap_or(value.trim());
+                    (name, "")
+                });
                 anyhow::ensure!(!name.trim().is_empty(), "cURL Header 名称为空");
                 headers.push(HeaderPair {
                     name: name.trim().into(),
                     value: value.trim().into(),
+                    ..Default::default()
                 });
             }
             "-d" | "--data" | "--data-ascii" => {
@@ -1087,6 +1092,7 @@ fn ensure_header(headers: &mut Vec<HeaderPair>, name: &str, value: &str) {
         headers.push(HeaderPair {
             name: name.into(),
             value: value.into(),
+            ..Default::default()
         });
     }
 }
@@ -1174,6 +1180,8 @@ fn postman_headers(value: Option<&Value>) -> Vec<HeaderPair> {
             Some(HeaderPair {
                 name: str_field(item, "key")?.into(),
                 value: scalar_string(item.get("value")).unwrap_or_default(),
+                value_type: scalar_string(item.get("valueType")).unwrap_or_default(),
+                description: scalar_string(item.get("description")).unwrap_or_default(),
             })
         })
         .collect()
@@ -1736,6 +1744,7 @@ fn openapi_response_schema(
                         Some(HeaderPair {
                             name: name.clone(),
                             value,
+                            ..Default::default()
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1798,6 +1807,7 @@ fn openapi_response_schema(
                 response_headers.push(HeaderPair {
                     name: "Content-Type".into(),
                     value: content_type.clone(),
+                    ..Default::default()
                 });
                 examples.push(ApiExample {
                     id: uid(),
@@ -2164,6 +2174,7 @@ fn headers_from_name_value(value: Option<&Value>, excluded: &[&str]) -> Vec<Head
             Some(HeaderPair {
                 name: name.into(),
                 value: scalar_string(item.get("value")).unwrap_or_default(),
+                ..Default::default()
             })
         })
         .collect()
@@ -2192,24 +2203,45 @@ fn shell_tokens(input: &str) -> anyhow::Result<Vec<String>> {
     let mut current = String::new();
     let mut quote = None;
     let mut escaped = false;
-    for character in input.chars() {
+    let mut characters = input.chars().peekable();
+    while let Some(character) = characters.next() {
         if escaped {
             current.push(character);
             escaped = false;
             continue;
         }
         if character == '\\' && quote != Some('\'') {
+            if characters.next_if_eq(&'\n').is_some() {
+                continue;
+            }
+            if characters.next_if_eq(&'\r').is_some() {
+                characters.next_if_eq(&'\n');
+                continue;
+            }
             escaped = true;
             continue;
         }
+        if quote.is_some()
+            && matches!(character, '\n' | '\r')
+            && curl_quote_can_end_at_line_end(&characters)
+        {
+            quote = None;
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            if character == '\r' {
+                characters.next_if_eq(&'\n');
+            }
+            continue;
+        }
         if let Some(active) = quote {
-            if character == active {
+            if curl_quote_closes(active, character) {
                 quote = None
             } else {
                 current.push(character)
             }
-        } else if character == '\'' || character == '"' {
-            quote = Some(character);
+        } else if let Some(active) = curl_quote_kind(character) {
+            quote = Some(active);
         } else if character.is_whitespace() {
             if !current.is_empty() {
                 tokens.push(std::mem::take(&mut current));
@@ -2218,9 +2250,7 @@ fn shell_tokens(input: &str) -> anyhow::Result<Vec<String>> {
             current.push(character);
         }
     }
-    if quote.is_some() {
-        anyhow::bail!("cURL 包含未闭合引号");
-    }
+    // 浏览器复制的 cURL 偶尔会丢失最后一个引号；此时参数边界已经由命令结束确定。
     if escaped {
         current.push('\\');
     }
@@ -2228,6 +2258,33 @@ fn shell_tokens(input: &str) -> anyhow::Result<Vec<String>> {
         tokens.push(current);
     }
     Ok(tokens)
+}
+
+fn curl_quote_kind(character: char) -> Option<char> {
+    match character {
+        '\'' | '‘' | '’' => Some('\''),
+        '"' | '“' | '”' => Some('"'),
+        _ => None,
+    }
+}
+
+fn curl_quote_closes(active: char, character: char) -> bool {
+    match active {
+        '\'' => matches!(character, '\'' | '’'),
+        '"' => matches!(character, '"' | '”'),
+        _ => false,
+    }
+}
+
+fn curl_quote_can_end_at_line_end(characters: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut lookahead = characters.clone();
+    while let Some(character) = lookahead.next() {
+        if character.is_whitespace() {
+            continue;
+        }
+        return character == '-';
+    }
+    true
 }
 
 fn parse_json_or_yaml(content: &str) -> anyhow::Result<Value> {
@@ -2375,7 +2432,16 @@ fn postman_request_export(api: &ApiItem) -> Value {
     let headers = api
         .headers
         .iter()
-        .map(|header| json!({ "key": header.name, "value": header.value, "type": "text" }))
+        .map(|header| {
+            let mut item = json!({ "key": header.name, "value": header.value, "type": "text" });
+            if !header.description.is_empty() {
+                item["description"] = json!(header.description);
+            }
+            if !header.value_type.is_empty() {
+                item["valueType"] = json!(header.value_type);
+            }
+            item
+        })
         .collect::<Vec<_>>();
     let query = api
         .query
@@ -2420,11 +2486,20 @@ fn postman_response_export(example: &ApiExample, request: &Value) -> Value {
         "status": status,
         "code": example.status,
         "_postman_previewlanguage": "json",
-        "header": example.headers.iter().map(|header| json!({
-            "key": header.name,
-            "value": header.value,
-            "type": "text"
-        })).collect::<Vec<_>>(),
+        "header": example.headers.iter().map(|header| {
+            let mut item = json!({
+                "key": header.name,
+                "value": header.value,
+                "type": "text"
+            });
+            if !header.description.is_empty() {
+                item["description"] = json!(header.description);
+            }
+            if !header.value_type.is_empty() {
+                item["valueType"] = json!(header.value_type);
+            }
+            item
+        }).collect::<Vec<_>>(),
         "cookie": [],
         "body": example.body,
         "_pulsecap_id": example.id,

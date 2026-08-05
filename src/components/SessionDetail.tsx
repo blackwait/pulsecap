@@ -1,42 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, memo } from "react";
 import { Copy, FileDown, Check } from "lucide-react";
 import type { HeaderPair, SessionDetail } from "../types";
 import { writeClipboard } from "../lib/clipboard";
+import { CodeTextEditor } from "./workspace/CodeTextEditor";
 
-type TabKey =
-  | "overview"
-  | "raw"
-  | "req_headers"
-  | "req_body"
-  | "cookies"
-  | "res_headers"
-  | "res_body"
-  | "timing";
+type ReqPaneTab = "headers" | "body" | "cookies" | "raw";
+type ResPaneTab = "headers" | "body" | "timing" | "raw";
+type BodyView = "json" | "list" | "chat" | "raw" | "hex" | "preview";
+type ImageDimensions = { width: number; height: number };
 
-type BodyView = "json" | "raw" | "hex" | "preview";
-
-const TABS: { key: TabKey; label: (d: SessionDetail) => string }[] = [
-  { key: "overview", label: () => "总览" },
-  { key: "raw", label: () => "原始" },
-  {
-    key: "req_headers",
-    label: (d) => `请求头（${d.req_headers?.length ?? 0}）`,
-  },
-  { key: "req_body", label: () => "请求体" },
-  {
-    key: "cookies",
-    label: (d) => {
-      const n = d.req_headers?.filter((h) => h.name.toLowerCase() === "cookie").length ?? 0;
-      return `Cookies（${n}）`;
-    },
-  },
-  {
-    key: "res_headers",
-    label: (d) => `响应头（${d.res_headers?.length ?? 0}）`,
-  },
-  { key: "res_body", label: () => "响应体" },
-  { key: "timing", label: () => "时序" },
-];
+const DETAIL_SPLIT_KEY = "pulsecap.detail.vsplit.topRatio.v1";
+const REQUEST_TAB_KEY = "pulsecap.detail.requestTab.v1";
+const RESPONSE_TAB_KEY = "pulsecap.detail.responseTab.v1";
+const DETAIL_SPLIT_DEFAULT = 0.46;
+const DETAIL_SPLIT_MIN = 0.22;
+const DETAIL_SPLIT_MAX = 0.78;
 
 function statusClass(status?: number | null) {
   if (!status) return "text-ink-faint";
@@ -50,59 +28,116 @@ function formatBytes(n: number) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-export function SessionDetailView(props: {
+function clampRatio(value: number) {
+  return Math.min(DETAIL_SPLIT_MAX, Math.max(DETAIL_SPLIT_MIN, value));
+}
+
+function loadPaneTab<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key) as T | null;
+    return saved && allowed.includes(saved) ? saved : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePaneTab(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+export const SessionDetailView = memo(function SessionDetailView(props: {
   detail: SessionDetail | null;
   onCopyCurl: () => void;
   onExportOne: () => void;
 }) {
-  const [tab, setTab] = useState<TabKey>("overview");
   const d = props.detail;
+  const [reqTab, setReqTab] = useState<ReqPaneTab>(() =>
+    loadPaneTab(REQUEST_TAB_KEY, ["headers", "body", "cookies", "raw"] as const, "headers"),
+  );
+  const [resTab, setResTab] = useState<ResPaneTab>(() =>
+    loadPaneTab(RESPONSE_TAB_KEY, ["headers", "body", "timing", "raw"] as const, "body"),
+  );
+  const splitRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const [topRatio, setTopRatio] = useState(() => {
+    const saved = Number(localStorage.getItem(DETAIL_SPLIT_KEY) || 0);
+    return saved > 0 ? clampRatio(saved) : DETAIL_SPLIT_DEFAULT;
+  });
 
   const cookieHeaders = useMemo(() => {
     if (!d) return [] as HeaderPair[];
     return (d.req_headers || []).filter((h) => h.name.toLowerCase() === "cookie");
   }, [d]);
 
+  useEffect(() => {
+    const onMove = (event: MouseEvent) => {
+      if (!dragging.current || !splitRef.current) return;
+      const rect = splitRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const next = clampRatio((event.clientY - rect.top) / rect.height);
+      setTopRatio(next);
+    };
+    const onUp = () => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      setTopRatio((value) => {
+        localStorage.setItem(DETAIL_SPLIT_KEY, String(value));
+        return value;
+      });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
   if (!d) {
     return (
       <div className="flex-1 min-h-0 pc-empty bg-surface-0">
         <div className="text-sm text-ink-muted">检查器</div>
         <div className="text-sm text-ink-faint">选择一条请求查看详情</div>
-        <div className="text-2xs text-ink-dim">总览 / 原始 / 请求头 / 响应体 / 时序</div>
+        <div className="text-2xs text-ink-dim">上方请求 · 下方响应 · 中间拖动调整</div>
       </div>
     );
   }
 
+  const requestRaw =
+    `${d.method} ${d.path || "/"} ${d.protocol || "HTTP/1.1"}\n` +
+    (d.req_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
+    (d.req_body_text ? `\n\n${d.req_body_text}` : "");
+
+  const responseRaw =
+    `${d.protocol || "HTTP/1.1"} ${d.status ?? ""}\n` +
+    (d.res_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
+    (() => {
+      const ct = pickContentType(d.res_headers);
+      if (looksBinary(ct, d.res_body_text)) {
+        return `\n\n[二进制响应体 · ${ct || "unknown"} · ${formatBytes(d.res_size)}，请切换到响应体预览]`;
+      }
+      if (!d.res_body_text) return "";
+      const body = tryPretty(d.res_body_text) || d.res_body_text;
+      return `\n\n${body.length > RAW_MAX_CHARS ? body.slice(0, RAW_MAX_CHARS) + "\n… 已截断" : body}`;
+    })();
+
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-surface-0">
-      <div className="shrink-0 px-2.5 pt-2 pb-1.5 border-b border-line-soft space-y-1.5">
-        <div className="flex items-start gap-2 min-w-0">
+      <div className="pc-detail-overview">
+        <div className="pc-detail-primary">
           <span
-            className={`mt-0.5 shrink-0 text-micro font-bold font-mono method-${d.method.toUpperCase()}`}
+            className={`pc-detail-method method-${d.method.toUpperCase()}`}
           >
             {d.method}
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-micro font-mono text-ink-primary break-all leading-snug" title={d.url}>
-              {d.url}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-ink-faint">
-              <span className={`font-mono font-semibold ${statusClass(d.status)}`}>
-                {d.status ?? "—"}
-              </span>
-              <Dot />
-              <span className="font-mono tabular-nums">{d.timings.total_ms ?? "—"} ms</span>
-              <Dot />
-              <span className="font-mono">{formatBytes(d.res_size)}</span>
-              {d.error ? (
-                <>
-                  <Dot />
-                  <span className="text-rose-300 truncate max-w-[180px]" title={d.error}>
-                    {d.error}
-                  </span>
-                </>
-              ) : null}
-            </div>
+          <div className="pc-detail-url" title={d.url}>
+            {d.url}
           </div>
           <div className="shrink-0 flex items-center gap-1.5">
             <button onClick={props.onCopyCurl} className="pc-btn-ghost h-6 px-1.5" title="复制 cURL">
@@ -113,141 +148,181 @@ export function SessionDetailView(props: {
             </button>
           </div>
         </div>
-
-        <div className="pc-insp-tabs -mx-2.5">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setTab(t.key)}
-              className={`pc-tab ${tab === t.key ? "pc-tab-active" : ""}`}
-            >
-              {t.label(d)}
-            </button>
-          ))}
+        <div className="pc-detail-summary">
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">状态</span>
+            <span className={`pc-detail-metric-value ${statusClass(d.status)}`}>
+              {d.status ?? "—"}
+            </span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">耗时</span>
+            <span className="pc-detail-metric-value">{d.timings.total_ms ?? "—"} ms</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">响应大小</span>
+            <span className="pc-detail-metric-value">{formatBytes(d.res_size)}</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">请求大小</span>
+            <span className="pc-detail-metric-value">{formatBytes(d.req_size)}</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">服务器 IP</span>
+            <span className="pc-detail-metric-value truncate" title={d.remote_ip || ""}>
+              {d.remote_ip || "—"}
+            </span>
+          </div>
+          {d.error ? (
+            <div className="pc-detail-metric pc-detail-metric-error" title={d.error}>
+              <span className="pc-detail-metric-label">错误</span>
+              <span className="pc-detail-metric-value truncate">{d.error}</span>
+            </div>
+          ) : null}
         </div>
       </div>
 
-      <div
-        className={`flex-1 min-h-0 p-2.5 text-micro flex flex-col ${
-          tab === "req_body" || tab === "res_body" || tab === "raw"
-            ? "overflow-hidden"
-            : "overflow-auto"
-        }`}
-      >
-        {tab === "overview" && (
-          <div className="pc-kv-groups">
-            <section className="pc-kv-group">
-              <div className="pc-kv-group-title">请求</div>
-              <KV k="URL" v={d.url} mono />
-              <KV k="方法" v={d.method} mono />
-              <KV k="协议" v={d.protocol || "—"} mono />
-              <KV k="主机" v={d.host} mono />
-              <KV k="路径" v={d.path || "/"} mono />
-              <KV k="进程" v={d.process_name || "—"} />
-              <KV k="来源" v={d.source} />
-              <KV k="请求大小" v={formatBytes(d.req_size)} mono />
-            </section>
-            <section className="pc-kv-group">
-              <div className="pc-kv-group-title">响应</div>
-              <KV k="状态" v={String(d.status ?? "—")} mono />
-              <KV k="远程 IP" v={d.remote_ip || "—"} mono />
-              <KV k="响应大小" v={formatBytes(d.res_size)} mono />
-              <KV k="总耗时" v={ms(d.timings.total_ms)} mono />
-              {d.error ? <KV k="错误" v={d.error} /> : null}
-            </section>
-          </div>
-        )}
-
-        {tab === "raw" && (
-          <div className="space-y-3 flex-1 min-h-0 flex flex-col">
-            <CodePane
-              title="Request"
-              text={
-                `${d.method} ${d.path || "/"} ${d.protocol || "HTTP/1.1"}\n` +
-                (d.req_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
-                (d.req_body_text ? `\n\n${d.req_body_text}` : "")
-              }
-            />
-            <CodePane
-              title="Response"
-              text={
-                `${d.protocol || "HTTP/1.1"} ${d.status ?? ""}\n` +
-                (d.res_headers || []).map((h) => `${h.name}: ${h.value}`).join("\n") +
-                (() => {
-                  const ct = pickContentType(d.res_headers);
-                  if (looksBinary(ct, d.res_body_text)) {
-                    return `\n\n[二进制响应体 · ${ct || "unknown"} · ${formatBytes(
-                      d.res_size,
-                    )}，请在“响应体”标签预览]`;
-                  }
-                  if (!d.res_body_text) return "";
-                  const body = tryPretty(d.res_body_text) || d.res_body_text;
-                  return `\n\n${
-                    body.length > RAW_MAX_CHARS ? body.slice(0, RAW_MAX_CHARS) + "\n… 已截断" : body
-                  }`;
-                })()
-              }
-            />
-          </div>
-        )}
-
-        {tab === "req_headers" && <HeaderTable headers={d.req_headers || []} />}
-        {tab === "res_headers" && <HeaderTable headers={d.res_headers || []} />}
-        {tab === "cookies" &&
-          (cookieHeaders.length ? (
-            <HeaderTable headers={cookieHeaders} />
-          ) : (
-            <div className="text-ink-faint py-8 text-center">无 Cookie</div>
-          ))}
-        {tab === "req_body" && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <BodyBlock
-              text={d.req_body_text}
-              truncated={d.req_body_truncated}
-              empty="无请求体"
-              b64={d.req_body_b64}
-              contentType={pickContentType(d.req_headers)}
-              size={d.req_size}
-            />
-          </div>
-        )}
-        {tab === "res_body" && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <BodyBlock
-              text={d.res_body_text}
-              truncated={d.res_body_truncated}
-              empty="无响应体"
-              b64={d.res_body_b64}
-              contentType={pickContentType(d.res_headers)}
-              size={d.res_size}
-            />
-          </div>
-        )}
-        {tab === "timing" && (
-          <div className="space-y-2">
-            <TimingBar timings={d.timings} />
-            <div className="space-y-1">
-              <KV k="DNS" v={ms(d.timings.dns_ms)} mono />
-              <KV k="Connect" v={ms(d.timings.connect_ms)} mono />
-              <KV k="TLS" v={ms(d.timings.tls_ms)} mono />
-              <KV k="TTFB" v={ms(d.timings.ttfb_ms)} mono />
-              <KV k="Download" v={ms(d.timings.download_ms)} mono />
-              <KV k="Total" v={ms(d.timings.total_ms)} mono />
+      <div ref={splitRef} className="pc-detail-vsplit flex-1 min-h-0">
+        {/* 上方：请求 */}
+        <section className="pc-detail-pane" style={{ flexGrow: topRatio, flexShrink: 1, flexBasis: 0 }}>
+          <div className="pc-detail-pane-head">
+            <div className="pc-insp-tabs !mx-0 !border-0 !h-auto min-w-0 flex-1 overflow-x-auto">
+              {(
+                [
+                  ["headers", `请求头（${d.req_headers?.length ?? 0}）`],
+                  ["body", "请求体"],
+                  [
+                    "cookies",
+                    `Cookies（${cookieHeaders.length}）`,
+                  ],
+                  ["raw", "原始"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => {
+                    setReqTab(key);
+                    savePaneTab(REQUEST_TAB_KEY, key);
+                  }}
+                  className={`pc-tab ${reqTab === key ? "pc-tab-active" : ""}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
-        )}
+          <div className={`pc-detail-pane-body ${reqTab === "body" || reqTab === "raw" ? "is-fill" : ""}`}>
+            {reqTab === "headers" ? <HeaderTable headers={d.req_headers || []} /> : null}
+            {reqTab === "cookies" ? (
+              cookieHeaders.length ? (
+                <HeaderTable headers={cookieHeaders} />
+              ) : (
+                <div className="text-ink-faint py-8 text-center">无 Cookie</div>
+              )
+            ) : null}
+            {reqTab === "body" ? (
+              <BodyBlock
+                key={`req-body-${d.id}`}
+                text={d.req_body_text}
+                truncated={d.req_body_truncated}
+                empty=""
+                b64={d.req_body_b64}
+                contentType={pickContentType(d.req_headers)}
+                size={d.req_size}
+              />
+            ) : null}
+            {reqTab === "raw" ? <CodePane text={requestRaw} /> : null}
+          </div>
+        </section>
+
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="拖拽调整上下分栏"
+          title="拖拽调整上下区域大小"
+          className="pc-detail-vsplit-handle"
+          onMouseDown={(event) => {
+            event.preventDefault();
+            dragging.current = true;
+            document.body.style.cursor = "row-resize";
+            document.body.style.userSelect = "none";
+          }}
+        />
+
+        {/* 下方：响应 */}
+        <section className="pc-detail-pane" style={{ flexGrow: 1 - topRatio, flexShrink: 1, flexBasis: 0 }}>
+          <div className="pc-detail-pane-head">
+            <div className="pc-insp-tabs !mx-0 !border-0 !h-auto min-w-0 flex-1 overflow-x-auto">
+              {(
+                [
+                  ["headers", `响应头（${d.res_headers?.length ?? 0}）`],
+                  ["body", "响应体"],
+                  ["timing", "时序"],
+                  ["raw", "原始"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => {
+                    setResTab(key);
+                    savePaneTab(RESPONSE_TAB_KEY, key);
+                  }}
+                  className={`pc-tab ${resTab === key ? "pc-tab-active" : ""}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={`pc-detail-pane-body ${resTab === "body" || resTab === "raw" ? "is-fill" : ""}`}>
+            {resTab === "headers" ? <HeaderTable headers={d.res_headers || []} /> : null}
+            {resTab === "body" ? (
+              <BodyBlock
+                key={`res-body-${d.id}`}
+                text={d.res_body_text}
+                truncated={d.res_body_truncated}
+                empty="无响应体"
+                b64={d.res_body_b64}
+                contentType={pickContentType(d.res_headers)}
+                size={d.res_size}
+                urlHint={d.url || d.path}
+              />
+            ) : null}
+            {resTab === "timing" ? (
+              <div className="space-y-2 p-0.5">
+                <TimingBar timings={d.timings} />
+                <div className="space-y-1">
+                  <KV k="DNS" v={ms(d.timings.dns_ms)} mono />
+                  <KV k="Connect" v={ms(d.timings.connect_ms)} mono />
+                  <KV k="TLS" v={ms(d.timings.tls_ms)} mono />
+                  <KV k="TTFB" v={ms(d.timings.ttfb_ms)} mono />
+                  <KV k="Download" v={ms(d.timings.download_ms)} mono />
+                  <KV k="Total" v={ms(d.timings.total_ms)} mono />
+                </div>
+                <div className="pc-kv-groups pt-1">
+                  <section className="pc-kv-group">
+                    <div className="pc-kv-group-title">摘要</div>
+                    <KV k="协议" v={d.protocol || "—"} mono />
+                    <KV k="主机" v={d.host} mono />
+                    <KV k="路径" v={d.path || "/"} mono />
+                    <KV k="进程" v={d.process_name || "—"} />
+                    <KV k="来源" v={d.source} />
+                    {d.error ? <KV k="错误" v={d.error} /> : null}
+                  </section>
+                </div>
+              </div>
+            ) : null}
+            {resTab === "raw" ? <CodePane text={responseRaw} /> : null}
+          </div>
+        </section>
       </div>
     </div>
   );
-}
+});
 
 function ms(v?: number | null) {
   if (v == null) return "—";
   return `${Math.round(v)} ms`;
-}
-
-function Dot() {
-  return <span className="text-ink-dim">·</span>;
 }
 
 function KV(props: { k: string; v: string; mono?: boolean }) {
@@ -280,7 +355,7 @@ function HeaderTable(props: { headers: HeaderPair[] }) {
           key={`${h.name}-${i}`}
           className="grid grid-cols-[minmax(120px,0.35fr)_1fr] border-b border-line-soft/70 last:border-0 hover:bg-white/[0.03]"
         >
-          <div className="px-2 py-1.5 font-mono text-[11.5px] text-[#8ec8e8] break-all">{h.name}</div>
+          <div className="px-2 py-1.5 font-mono text-[11.5px] text-[#16120d] break-all">{h.name}</div>
           <div className="px-2 py-1.5 font-mono text-[11.5px] text-ink-secondary break-all">
             {h.value}
           </div>
@@ -290,11 +365,18 @@ function HeaderTable(props: { headers: HeaderPair[] }) {
   );
 }
 
+const PRETTY_MAX_CHARS = 300_000;
+
 function tryPretty(text?: string | null) {
   if (!text) return null;
-  const t = text.trim();
+  if (text.length > PRETTY_MAX_CHARS) return null;
+  const t = text.replace(/^\uFEFF/, "").trim();
   if (!t) return null;
-  if (!(t.startsWith("{") || t.startsWith("["))) return null;
+  // 快速否决：避免对大段 HTML/二进制文本走 JSON.parse
+  const head = t[0];
+  if (head !== "{" && head !== "[" && head !== '"' && head !== "t" && head !== "f" && head !== "n" && head !== "-" && (head < "0" || head > "9")) {
+    return null;
+  }
   try {
     return JSON.stringify(JSON.parse(t), null, 2);
   } catch {
@@ -304,12 +386,16 @@ function tryPretty(text?: string | null) {
 
 function isJsonLike(text?: string | null) {
   if (!text) return false;
-  const t = text.trim();
-  return (t.startsWith("{") || t.startsWith("[")) && !!tryPretty(t);
+  if (text.length > PRETTY_MAX_CHARS) return false;
+  const t = text.replace(/^\uFEFF/, "").trim();
+  if (!t) return false;
+  const head = t[0];
+  if (head !== "{" && head !== "[") return false;
+  return !!tryPretty(text);
 }
 
 // 大体积正文渲染上限，避免把整段二进制/超大文本塞进单个 <pre> 造成卡顿
-const RAW_MAX_CHARS = 200_000;
+const RAW_MAX_CHARS = 120_000;
 const HEX_MAX_BYTES = 64 * 1024;
 
 /** 从 headers 取出规范化的 content-type（去掉参数、转小写） */
@@ -371,38 +457,6 @@ function toHexDump(bytes?: number[] | null, text?: string | null) {
   return lines.join("\n");
 }
 
-/** 轻量 JSON 语法高亮（安全转义） */
-function highlightJson(src: string): string {
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  // tokenize roughly: strings, numbers, literals, punctuation
-  const re =
-    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],]/g;
-  let out = "";
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) {
-    out += esc(src.slice(last, m.index));
-    const [full, str, colon, lit] = m;
-    if (str != null) {
-      if (colon) {
-        out += `<span class="jk">${esc(str)}</span>${esc(colon)}`;
-      } else {
-        out += `<span class="js">${esc(str)}</span>`;
-      }
-    } else if (lit != null) {
-      out += `<span class="jl">${esc(full)}</span>`;
-    } else if (/^-?\d/.test(full)) {
-      out += `<span class="jn">${esc(full)}</span>`;
-    } else {
-      out += `<span class="jp">${esc(full)}</span>`;
-    }
-    last = m.index + full.length;
-  }
-  out += esc(src.slice(last));
-  return out;
-}
-
 async function copyToClipboard(text: string) {
   await writeClipboard(text);
 }
@@ -432,7 +486,7 @@ function CopyBtn(props: { text: string }) {
 
 function CodePane(props: { title?: string; text: string; json?: boolean }) {
   const pretty = props.json ? tryPretty(props.text) || props.text : props.text;
-  const useHl = props.json && isJsonLike(pretty);
+  const useJson = props.json && isJsonLike(pretty);
   return (
     <div className="space-y-1 min-h-0">
       {props.title ? (
@@ -443,61 +497,327 @@ function CodePane(props: { title?: string; text: string; json?: boolean }) {
           </div>
         </div>
       ) : null}
-      <EditableCode text={pretty} highlight={useHl} />
+      <EditableCode text={pretty} json={useJson} />
     </div>
   );
 }
 
-/** 可点选/复制的代码区：像输入框，支持 JSON 高亮、全选与复制 */
-function EditableCode(props: { text: string; highlight?: boolean }) {
-  const preRef = useRef<HTMLPreElement>(null);
+/**
+ * 可点选/复制的代码区。
+ * JSON 统一由 CodeMirror 管理选区，避免全选后方向键把选区扩展到页面其他区域。
+ * 非 JSON 文本使用 textarea，选区同样被控件自身限制。
+ */
+function EditableCode(props: { text: string; json?: boolean }) {
+  const areaRef = useRef<HTMLTextAreaElement>(null);
   const [focused, setFocused] = useState(false);
 
-  const onKeyDown = (e: KeyboardEvent<HTMLPreElement>) => {
+  const onKeyDownArea = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const meta = e.metaKey || e.ctrlKey;
     if (meta && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
-      const sel = window.getSelection();
-      const range = document.createRange();
-      if (preRef.current) {
-        range.selectNodeContents(preRef.current);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-      return;
-    }
-    if (meta && (e.key === "c" || e.key === "C")) {
-      // 浏览器默认复制选区即可
-      return;
+      areaRef.current?.select();
     }
   };
 
   return (
     <div className={`pc-code-box flex-1 min-h-0 ${focused ? "pc-code-box-focus" : ""}`}>
-      {props.highlight ? (
-        <pre
-          ref={preRef}
-          className="pc-code-pre pc-json"
-          tabIndex={0}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={onKeyDown}
-          dangerouslySetInnerHTML={{ __html: highlightJson(props.text) }}
+      {props.json ? (
+        <CodeTextEditor
+          value={props.text}
+          onChange={() => {
+            /* readOnly */
+          }}
+          language="json"
+          ariaLabel="JSON 响应体"
+          readOnly
         />
       ) : (
-        <pre
-          ref={preRef}
-          className="pc-code-pre"
-          tabIndex={0}
+        <textarea
+          ref={areaRef}
+          className="pc-code-pre pc-code-textarea"
+          spellCheck={false}
+          readOnly
+          value={props.text}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          onKeyDown={onKeyDown}
-        >
-          {props.text}
-        </pre>
+          onKeyDown={onKeyDownArea}
+          onChange={() => {
+            /* readOnly：避免受控告警 */
+          }}
+        />
       )}
     </div>
   );
+}
+
+
+function b64ToBytes(b64: string, maxBytes = 0): Uint8Array | null {
+  try {
+    let s = b64.replace(/\s+/g, "");
+    if (maxBytes > 0) {
+      const need = Math.ceil(maxBytes / 3) * 4;
+      if (s.length > need) s = s.slice(0, need);
+    }
+    // atob 需要 4 对齐；截断时去掉不完整尾部
+    s = s.slice(0, s.length - (s.length % 4));
+    if (!s) return null;
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function sniffImageMimeFromBytes(bytes: Uint8Array | null | undefined): string | null {
+  if (!bytes || bytes.length < 2) return null;
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 6) {
+    const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+    if (sig === "GIF87a" || sig === "GIF89a") return "image/gif";
+  }
+  if (bytes.length >= 12) {
+    const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    const webp = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (riff === "RIFF" && webp === "WEBP") return "image/webp";
+  }
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
+  if (
+    bytes.length >= 4 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  ) {
+    return "image/tiff";
+  }
+  // AVIF / HEIC (ftyp....avif/heic)
+  if (bytes.length >= 12) {
+    const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+    if (box === "ftyp") {
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      if (brand.includes("avif") || brand === "avis") return "image/avif";
+      if (brand.includes("heic") || brand.includes("heif") || brand === "mif1") return "image/heic";
+    }
+  }
+  // SVG 文本头
+  try {
+    const head = new TextDecoder("utf-8", { fatal: false })
+      .decode(bytes.slice(0, Math.min(bytes.length, 256)))
+      .trimStart()
+      .toLowerCase();
+    if (head.startsWith("<svg") || head.startsWith("<?xml")) {
+      if (head.includes("<svg")) return "image/svg+xml";
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function sniffImageMimeFromB64(b64?: string | null): string | null {
+  if (!b64) return null;
+  return sniffImageMimeFromBytes(b64ToBytes(b64, 64));
+}
+
+function readImageDimensions(bytes: Uint8Array): ImageDimensions | null {
+  const mime = sniffImageMimeFromBytes(bytes);
+  if (mime === "image/png" && bytes.length >= 24) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (mime === "image/gif" && bytes.length >= 10) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  }
+  return null;
+}
+
+function normalizeImageMime(ct: string, sniffed: string | null): string {
+  if (sniffed) return sniffed;
+  const t = (ct || "").split(";")[0].trim().toLowerCase();
+  if (t === "image/jpg") return "image/jpeg";
+  if (t.startsWith("image/") && t !== "image/*") return t;
+  return "application/octet-stream";
+}
+
+interface SseEvent {
+  index: number;
+  event: string;
+  id: string;
+  retry: string;
+  data: string;
+  comments: string[];
+}
+
+interface ChatMessage {
+  role: "user" | "assistant" | "system" | "event";
+  content: string;
+  extracted: boolean;
+}
+
+function parseSseEvents(text?: string | null): SseEvent[] {
+  if (!text) return [];
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const frames = normalized.split(/\n{2,}/);
+  const events: SseEvent[] = [];
+
+  for (const frame of frames) {
+    if (!frame.trim()) continue;
+    const data: string[] = [];
+    const comments: string[] = [];
+    let event = "message";
+    let id = "";
+    let retry = "";
+    let recognized = false;
+
+    for (const line of frame.split("\n")) {
+      if (line.startsWith(":")) {
+        comments.push(line.slice(1).trimStart());
+        recognized = true;
+        continue;
+      }
+      const colon = line.indexOf(":");
+      const field = colon >= 0 ? line.slice(0, colon) : line;
+      let value = colon >= 0 ? line.slice(colon + 1) : "";
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "data") {
+        data.push(value);
+        recognized = true;
+      } else if (field === "event") {
+        event = value || "message";
+        recognized = true;
+      } else if (field === "id") {
+        id = value;
+        recognized = true;
+      } else if (field === "retry") {
+        retry = value;
+        recognized = true;
+      }
+    }
+
+    if (!recognized) {
+      data.push(frame);
+    }
+    events.push({
+      index: events.length + 1,
+      event,
+      id,
+      retry,
+      data: data.join("\n"),
+      comments,
+    });
+  }
+  return events;
+}
+
+function firstString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+function toChatMessage(event: SseEvent): ChatMessage {
+  const fallback = tryPretty(event.data) || event.data || event.comments.join("\n") || event.event;
+  try {
+    const payload = JSON.parse(event.data) as Record<string, any>;
+    const choice = Array.isArray(payload.choices) ? payload.choices[0] : undefined;
+    const message = payload.message && typeof payload.message === "object" ? payload.message : undefined;
+    const delta = payload.delta && typeof payload.delta === "object"
+      ? payload.delta
+      : choice?.delta && typeof choice.delta === "object"
+        ? choice.delta
+        : undefined;
+    const rawRole = firstString(payload.role, message?.role, delta?.role, choice?.message?.role).toLowerCase();
+    const role: ChatMessage["role"] =
+      rawRole === "user" || rawRole === "assistant" || rawRole === "system"
+        ? rawRole
+        : "event";
+    const content = firstString(
+      payload.content,
+      payload.text,
+      payload.answer,
+      message?.content,
+      message?.text,
+      delta?.content,
+      delta?.text,
+      choice?.text,
+      choice?.message?.content,
+    );
+    return { role, content: content || fallback, extracted: !!content };
+  } catch {
+    return { role: "event", content: fallback, extracted: false };
+  }
+}
+
+function SseList(props: { events: SseEvent[] }) {
+  return (
+    <div className="pc-sse-list">
+      {props.events.map((event) => {
+        const content = tryPretty(event.data) || event.data || event.comments.join("\n");
+        return (
+          <div key={event.index} className="pc-sse-list-row">
+            <div className="pc-sse-list-index">{event.index}</div>
+            <div className="pc-sse-list-content">
+              <div className="pc-sse-event-meta">
+                <span>{event.event}</span>
+                {event.id ? <span>id: {event.id}</span> : null}
+                {event.retry ? <span>retry: {event.retry}</span> : null}
+              </div>
+              <pre>{content || "(空事件)"}</pre>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SseChat(props: { events: SseEvent[] }) {
+  return (
+    <div className="pc-sse-chat">
+      {props.events.map((event) => {
+        const message = toChatMessage(event);
+        const isUser = message.role === "user";
+        const avatar = isUser ? "我" : message.role === "assistant" ? "AI" : message.role === "system" ? "系" : "事";
+        return (
+          <div key={event.index} className={`pc-sse-chat-row ${isUser ? "is-user" : ""}`}>
+            <div className="pc-sse-chat-avatar">{avatar}</div>
+            <div className="pc-sse-chat-main">
+              <div className="pc-sse-event-meta">
+                <span>{message.role === "event" ? event.event : message.role}</span>
+                <span>#{event.index}</span>
+              </div>
+              <div className="pc-sse-chat-bubble">{message.content || "(空事件)"}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ssePreview(events: SseEvent[]): string {
+  const messages = events.map(toChatMessage);
+  const extracted = messages.filter((message) => message.extracted).map((message) => message.content);
+  if (extracted.length) return extracted.join("");
+  return events
+    .map((event) => tryPretty(event.data) || event.data || event.comments.join("\n"))
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function BodyBlock(props: {
@@ -507,31 +827,140 @@ function BodyBlock(props: {
   b64?: string | null;
   contentType?: string;
   size?: number;
+  /** 用于路径后缀兜底识别图片 */
+  urlHint?: string;
 }) {
-  const ct = props.contentType || "";
-  const canJson = isJsonLike(props.text);
+  const ctRaw = props.contentType || "";
+  const headerLooksImage =
+    /^image\//.test((ctRaw || "").split(";")[0].trim().toLowerCase()) ||
+    (ctRaw || "").split(";")[0].trim().toLowerCase() === "image/jpg";
+  const pathLooksImage = /\.(png|jpe?g|gif|webp|bmp|svg|ico|img|avif|jfif)(\?|#|$)/i.test(props.urlHint || "");
+  const sniffed = useMemo(() => sniffImageMimeFromB64(props.b64), [props.b64]);
+  const ct = ctRaw || sniffed || "";
+  const isSse = ct === "text/event-stream";
+  const sseEvents = useMemo(() => parseSseEvents(props.text), [props.text]);
+  const canJson = !sniffed && !headerLooksImage && isJsonLike(props.text);
   const hasBin = !!props.b64;
-  const binary = useMemo(() => looksBinary(ct, props.text) || hasBin, [ct, props.text, hasBin]);
-  const isImage = /^image\//.test(ct) && hasBin;
+  // 文本里也可能塞了 dataURL / 极少数代理把图片当 latin1 塞进 text
+  const textLooksImage = useMemo(() => {
+    const t = (props.text || "").trim();
+    if (!t) return null as string | null;
+    if (/^data:image\//i.test(t)) return t;
+    // lossy 二进制误进 text 时，尝试从 charCode 识别
+    if (t.length >= 3) {
+      const b0 = t.charCodeAt(0) & 0xff;
+      const b1 = t.charCodeAt(1) & 0xff;
+      const b2 = t.charCodeAt(2) & 0xff;
+      if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return "binary-in-text";
+      if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e) return "binary-in-text";
+    }
+    return null;
+  }, [props.text]);
 
-  const defaultView: BodyView = canJson
-    ? "json"
-    : isImage
-      ? "preview"
-      : binary
-        ? "hex"
-        : "raw";
+  const binary = useMemo(
+    () => !canJson && (looksBinary(ct, props.text) || hasBin || !!textLooksImage),
+    [canJson, ct, props.text, hasBin, textLooksImage],
+  );
+  // Content-Type 为 image/*，或 base64 文件头能识别为图片，或 text 里是 dataURL
+  // Header 已声明图片时，即使文件头无法识别也交给浏览器解码并展示明确错误。
+  const isImage =
+    headerLooksImage ||
+    pathLooksImage ||
+    !!sniffed ||
+    (!!textLooksImage &&
+      (textLooksImage.startsWith("data:image") || textLooksImage === "binary-in-text"));
+  const defaultView: BodyView = isSse
+    ? "list"
+    : canJson
+      ? "json"
+      : isImage
+        ? "preview"
+        : binary
+          ? "hex"
+          : "raw";
   const [view, setView] = useState<BodyView>(defaultView);
   useEffect(() => {
     setView(defaultView);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.text, ct]);
+  }, [props.text, props.b64, ct, defaultView]);
 
-  // 图片预览：base64 已由后端提供，直接拼 data URL，无需前端再编码
-  const imgUrl = useMemo(() => {
-    if (view !== "preview" || !isImage || !props.b64) return "";
-    return `data:${ct};base64,${props.b64}`;
-  }, [view, isImage, props.b64, ct]);
+  const [imgUrl, setImgUrl] = useState("");
+  const [imgError, setImgError] = useState<string | null>(null);
+  const [imgMeta, setImgMeta] = useState("");
+  const [imgDimensions, setImgDimensions] = useState<ImageDimensions | null>(null);
+  const [imgLightbox, setImgLightbox] = useState(false);
+  const isTinyImage =
+    !!imgDimensions && imgDimensions.width <= 2 && imgDimensions.height <= 2;
+
+  useEffect(() => {
+    if (!imgLightbox) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setImgLightbox(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [imgLightbox]);
+
+  // 后端已经完成 Content-Encoding 解码，这里只用完整抓包字节创建 Blob。
+  useEffect(() => {
+    let cancelled = false;
+    let blobUrl: string | null = null;
+    setImgLightbox(false);
+    setImgUrl("");
+    setImgError(null);
+    setImgMeta("");
+    setImgDimensions(null);
+
+    function build() {
+      if (!isImage) return;
+
+      const rawText = (props.text || "").trim();
+      if (rawText.startsWith("data:image/")) {
+        if (!cancelled) {
+          setImgUrl(rawText);
+          setImgMeta("source=data-url");
+        }
+        return;
+      }
+
+      const rawB64 = props.b64?.replace(/\s+/g, "") || "";
+      if (!rawB64 && textLooksImage !== "binary-in-text") {
+        if (!cancelled) {
+          setImgError("未捕获到可预览的图片字节（请重新抓取该请求）");
+          setImgMeta(`b64Len=0 textLen=${(props.text || "").length}`);
+        }
+        return;
+      }
+
+      let bytes = rawB64 ? b64ToBytes(rawB64) : null;
+      if (!bytes && textLooksImage === "binary-in-text" && props.text) {
+        const src = props.text;
+        bytes = new Uint8Array(src.length);
+        for (let i = 0; i < src.length; i++) bytes[i] = src.charCodeAt(i) & 0xff;
+      }
+
+      if (!bytes) {
+        if (!cancelled) setImgError("图片 base64 解码失败");
+        return;
+      }
+
+      const mime = normalizeImageMime(ctRaw, sniffImageMimeFromBytes(bytes));
+      setImgDimensions(readImageDimensions(bytes));
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      blobUrl = URL.createObjectURL(new Blob([copy], { type: mime }));
+      if (cancelled) return;
+      setImgUrl(blobUrl);
+      setImgMeta(`source=full-body mime=${mime} bytes=${bytes.length}`);
+    }
+
+    build();
+    return () => {
+      cancelled = true;
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [isImage, props.b64, props.text, ctRaw, headerLooksImage, pathLooksImage, textLooksImage, sniffed]);
+
 
   // Hex 需要字节：仅在切到 hex 时才解码 base64，且只解前若干 KB
   const hexBytes = useMemo<number[] | null>(() => {
@@ -552,6 +981,8 @@ function BodyBlock(props: {
   // 文本类视图按需计算并限长，避免超大正文一次性进 DOM
   const current = useMemo(() => {
     if (view === "json") return tryPretty(props.text) || props.text || "";
+    if (view === "preview" && isSse) return ssePreview(sseEvents);
+    if (view === "list" || view === "chat") return props.text || "";
     if (view === "hex") return toHexDump(hexBytes, props.text);
     if (view === "raw") {
       const raw = props.text || "";
@@ -560,28 +991,38 @@ function BodyBlock(props: {
     }
     return "";
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, props.text, hexBytes, hasBin]);
+  }, [view, props.text, hexBytes, hasBin, isSse, sseEvents]);
 
   if (!props.text && !hasBin) {
-    return <div className="text-ink-faint py-8 text-center">{props.empty}</div>;
+    if (!props.empty) return <div className="flex-1 min-h-0" />;
+    return (
+      <div className="text-ink-faint py-8 text-center px-4 space-y-2">
+        <div>{headerLooksImage ? "Content-Type 是图片，但响应体为空" : props.empty}</div>
+        <div className="text-2xs text-ink-dim font-mono">ct={ct || "—"} · size={props.size ?? 0}</div>
+      </div>
+    );
   }
 
-  const views: BodyView[] = isImage
-    ? ["preview", "hex", "raw"]
-    : canJson
-      ? ["json", "raw", "hex"]
-      : binary
-        ? ["hex", "raw"]
-        : ["raw", "hex"];
+  const views: BodyView[] = isSse
+    ? ["list", "chat", "preview", "raw", "hex"]
+    : isImage
+      ? ["preview", "hex", "raw"]
+      : canJson
+        ? ["json", "raw", "hex"]
+        : binary
+          ? ["hex", "raw"]
+          : ["raw", "hex"];
 
   const rawTooLong = view === "raw" && (props.text?.length || 0) > RAW_MAX_CHARS;
   const hexTruncated =
     view === "hex" && !!props.b64 && (props.b64.length * 3) / 4 > HEX_MAX_BYTES;
   const label: Record<BodyView, string> = {
     json: "JSON",
+    list: "List",
+    chat: "Chat",
     raw: "Raw",
     hex: "Hex",
-    preview: "预览",
+    preview: isSse ? "Preview" : "预览",
   };
 
   return (
@@ -592,22 +1033,24 @@ function BodyBlock(props: {
         </div>
       ) : null}
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        {views.map((v) => (
-          <button
-            key={v}
-            className={`pc-proto-chip ${view === v ? "pc-proto-chip-active" : ""}`}
-            onClick={() => setView(v)}
-          >
-            {label[v]}
-          </button>
-        ))}
-        <span className="text-2xs text-ink-dim tabular-nums ml-1">
+      <div className="pc-body-view-toolbar shrink-0">
+        <div className="pc-body-view-tabs">
+          {views.map((v) => (
+            <button
+              key={v}
+              className={`pc-proto-chip ${view === v ? "pc-proto-chip-active" : ""}`}
+              onClick={() => setView(v)}
+            >
+              {label[v]}
+            </button>
+          ))}
+        </div>
+        <span className="pc-body-view-meta text-2xs text-ink-dim tabular-nums">
           {ct || "—"}
           {props.size ? ` · ${formatBytes(props.size)}` : ""}
         </span>
-        {view !== "preview" ? (
-          <div className="ml-auto">
+        {view !== "preview" || isSse ? (
+          <div className="pc-body-view-copy">
             <CopyBtn text={current} />
           </div>
         ) : null}
@@ -628,21 +1071,142 @@ function BodyBlock(props: {
         </div>
       ) : null}
 
-      <div className="flex-1 min-h-0 flex flex-col overflow-auto">
-        {view === "preview" ? (
-          isImage && imgUrl ? (
-            <div className="flex-1 min-h-0 flex items-center justify-center p-3 pc-img-preview">
-              <img
-                src={imgUrl}
-                alt="response preview"
-                className="max-w-full max-h-full object-contain rounded shadow-float"
-              />
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {isSse && view === "list" ? (
+          <SseList events={sseEvents} />
+        ) : isSse && view === "chat" ? (
+          <SseChat events={sseEvents} />
+        ) : isSse && view === "preview" ? (
+          <EditableCode text={current} />
+        ) : view === "preview" ? (
+          <div className="pc-img-preview-panel">
+            {isImage && imgUrl && isTinyImage ? (
+              <div className="pc-img-thumb pc-img-tiny" role="status">
+                <span className="pc-img-tiny-pixel" aria-hidden="true" />
+                <span className="pc-img-tiny-size">
+                  {imgDimensions.width} × {imgDimensions.height} px
+                </span>
+                <span className="pc-img-tiny-desc">单像素图片，常见于访问统计或埋点请求</span>
+              </div>
+            ) : isImage && imgUrl ? (
+              <button
+                type="button"
+                className="pc-img-thumb"
+                title="点击放大查看"
+                onClick={() => setImgLightbox(true)}
+              >
+                <img
+                  key={imgUrl.slice(0, 64)}
+                  src={imgUrl}
+                  alt="response preview"
+                  draggable={false}
+                  className="pc-img-thumb-el"
+                  onLoad={(event) => {
+                    const dimensions = {
+                      width: event.currentTarget.naturalWidth,
+                      height: event.currentTarget.naturalHeight,
+                    };
+                    setImgDimensions(dimensions);
+                    if (dimensions.width <= 2 && dimensions.height <= 2) {
+                      setImgLightbox(false);
+                    }
+                  }}
+                  onError={() => {
+                    setImgError("图片数据无法解码（可能仍是压缩流或已截断），请重新抓包");
+                    setImgUrl("");
+                    setImgDimensions(null);
+                  }}
+                />
+                <span className="pc-img-thumb-hint">点击放大</span>
+              </button>
+            ) : (
+              <div className="text-ink-faint py-10 text-center px-4 space-y-2">
+                <div>
+                  {imgError ||
+                    (hasBin
+                      ? "已捕获二进制内容，但无法识别为可预览图片"
+                      : headerLooksImage || pathLooksImage
+                        ? "Content-Type/路径像图片，但未捕获到响应体字节（请重新抓取）"
+                        : "无法预览")}
+                </div>
+              </div>
+            )}
+            <div className="pc-img-preview-meta font-mono">
+              ct={ct || "—"} · b64={hasBin ? `${Math.round(((props.b64 || "").length * 3) / 4)}B` : "无"} ·
+              sniff={sniffed || "—"} · size={props.size ?? 0}
+              {imgDimensions ? ` · dimensions=${imgDimensions.width}x${imgDimensions.height}` : ""}
+              {imgMeta ? ` · ${imgMeta}` : ""}
+              {imgUrl ? " · url=ok" : " · url=empty"}
             </div>
-          ) : (
-            <div className="text-ink-faint py-8 text-center">无法预览</div>
-          )
+            <div className="flex items-center gap-2 flex-wrap">
+              {isImage && imgUrl && !isTinyImage ? (
+                <button
+                  type="button"
+                  className="pc-btn-ghost h-7 px-2 text-2xs"
+                  onClick={() => setImgLightbox(true)}
+                >
+                  放大查看
+                </button>
+              ) : null}
+              {hasBin ? (
+                <button
+                  type="button"
+                  className="pc-btn-ghost h-7 px-2 text-2xs"
+                  onClick={() => {
+                    try {
+                      const bytes = b64ToBytes(props.b64 || "");
+                      if (!bytes) return;
+                      const mime = sniffed || normalizeImageMime(ctRaw, sniffed);
+                      const copy = new Uint8Array(bytes.byteLength);
+                      copy.set(bytes);
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(new Blob([copy], { type: mime || "application/octet-stream" }));
+                      a.download = `pulsecap-body.${(mime || "bin").split("/")[1] || "bin"}`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                >
+                  下载响应体
+                </button>
+              ) : null}
+            </div>
+
+            {imgLightbox && imgUrl && !isTinyImage ? (
+              <div
+                className="pc-img-lightbox"
+                role="dialog"
+                aria-modal="true"
+                aria-label="图片放大预览"
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget) setImgLightbox(false);
+                }}
+              >
+                <div className="pc-img-lightbox-panel">
+                  <div className="pc-img-lightbox-bar">
+                    <span className="pc-img-lightbox-title">图片预览</span>
+                    <button
+                      type="button"
+                      className="pc-img-lightbox-close"
+                      onClick={() => setImgLightbox(false)}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                  <div className="pc-img-lightbox-body">
+                    <img src={imgUrl} alt="enlarged preview" draggable={false} />
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
         ) : (
-          <EditableCode text={current} highlight={view === "json" && canJson} />
+          <EditableCode
+            text={current}
+            json={view === "json" && canJson}
+          />
         )}
       </div>
     </div>

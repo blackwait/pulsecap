@@ -228,6 +228,7 @@ async fn handle_request(
                         .map(|header| HeaderPair {
                             name: interpolate(&header.name, &vars),
                             value: interpolate(&header.value, &vars),
+                            ..Default::default()
                         })
                         .collect::<Vec<_>>()
                 })

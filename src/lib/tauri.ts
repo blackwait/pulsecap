@@ -61,11 +61,15 @@ function mockSessions(): SessionSummary[] {
       path,
       status,
       protocol: i % 5 === 3 ? "HTTP/1.1" : "HTTP/2",
+      http_version: i % 5 === 3 ? "HTTP/1.1" : "HTTP/2",
+      is_websocket: false,
       source: "local" as const,
       remote_ip: `104.19.${i}.${(i * 7) % 255}`,
       process_name: "Microsoft Edge",
       req_size: 200 + i * 13,
       res_size: 900 + i * 137,
+      res_content_type: "application/json",
+      res_body_kind: "json" as const,
       started_at: now - (28 - i) * 800,
       ended_at: now - (28 - i) * 800 + 60 + i,
       error: null,
@@ -385,6 +389,7 @@ import type {
   SourceOpenResult,
   StoredCookie,
   ScriptLibraryItem,
+  PreRequestOperation,
   WorkspaceTree,
   WorkspaceProject,
   GrpcSchema,
@@ -541,6 +546,14 @@ export async function wsSetPreRequestScript(
   script: string,
 ): Promise<void> {
   return call("ws_set_pre_request_script", { scope, id, script });
+}
+
+export async function wsSetPreRequestOperations(
+  scope: "project" | "collection" | "api",
+  id: string,
+  operations: PreRequestOperation[],
+): Promise<void> {
+  return call("ws_set_pre_request_operations", { scope, id, operations });
 }
 
 export async function wsRenameProject(id: string, name: string): Promise<void> {
@@ -734,6 +747,7 @@ export async function wsSendRequest(
   runTests = true,
   preRequestScript?: string,
   testScript?: string,
+  preRequestOperations?: PreRequestOperation[],
 ): Promise<ResponseResult> {
   return call("ws_send_request", {
     spec,
@@ -741,6 +755,7 @@ export async function wsSendRequest(
     apiId: apiId ?? null,
     runTests,
     preRequestScript,
+    preRequestOperations,
     testScript,
   });
 }

@@ -83,14 +83,17 @@ object JsonWriter {
 private fun PcasDocument.toJsonValue(): Map<String, Any?> = linkedMapOf(
     "pcas_version" to specVersion,
     "project" to mapOf("name" to project.name, "root" to project.root, "vcs_branch" to null),
-    "collection" to mapOf(
-        "name" to project.name,
-        "description" to "",
-        "variables" to controllers
-            .flatMap { it.apis }
-            .flatMap { it.pathVariables }
-            .associate { it.name to (it.defaultValue?.toString() ?: "") },
-    ),
+    "collection" to linkedMapOf<String, Any?>().apply {
+        put("java_ref", controllers.singleOrNull()?.javaRef)
+        put("name", controllers.singleOrNull()?.name ?: project.name)
+        put("description", controllers.singleOrNull()?.description.orEmpty())
+        put(
+            "variables",
+            controllers.flatMap { it.apis }
+                .flatMap { it.pathVariables }
+                .associate { it.name to (it.defaultValue?.toString() ?: "") },
+        )
+    },
     "scope" to mapOf(
         "kind" to scope.kind,
         "complete" to scope.complete,
@@ -104,22 +107,14 @@ private fun PcasDocument.toJsonValue(): Map<String, Any?> = linkedMapOf(
             "variables" to environment.variables,
         )
     },
-    "folders" to controllers.map { controller ->
-        mapOf(
-            "java_ref" to controller.javaRef,
-            "parent_java_ref" to null,
-            "name" to controller.name,
-            "description" to controller.description,
-            "source_path" to controller.sourceFile,
-        )
-    },
+    "folders" to emptyList<Any>(),
     "apis" to controllers.flatMap { controller ->
-        controller.apis.map { api -> api.toJsonValue(controller.javaRef, responseWrapperTemplate) }
+        controller.apis.map { api -> api.toJsonValue(null, responseWrapperTemplate) }
     },
 )
 
 private fun PcasApi.toJsonValue(
-    folderJavaRef: String,
+    folderJavaRef: String?,
     responseWrapperTemplate: String?,
 ): Map<String, Any?> = linkedMapOf(
     "java_ref" to javaRef,
@@ -136,6 +131,25 @@ private fun PcasApi.toJsonValue(
             "enabled" to true,
             "required" to parameter.required,
         )
+    },
+    "headers" to buildList {
+        addAll(headers.map { parameter ->
+            mapOf(
+                "name" to parameter.name,
+                "value" to (parameter.defaultValue?.toString() ?: ""),
+                "value_type" to parameter.javaType,
+                "description" to parameter.description,
+            )
+        })
+        if (cookies.isNotEmpty()) {
+            add(
+                mapOf(
+                    "name" to "Cookie",
+                    "value" to cookies.joinToString("; ") { "${it.name}=${it.defaultValue?.toString().orEmpty()}" },
+                    "description" to cookies.joinToString("；") { it.description },
+                ),
+            )
+        }
     },
     "body" to requestBodyValue(),
     "schema" to mapOf(
@@ -165,6 +179,16 @@ private fun PcasApi.requestBodyValue(): Map<String, Any?> = when {
                 "value" to (parameter.defaultValue?.toString() ?: ""),
                 "path" to null,
                 "content_type" to null,
+                "enabled" to true,
+            )
+        },
+    )
+    form.isNotEmpty() -> mapOf(
+        "mode" to "url_encoded",
+        "fields" to form.map { parameter ->
+            mapOf(
+                "name" to parameter.name,
+                "value" to (parameter.defaultValue?.toString() ?: ""),
                 "enabled" to true,
             )
         },

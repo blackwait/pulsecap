@@ -756,6 +756,19 @@ pub fn ws_set_pre_request_script(
 }
 
 #[tauri::command]
+pub fn ws_set_pre_request_operations(
+    state: State<Arc<AppState>>,
+    scope: String,
+    id: String,
+    operations: Vec<PreRequestOperation>,
+) -> Result<(), String> {
+    state
+        .workspace
+        .set_pre_request_operations(&scope, &id, operations)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn ws_create_collection(
     state: State<Arc<AppState>>,
     name: String,
@@ -1106,6 +1119,7 @@ pub async fn ws_send_request(
     api_id: Option<String>,
     run_tests: Option<bool>,
     pre_request_script: Option<String>,
+    pre_request_operations: Option<Vec<PreRequestOperation>>,
     test_script: Option<String>,
 ) -> Result<ResponseResult, String> {
     send_workspace_request(
@@ -1114,6 +1128,7 @@ pub async fn ws_send_request(
         collection_id,
         api_id,
         pre_request_script,
+        pre_request_operations,
         test_script,
         run_tests.unwrap_or(true),
     )
@@ -1156,6 +1171,7 @@ async fn send_workspace_request(
     collection_id: Option<String>,
     api_id: Option<String>,
     draft_pre_request_script: Option<String>,
+    draft_pre_request_operations: Option<Vec<PreRequestOperation>>,
     draft_test_script: Option<String>,
     run_tests: bool,
 ) -> Result<ResponseResult, String> {
@@ -1173,12 +1189,24 @@ async fn send_workspace_request(
             .map(|item| item.pre_request_script.clone())
             .unwrap_or_default()
     });
+    let api_pre_request_operations = draft_pre_request_operations.unwrap_or_else(|| {
+        api.as_ref()
+            .map(|item| item.pre_request_operations.clone())
+            .unwrap_or_default()
+    });
     let mut pre_request_scripts = state
         .workspace
-        .inherited_pre_request_scripts(collection_id.as_deref());
-    if !api_pre_request_script.trim().is_empty() {
-        pre_request_scripts.push(api_pre_request_script);
-    }
+        .inherited_pre_request_scripts(collection_id.as_deref())
+        .map_err(|error| error.to_string())?;
+    pre_request_scripts.extend(
+        state
+            .workspace
+            .resolve_pre_request_operations(
+                &api_pre_request_script,
+                &api_pre_request_operations,
+            )
+            .map_err(|error| error.to_string())?,
+    );
     let test_script = draft_test_script.unwrap_or_else(|| {
         api.as_ref()
             .map(|item| item.test_script.clone())
@@ -1382,6 +1410,7 @@ async fn run_collection_registered(
                 spec,
                 Some(api.collection_id.clone()),
                 Some(api.id.clone()),
+                None,
                 None,
                 None,
                 true,
@@ -1637,6 +1666,7 @@ fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
                 spec.headers.push(HeaderPair {
                     name: name.into(),
                     value,
+                    ..Default::default()
                 });
             }
             "query" if !spec.query.iter().any(|query| query.name == name) => {
@@ -1662,6 +1692,7 @@ fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
                     spec.headers.push(HeaderPair {
                         name: "Cookie".into(),
                         value: format!("{name}={value}"),
+                        ..Default::default()
                     });
                 }
             }

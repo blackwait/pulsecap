@@ -30,9 +30,10 @@
     <actions>
         <action id="PulseCap.ExportApi"
                 class="com.pulsecap.intellij.action.ExportPulseCapApiAction"
-                text="导出 API 到 PulseCap"
+                text="导出到 PulseCap"
                 description="将 Spring MVC Controller 导出为 .pcap-api.json">
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>
     </actions>
 </idea-plugin>

@@ -124,7 +124,7 @@ pub fn enable_system_proxy(
             .enable("127.0.0.1", port)
             .map_err(|e| format!("开启系统代理失败: {e:#}"))?;
     } else {
-        // 仅记录意图，等 start_proxy 确认监听成功后再执行 networksetup。
+        // 仅记录意图，等 start_proxy 确认监听成功后再按平台写入系统代理。
         state.sys_proxy.lock().request_enable();
     }
     let status = state.status();
@@ -223,7 +223,7 @@ pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDet
     state
         .store
         .get(&id)
-        .ok_or_else(|| "session not found".into())
+        .ok_or_else(|| "session not found".to_string())
 }
 
 #[tauri::command]

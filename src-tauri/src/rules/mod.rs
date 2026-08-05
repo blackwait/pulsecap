@@ -161,6 +161,7 @@ impl RuleEngine {
                             headers.push(crate::store::HeaderPair {
                                 name: name.clone(),
                                 value: value.clone(),
+                                ..Default::default()
                             });
                         }
                     }

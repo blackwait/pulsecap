@@ -116,6 +116,24 @@ pub enum SyncState {
     Orphaned,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreRequestOperation {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub kind: String,
+    #[serde(default)]
+    pub script_id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+}
+
 impl Default for SyncState {
     fn default() -> Self {
         Self::Manual
@@ -147,6 +165,8 @@ pub struct ApiItem {
     /// 预请求脚本 / 响应测试脚本，由工作台脚本沙箱执行。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     #[serde(default)]
     pub test_script: String,
     #[serde(default)]
@@ -183,6 +203,7 @@ impl ApiItem {
             options: None,
             description: String::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             test_script: String::new(),
             java_ref: None,
             schema: None,
@@ -223,6 +244,9 @@ pub struct Collection {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// 插件同步集合的稳定来源标识；Controller 集合使用类全限定名。
+    #[serde(default)]
+    pub java_ref: Option<String>,
     /// Java 项目根目录，插件推送时带上，用于识别是同一个项目
     #[serde(default)]
     pub project_root: Option<String>,
@@ -236,6 +260,8 @@ pub struct Collection {
     /// 集合内接口发送前统一执行的脚本。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -248,11 +274,13 @@ impl Collection {
             project_id: None,
             name,
             description: String::new(),
+            java_ref: None,
             project_root: None,
             vcs_branch: None,
             auth: None,
             variables: HashMap::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             created_at: t,
             updated_at: t,
         }
@@ -268,6 +296,8 @@ pub struct WorkspaceProject {
     /// 项目内所有集合发送请求前统一执行的脚本。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -280,6 +310,7 @@ impl WorkspaceProject {
             name,
             description: String::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             created_at: timestamp,
             updated_at: timestamp,
         }
@@ -478,7 +509,15 @@ pub struct ApiSummary {
     pub url: String,
     pub sync_state: SyncState,
     pub has_java_ref: bool,
+    pub cases: Vec<ApiCaseSummary>,
     pub sort: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiCaseSummary {
+    pub id: String,
+    pub name: String,
+    pub status: u16,
 }
 
 impl From<&ApiItem> for ApiSummary {
@@ -492,6 +531,21 @@ impl From<&ApiItem> for ApiSummary {
             url: a.url.clone(),
             sync_state: a.sync_state,
             has_java_ref: a.java_ref.is_some(),
+            cases: a
+                .schema
+                .as_ref()
+                .map(|schema| {
+                    schema
+                        .examples
+                        .iter()
+                        .map(|example| ApiCaseSummary {
+                            id: example.id.clone(),
+                            name: example.name.clone(),
+                            status: example.status,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             sort: a.sort,
         }
     }

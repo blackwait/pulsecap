@@ -79,6 +79,134 @@ CREATE INDEX IF NOT EXISTS idx_workspace_cookies_domain
     ON workspace_cookies(domain, path, name);
 "#;
 
+const DEFAULT_ENVIRONMENTS_SEED_KEY: &str = "default_environments_v1_seeded";
+const DEFAULT_GLOBAL_PARAMETERS_SEED_KEY: &str = "default_global_parameters_v1_seeded";
+const DEFAULT_SIGNATURE_SCRIPT_SEED_KEY: &str = "default_signature_script_v1_seeded";
+const DEFAULT_SIGNATURE_SCRIPT_NAME: &str = "签名计算";
+const DEFAULT_ENVIRONMENTS: &[(&str, &str, &str)] = &[
+    (
+        "builtin-env-c-external-dev",
+        "C端-外网-DEV",
+        "https://yupao-develop.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-fat",
+        "C端-内网-FAT",
+        "http://yupao-test-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-fat",
+        "C端-外网-FAT",
+        "https://yupao-test.yupaowang.com",
+    ),
+    ("builtin-env-local", "本地", "127.0.0.1:8080"),
+    (
+        "builtin-env-c-internal-dev",
+        "C端-内网-DEV",
+        "http://yupao-develop-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-uat",
+        "C端-外网-UAT",
+        "https://yupao-master.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-prod",
+        "C端-内网-PROD",
+        "http://yupao-prod-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-prod",
+        "C端-外网-PROD",
+        "https://yupao-prod.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-uat",
+        "C端-内网-UAT",
+        "http://yupao-master-intranet.yupaowang.com",
+    ),
+];
+const DEFAULT_GLOBAL_PARAMETERS: &[(&str, &str, bool, bool)] = &[
+    ("packagename", "io.dcloud.H576E6CC7", true, false),
+    ("runtime", "ANDROID", true, false),
+    ("packageversion", "9.34.0", true, false),
+    ("business", "YPZP", true, false),
+    ("Content-Type", "application/json", true, false),
+    ("Cookie", "", true, false),
+    (
+        "token",
+        "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjE4OTczODYsImV4cCI6MTc3MjI2NTM4NiwiZGF0YSI6eyJzaW5nbGUiOiJNTVFaNDZWU1JNTTVSWFRQIiwidWlkIjoyNTQyOTMyNSwiYnVzaW5lc3MiOiIxIiwic3lzdGVtX3R5cGUiOiJhbmRyb2lkIiwibWluaV90b2tlbiI6Ik1NUVo0NlZTUk1NNVJYVFAiLCJpZCI6MjU0MjkzMjUsInV1aWQiOjI1NDI5MzI1fSwidG9rZW4iOnsicmVnUnQiOiJhbmRyb2lkIiwidGVuYW50S2V5IjoiWVBaUCIsInRlbmFudElkIjoyNTQyOTMyNSwicGFja2FnZU5hbWUiOiJpby5kY2xvdWQuSDU3NkU2Q0M3IiwidXNlcklkIjoyNTQyOTMyNSwidG9rZW4iOiJNTVFaNDZWU1JNTTVSWFRQIn19.aeYWTVnBlCgyuF0QFsIxTvu-tPAm3iHQD10cTrjK0AM",
+        true,
+        true,
+    ),
+];
+const DEFAULT_SIGNATURE_SCRIPT: &str = r#"const CryptoJS = require("crypto-js");
+
+function stringifyObj(value) {
+    if (value === null) return value;
+    if (Array.isArray(value)) {
+        const list = [...value].sort().reduce((result, item) => {
+            result.push(typeof item === "object" ? sortObj(item) : item);
+            return result;
+        }, []);
+        return JSON.stringify(list);
+    }
+    if (typeof value === "object") {
+        return Object.keys(value)
+            .sort()
+            .reduce((result, key) => {
+                const item = value[key];
+                return result + (typeof item === "object"
+                    ? `${key}=${JSON.stringify(sortObj(item))}&`
+                    : `${key}=${item}&`);
+            }, "");
+    }
+    return String(value);
+}
+
+function sortObj(value) {
+    if (value === null) return value;
+    if (Array.isArray(value)) {
+        return [...value].sort().map(item => typeof item === "object" ? sortObj(item) : item);
+    }
+    if (typeof value === "object") {
+        return Object.keys(value)
+            .sort()
+            .reduce((result, key) => {
+                result[key] = typeof value[key] === "object" ? sortObj(value[key]) : value[key];
+                return result;
+            }, {});
+    }
+    return value;
+}
+
+function getParameter() {
+    if (pm.request.method === "GET") {
+        return pm.request.url.query.reduce((result, item) => {
+            result[item.key] = item.value;
+            return result;
+        }, {});
+    }
+    if (pm.request.method === "POST") {
+        return JSON.parse(pm.request.body.raw || "{}");
+    }
+    return null;
+}
+
+const SECRET = "8k&^$Hsk1?kkcj12^99K1ia";
+const timestamp = Date.now();
+const nonce = Math.round(Math.random() * 1000);
+const parameter = getParameter();
+const signSource = parameter && Object.keys(parameter).length > 0
+    ? { ...parameter, timestamp, nonce }
+    : { timestamp, nonce };
+const sign = CryptoJS.SHA256(stringifyObj(signSource) + SECRET).toString();
+
+pm.request.headers.upsert({ key: "timestamp", value: String(timestamp) });
+pm.request.headers.upsert({ key: "sign", value: sign });
+pm.request.headers.upsert({ key: "nonce", value: String(nonce) });
+"#;
+
 pub struct WorkspaceStore {
     inner: RwLock<WorkspaceData>,
     db: Mutex<Connection>,
@@ -109,6 +237,10 @@ impl WorkspaceStore {
             backup_legacy_json(&legacy_json_path)?;
         }
 
+        seed_default_environments(&mut conn)?;
+        seed_default_global_parameters(&mut conn)?;
+        seed_default_signature_scripts(&mut conn)?;
+
         let data = load_snapshot(&conn)?;
         Ok(Self {
             inner: RwLock::new(data),
@@ -134,9 +266,12 @@ impl WorkspaceStore {
         self.inner.read().apis.iter().find(|a| a.id == id).cloned()
     }
 
-    pub fn inherited_pre_request_scripts(&self, collection_id: Option<&str>) -> Vec<String> {
+    pub fn inherited_pre_request_scripts(
+        &self,
+        collection_id: Option<&str>,
+    ) -> anyhow::Result<Vec<String>> {
         let Some(collection_id) = collection_id else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let data = self.inner.read();
         let Some(collection) = data
@@ -144,23 +279,39 @@ impl WorkspaceStore {
             .iter()
             .find(|collection| collection.id == collection_id)
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let project_script = collection
+        let project = collection
             .project_id
             .as_deref()
-            .and_then(|project_id| {
-                data.projects
-                    .iter()
-                    .find(|project| project.id == project_id)
-            })
-            .map(|project| project.pre_request_script.as_str())
-            .unwrap_or_default();
-        [project_script, collection.pre_request_script.as_str()]
-            .into_iter()
-            .filter(|script| !script.trim().is_empty())
-            .map(str::to_string)
-            .collect()
+            .and_then(|project_id| data.projects.iter().find(|project| project.id == project_id));
+        let mut scripts = Vec::new();
+        if let Some(project) = project {
+            append_pre_request_scope(
+                &data,
+                &project.pre_request_script,
+                &project.pre_request_operations,
+                &mut scripts,
+            )?;
+        }
+        append_pre_request_scope(
+            &data,
+            &collection.pre_request_script,
+            &collection.pre_request_operations,
+            &mut scripts,
+        )?;
+        Ok(scripts)
+    }
+
+    pub fn resolve_pre_request_operations(
+        &self,
+        legacy_script: &str,
+        operations: &[PreRequestOperation],
+    ) -> anyhow::Result<Vec<String>> {
+        let data = self.inner.read();
+        let mut scripts = Vec::new();
+        append_pre_request_scope(&data, legacy_script, operations, &mut scripts)?;
+        Ok(scripts)
     }
 
     pub fn snapshot(&self) -> WorkspaceData {
@@ -393,7 +544,18 @@ impl WorkspaceStore {
         }
         let project = WorkspaceProject::new(name.to_string());
         g.projects.push(project.clone());
-        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        let sort = g
+            .scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == Some(project.id.as_str()))
+            .count() as i32;
+        g.scripts
+            .push(default_signature_script(project.id.clone(), sort));
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        set_meta(&tx, "projects", &g.projects)?;
+        set_meta(&tx, "scripts", &g.scripts)?;
+        tx.commit()?;
         Ok(project)
     }
 
@@ -460,6 +622,25 @@ impl WorkspaceStore {
 
     pub fn delete_script(&self, id: &str) -> anyhow::Result<()> {
         let mut data = self.inner.write();
+        let mut references = Vec::new();
+        for project in &data.projects {
+            if has_script_reference(&project.pre_request_operations, id) {
+                references.push(format!("项目「{}」", project.name));
+            }
+        }
+        for collection in &data.collections {
+            if has_script_reference(&collection.pre_request_operations, id) {
+                references.push(format!("集合「{}」", collection.name));
+            }
+        }
+        for api in &data.apis {
+            if has_script_reference(&api.pre_request_operations, id) {
+                references.push(format!("接口「{}」", api.name));
+            }
+        }
+        if !references.is_empty() {
+            anyhow::bail!("脚本仍被引用：{}", references.join("、"));
+        }
         let original_len = data.scripts.len();
         data.scripts.retain(|item| item.id != id);
         if data.scripts.len() == original_len {
@@ -548,6 +729,82 @@ impl WorkspaceStore {
                 data.apis[index] = api;
             }
             _ => anyhow::bail!("不支持的前置脚本作用域"),
+        }
+        Ok(())
+    }
+
+    pub fn set_pre_request_operations(
+        &self,
+        scope: &str,
+        id: &str,
+        operations: Vec<PreRequestOperation>,
+    ) -> anyhow::Result<()> {
+        if serde_json::to_vec(&operations)?.len() > 256 * 1024 {
+            anyhow::bail!("前置操作超过 256 KiB 限制");
+        }
+        let mut data = self.inner.write();
+        let project_id = match scope {
+            "project" => {
+                let project_id = data.projects
+                    .iter()
+                    .any(|project| project.id == id)
+                    .then(|| id.to_string())
+                    .context("项目不存在")?;
+                Some(project_id)
+            }
+            "collection" => data
+                .collections
+                .iter()
+                .find(|collection| collection.id == id)
+                .context("集合不存在")?
+                .project_id
+                .clone(),
+            "api" => {
+                let api = data.apis.iter().find(|api| api.id == id).context("接口不存在")?;
+                data.collections
+                    .iter()
+                    .find(|collection| collection.id == api.collection_id)
+                    .and_then(|collection| collection.project_id.clone())
+            }
+            _ => anyhow::bail!("不支持的前置操作作用域"),
+        };
+        validate_pre_request_operations(&data, &operations, project_id.as_deref())?;
+        match scope {
+            "project" => {
+                let project = data
+                    .projects
+                    .iter_mut()
+                    .find(|project| project.id == id)
+                    .context("项目不存在")?;
+                project.pre_request_operations = operations;
+                project.updated_at = now_ms();
+                set_meta(&self.db.lock(), "projects", &data.projects)?;
+            }
+            "collection" => {
+                let index = data
+                    .collections
+                    .iter()
+                    .position(|collection| collection.id == id)
+                    .context("集合不存在")?;
+                let mut collection = data.collections[index].clone();
+                collection.pre_request_operations = operations;
+                collection.updated_at = now_ms();
+                upsert_collection(&self.db.lock(), &collection)?;
+                data.collections[index] = collection;
+            }
+            "api" => {
+                let index = data
+                    .apis
+                    .iter()
+                    .position(|api| api.id == id)
+                    .context("接口不存在")?;
+                let mut api = data.apis[index].clone();
+                api.pre_request_operations = operations;
+                api.updated_at = now_ms();
+                upsert_api(&self.db.lock(), &api)?;
+                data.apis[index] = api;
+            }
+            _ => anyhow::bail!("不支持的前置操作作用域"),
         }
         Ok(())
     }
@@ -749,6 +1006,12 @@ impl WorkspaceStore {
     /// 整体保存接口。同步元数据只允许后端已有值覆盖前端空值。
     pub fn save_api(&self, mut api: ApiItem) -> anyhow::Result<ApiItem> {
         let mut g = self.inner.write();
+        let project_id = g
+            .collections
+            .iter()
+            .find(|collection| collection.id == api.collection_id)
+            .and_then(|collection| collection.project_id.as_deref());
+        validate_pre_request_operations(&g, &api.pre_request_operations, project_id)?;
         api.updated_at = now_ms();
         if let Some(slot) = g.apis.iter().find(|a| a.id == api.id) {
             api.created_at = slot.created_at;
@@ -1232,11 +1495,14 @@ impl WorkspaceStore {
             .collect();
 
         let (collection_id, applied, open_api_id) = self.with_data_mut(|data| {
-            let collection_index = data.collections.iter().position(|collection| {
-                same_project_root(collection.project_root.as_deref(), &document.project.root)
-            });
+            let collection_index = data
+                .collections
+                .iter()
+                .position(|collection| collection_matches_document(collection, document));
             let collection_id = if let Some(index) = collection_index {
                 let collection = &mut data.collections[index];
+                collection.name = document.collection.name.clone();
+                collection.java_ref = document.collection.java_ref.clone();
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.description = document.collection.description.clone();
@@ -1251,6 +1517,7 @@ impl WorkspaceStore {
             } else {
                 let mut collection = Collection::new(document.collection.name.clone());
                 collection.description = document.collection.description.clone();
+                collection.java_ref = document.collection.java_ref.clone();
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.variables = document.collection.variables.clone();
@@ -1393,13 +1660,14 @@ impl WorkspaceStore {
                         name: source.name.clone(),
                         method: source.method.clone(),
                         url: source.url.clone(),
-                        headers: Vec::new(),
+                        headers: source.headers.clone(),
                         query,
                         body: source.body.clone(),
                         auth: None,
                         options: None,
                         description: source.description.clone(),
                         pre_request_script: String::new(),
+                        pre_request_operations: Vec::new(),
                         test_script: String::new(),
                         java_ref: Some(source.java_ref.clone()),
                         schema: Some(schema),
@@ -1462,10 +1730,117 @@ impl WorkspaceStore {
     }
 }
 
+fn seed_default_environments(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_ENVIRONMENTS_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let existing: Vec<Environment> = load_payloads(
+        conn,
+        "SELECT payload FROM workspace_environments ORDER BY rowid",
+    )?;
+    let existing_names: HashSet<&str> = existing.iter().map(|env| env.name.as_str()).collect();
+    let tx = conn.transaction()?;
+    for (id, name, base_url) in DEFAULT_ENVIRONMENTS {
+        if existing_names.contains(name) {
+            continue;
+        }
+        let environment = Environment {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            variables: vec![EnvVar {
+                name: "baseUrl".into(),
+                value: (*base_url).to_string(),
+                ..EnvVar::default()
+            }],
+            collection_id: None,
+        };
+        upsert_environment(&tx, &environment)?;
+    }
+    set_meta(&tx, DEFAULT_ENVIRONMENTS_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn seed_default_global_parameters(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_GLOBAL_PARAMETERS_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let mut globals: Vec<EnvVar> = load_meta(conn, "globals")?.unwrap_or_default();
+    for (name, value, enabled, secret) in DEFAULT_GLOBAL_PARAMETERS {
+        if globals
+            .iter()
+            .any(|item| item.kind == "header" && item.name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        globals.push(EnvVar {
+            name: (*name).to_string(),
+            value: (*value).to_string(),
+            enabled: *enabled,
+            secret: *secret,
+            kind: "header".into(),
+            ..EnvVar::default()
+        });
+    }
+
+    let tx = conn.transaction()?;
+    set_meta(&tx, "globals", &globals)?;
+    set_meta(&tx, DEFAULT_GLOBAL_PARAMETERS_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn seed_default_signature_scripts(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_SIGNATURE_SCRIPT_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let projects: Vec<WorkspaceProject> = load_meta(conn, "projects")?.unwrap_or_default();
+    let mut scripts: Vec<ScriptLibraryItem> = load_meta(conn, "scripts")?.unwrap_or_default();
+    for project in projects {
+        if scripts.iter().any(|item| {
+            item.project_id.as_deref() == Some(project.id.as_str())
+                && item.name == DEFAULT_SIGNATURE_SCRIPT_NAME
+        }) {
+            continue;
+        }
+        let sort = scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == Some(project.id.as_str()))
+            .count() as i32;
+        scripts.push(default_signature_script(project.id, sort));
+    }
+
+    let tx = conn.transaction()?;
+    set_meta(&tx, "scripts", &scripts)?;
+    set_meta(&tx, DEFAULT_SIGNATURE_SCRIPT_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn default_signature_script(project_id: String, sort: i32) -> ScriptLibraryItem {
+    let timestamp = now_ms();
+    ScriptLibraryItem {
+        id: uid(),
+        project_id: Some(project_id),
+        name: DEFAULT_SIGNATURE_SCRIPT_NAME.into(),
+        description: "按请求参数、时间戳和随机数计算 SHA-256 签名".into(),
+        kind: "pre".into(),
+        code: DEFAULT_SIGNATURE_SCRIPT.into(),
+        enabled: true,
+        sort,
+        created_at: timestamp,
+        updated_at: timestamp,
+    }
+}
+
 fn preview_pcas_data(data: &WorkspaceData, document: &PcasDocument) -> PcasDiffSummary {
-    let collection = data.collections.iter().find(|collection| {
-        same_project_root(collection.project_root.as_deref(), &document.project.root)
-    });
+    let collection = data
+        .collections
+        .iter()
+        .find(|collection| collection_matches_document(collection, document));
     let mut summary = PcasDiffSummary {
         collection_id: collection.map(|collection| collection.id.clone()),
         ..PcasDiffSummary::default()
@@ -1539,6 +1914,7 @@ fn merge_pcas_api(api: &mut ApiItem, source: &PcasApi, folder_id: Option<String>
     api.url = source.url.clone();
     api.folder_id = folder_id;
     api.description = source.description.clone();
+    api.headers = merge_headers(&api.headers, &source.headers);
     api.query = merge_query_params(&api.query, &source.query);
     api.body = merge_request_body(&api.body, &source.body);
     api.schema = Some(merge_api_schema(api.schema.as_ref(), &source.schema));
@@ -1575,6 +1951,35 @@ fn merge_query_params(
         item.sync_state = Some(SourceFieldState::Removed);
         merged.push(item);
     }
+    merged
+}
+
+fn merge_headers(
+    existing: &[crate::store::HeaderPair],
+    incoming: &[crate::store::HeaderPair],
+) -> Vec<crate::store::HeaderPair> {
+    let incoming_names: HashSet<&str> = incoming.iter().map(|item| item.name.as_str()).collect();
+    let mut merged = Vec::with_capacity(existing.len().max(incoming.len()));
+    for source in incoming {
+        let mut item = source.clone();
+        if let Some(current) = existing
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(&source.name))
+        {
+            item.value = current.value.clone();
+        }
+        merged.push(item);
+    }
+    merged.extend(
+        existing
+            .iter()
+            .filter(|item| {
+                !incoming_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(item.name.as_str()))
+            })
+            .cloned(),
+    );
     merged
 }
 
@@ -1725,6 +2130,11 @@ fn same_project_root(existing: Option<&str>, incoming: &str) -> bool {
     })
 }
 
+fn collection_matches_document(collection: &Collection, document: &PcasDocument) -> bool {
+    same_project_root(collection.project_root.as_deref(), &document.project.root)
+        && collection.java_ref.as_deref() == document.collection.java_ref.as_deref()
+}
+
 fn normalize_project_root(value: &str) -> String {
     let normalized = value.trim().replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');
@@ -1801,6 +2211,127 @@ fn resolve_target_collection(
         Ok(collection_id.to_string())
     } else {
         anyhow::bail!("目标集合不存在")
+    }
+}
+
+fn has_script_reference(operations: &[PreRequestOperation], script_id: &str) -> bool {
+    operations.iter().any(|operation| {
+        operation.kind == "script_ref" && operation.script_id.as_deref() == Some(script_id)
+    })
+}
+
+fn validate_pre_request_operations(
+    data: &WorkspaceData,
+    operations: &[PreRequestOperation],
+    project_id: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut ids = HashSet::new();
+    for operation in operations {
+        if operation.id.trim().is_empty() || !ids.insert(operation.id.as_str()) {
+            anyhow::bail!("前置操作 ID 不能为空或重复");
+        }
+        match operation.kind.as_str() {
+            "script_ref" => {
+                let script_id = operation.script_id.as_deref().context("脚本引用不能为空")?;
+                let script = data
+                    .scripts
+                    .iter()
+                    .find(|script| script.id == script_id)
+                    .context("引用的脚本不存在")?;
+                let project_id = project_id.context("当前集合尚未归入项目，不能引用项目脚本")?;
+                if script.project_id.as_deref() != Some(project_id) {
+                    anyhow::bail!("不能引用其他项目的脚本");
+                }
+            }
+            "set_variable" if operation.enabled && operation.name.trim().is_empty() => {
+                anyhow::bail!("设置变量操作缺少变量名");
+            }
+            "assertion" if operation.enabled && operation.value.trim().is_empty() => {
+                anyhow::bail!("断言模板缺少校验内容");
+            }
+            "sub_request" if operation.enabled && operation.url.trim().is_empty() => {
+                anyhow::bail!("发送子请求操作缺少 URL");
+            }
+            "set_variable" | "assertion" | "sub_request" => {}
+            _ => anyhow::bail!("不支持的前置操作类型：{}", operation.kind),
+        }
+    }
+    Ok(())
+}
+
+fn append_pre_request_scope(
+    data: &WorkspaceData,
+    legacy_script: &str,
+    operations: &[PreRequestOperation],
+    output: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if !legacy_script.trim().is_empty() {
+        output.push(legacy_script.to_string());
+    }
+    for operation in operations.iter().filter(|operation| operation.enabled) {
+        if let Some(script) = compile_pre_request_operation(data, operation)? {
+            output.push(script);
+        }
+    }
+    Ok(())
+}
+
+fn compile_pre_request_operation(
+    data: &WorkspaceData,
+    operation: &PreRequestOperation,
+) -> anyhow::Result<Option<String>> {
+    let quote = |value: &str| serde_json::to_string(value).map_err(anyhow::Error::from);
+    match operation.kind.as_str() {
+        "script_ref" => {
+            let script_id = operation.script_id.as_deref().context("脚本引用不能为空")?;
+            let script = data
+                .scripts
+                .iter()
+                .find(|script| script.id == script_id)
+                .with_context(|| format!("引用的脚本不存在：{script_id}"))?;
+            if !script.enabled || script.code.trim().is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(script.code.clone()))
+        }
+        "set_variable" => {
+            if operation.name.trim().is_empty() {
+                anyhow::bail!("设置变量操作缺少变量名");
+            }
+            Ok(Some(format!(
+                "pm.variables.set({}, {});",
+                quote(operation.name.trim())?,
+                quote(&operation.value)?,
+            )))
+        }
+        "assertion" => {
+            let parameter = quote(&operation.value)?;
+            let script = match operation.name.as_str() {
+                "url_contains" => format!(
+                    "if (!String(pm.request.url).includes({parameter})) throw new Error(\"前置断言失败：请求 URL 不包含指定内容\");"
+                ),
+                _ => format!(
+                    "if (pm.variables.get({parameter}) == null) throw new Error(\"前置断言失败：变量未设置\");"
+                ),
+            };
+            Ok(Some(script))
+        }
+        "sub_request" => {
+            if operation.url.trim().is_empty() {
+                anyhow::bail!("发送子请求操作缺少 URL");
+            }
+            let method = if operation.method.trim().is_empty() {
+                "GET"
+            } else {
+                operation.method.trim()
+            };
+            Ok(Some(format!(
+                "pm.sendRequest({{ url: {}, method: {} }}, (error, response) => {{ if (error) throw error; console.log(\"sub request\", response.code); }});",
+                quote(operation.url.trim())?,
+                quote(&method.to_uppercase())?,
+            )))
+        }
+        _ => anyhow::bail!("不支持的前置操作类型：{}", operation.kind),
     }
 }
 

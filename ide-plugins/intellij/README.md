@@ -14,7 +14,16 @@ The plugin archive is generated under `build/distributions/`.
 
 ## Export
 
-Configure the pairing token under `Settings | Tools | PulseCap`. In the Project view, right-click
-a project root, directory, or Java controller file and select `导出 API 到 PulseCap`. The plugin
-shows the import diff before sending it to the loopback service. When direct delivery fails, it
-writes `.pcap-api.json` to the project root and puts the same PCAS document on the clipboard.
+Configure the pairing token under `Settings | Tools | PulseCap`. In the editor, right-click inside
+a Spring Controller and select `导出到 PulseCap` to export that Controller only. In the Project view,
+right-click a Java file, directory, or package to recursively export every Controller below it.
+Each Controller becomes its own PulseCap collection; the class JavaDoc is used as the collection
+name and description. The plugin shows one aggregated import diff before applying the selected
+changes. When direct delivery fails, it writes one or more `.pcap-api.json` files under the project
+root and puts the PCAS documents on the clipboard.
+
+For a local IDEA SDK build (useful on the developer machine):
+
+```shell
+./gradlew buildPlugin -PlocalIdeaPath="$HOME/Applications/IntelliJ IDEA.app/Contents"
+```

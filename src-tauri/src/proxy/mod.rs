@@ -578,6 +578,13 @@ async fn handle_http(
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".into());
     let protocol = if https { "HTTPS" } else { "HTTP" }.to_string();
+    let http_version = format!("{:?}", req.version());
+    let is_websocket = req
+        .headers()
+        .get("upgrade")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
     let source = classify_source(peer);
     let mut req_headers = header_pairs(req.headers());
 
@@ -604,6 +611,7 @@ async fn handle_http(
             req_headers.push(HeaderPair {
                 name: name.clone(),
                 value: value.clone(),
+                ..Default::default()
             });
         }
     }
@@ -618,6 +626,8 @@ async fn handle_http(
             host.clone(),
             path.clone(),
             protocol.clone(),
+            http_version,
+            is_websocket,
             source,
             Some(peer.ip().to_string()),
             req_headers.clone(),
@@ -662,6 +672,7 @@ async fn handle_http(
         let mut res_headers = vec![HeaderPair {
             name: "content-type".into(),
             value: mock.content_type.clone(),
+            ..Default::default()
         }];
         ctx.state
             .rules
@@ -891,6 +902,7 @@ fn header_pairs(map: &HeaderMap) -> Vec<HeaderPair> {
         .map(|(k, v)| HeaderPair {
             name: k.to_string(),
             value: v.to_str().unwrap_or("").to_string(),
+            ..Default::default()
         })
         .collect()
 }

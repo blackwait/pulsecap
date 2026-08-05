@@ -1,5 +1,6 @@
 //! PCAS v1 传输模型与增量同步规则。
 
+use crate::store::HeaderPair;
 use crate::workspace::http_client::{QueryParam, RequestBody};
 use crate::workspace::model::{ApiSchema, SourceRef};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct PcasProject {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PcasCollection {
+    #[serde(default)]
+    pub java_ref: Option<String>,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -98,6 +101,8 @@ pub struct PcasApi {
     #[serde(default)]
     pub query: Vec<QueryParam>,
     #[serde(default)]
+    pub headers: Vec<HeaderPair>,
+    #[serde(default)]
     pub body: RequestBody,
     #[serde(default)]
     pub schema: ApiSchema,
@@ -155,6 +160,9 @@ impl PcasDocument {
         validate_text("项目名", &self.project.name, 256, false)?;
         validate_text("项目根目录", &self.project.root, 4096, false)?;
         validate_text("集合名", &self.collection.name, 256, false)?;
+        if let Some(java_ref) = self.collection.java_ref.as_deref() {
+            validate_class_ref(java_ref)?;
+        }
         if self.folders.len() > 10_000 || self.apis.len() > 50_000 {
             anyhow::bail!("PCAS 文档项目数量超过限制");
         }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { SessionList } from "./components/SessionList";
@@ -16,7 +16,6 @@ import { RulesPage } from "./components/RulesPage";
 import { WorkspacePage } from "./components/workspace/WorkspacePage";
 import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
-import { pinHost } from "./lib/hostPins";
 import { writeClipboard } from "./lib/clipboard";
 import { defaultRequestOptions, type RequestSpec } from "./workspaceTypes";
 import {
@@ -83,38 +82,11 @@ function capturedRequestSpec(detail: SessionDetail): RequestSpec {
   };
 }
 
-function formatRequest(detail: SessionDetail) {
-  return `${detail.method} ${detail.url}\n${detail.req_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.req_body_text ? `\n\n${detail.req_body_text}` : ""}`;
-}
-
-function formatResponse(detail: SessionDetail) {
-  return `HTTP ${detail.status ?? 0}\n${detail.res_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.res_body_text ? `\n\n${detail.res_body_text}` : ""}`;
-}
-
-function compareText(leftLabel: string, left: string, rightLabel: string, right: string) {
-  const leftLines = left.split("\n");
-  const rightLines = right.split("\n");
-  const rows = Math.max(leftLines.length, rightLines.length);
-  const output = [`--- ${leftLabel}`, `+++ ${rightLabel}`];
-  for (let index = 0; index < rows; index += 1) {
-    const before = leftLines[index];
-    const after = rightLines[index];
-    if (before === after) {
-      if (before !== undefined) output.push(`  ${before}`);
-      continue;
-    }
-    if (before !== undefined) output.push(`- ${before}`);
-    if (after !== undefined) output.push(`+ ${after}`);
-  }
-  return output.join("\n");
-}
-
 export default function App() {
   const [nav, setNav] = useState<NavKey>("capture");
   const [status, setStatus] = useState<ProxyStatus>(emptyStatus);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
   const [notes, setNotes] = useState<Record<string, string>>(() => {
     try {
@@ -137,13 +109,6 @@ export default function App() {
   const [lan, setLan] = useState<LanInfo>(emptyLan);
   const [toast, setToast] = useState<string | null>(null);
   const [diagText, setDiagText] = useState<string | null>(null);
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem("pulsecap.session.bookmarks.v1") ?? "[]") as string[]);
-    } catch {
-      return new Set();
-    }
-  });
   const [debugTabs, setDebugTabs] = useState<Array<{ id: string; name: string; proto: string; filter: string; host: string | null }>>([
     { id: "default", name: "调试", proto: "全部", filter: "", host: null },
   ]);
@@ -275,16 +240,44 @@ export default function App() {
     };
   }, [showToast]);
 
+  // 仅在选中会话本身变化时拉详情，避免抓包列表高频 upsert/轮询导致整表详情反复 IPC + 重渲染卡顿
+  const selectedFingerprint = useMemo(() => {
+    if (!selectedId) return null;
+    const s = sessions.find((item) => item.id === selectedId);
+    if (!s) return selectedId;
+    return [
+      s.id,
+      s.status ?? "",
+      s.ended_at ?? "",
+      s.res_size,
+      s.req_size,
+      s.error ?? "",
+      s.timings.total_ms ?? "",
+      s.timings.ttfb_ms ?? "",
+    ].join("|");
+  }, [selectedId, sessions]);
+
+  const [, startDetailTransition] = useTransition();
+
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       return;
     }
+    let cancelled = false;
     api
       .getSession(selectedId)
-      .then(setDetail)
-      .catch(() => setDetail(null));
-  }, [selectedId, sessions]);
+      .then((next) => {
+        if (cancelled) return;
+        startDetailTransition(() => setDetail(next));
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, selectedFingerprint, startDetailTransition]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -296,46 +289,47 @@ export default function App() {
         const p = (s.protocol || "").toLowerCase();
         const path = (s.path || "").toLowerCase();
         const url = (s.url || "").toLowerCase();
-        const ct = ""; // summary 无 content-type，用 url/path/protocol 近似
+        const ct = (s.res_content_type || "").toLowerCase();
+        const bodyKind = s.res_body_kind;
+        const httpVersion = (s.http_version || "").toLowerCase();
         switch (protoFilter) {
           case "HTTP":
             if (!(p.includes("http") || url.startsWith("http"))) return false;
             break;
           case "WebSocket":
-            if (!(p.includes("ws") || url.startsWith("ws"))) return false;
+            if (!(s.is_websocket || (!s.http_version && (p.includes("ws") || url.startsWith("ws"))))) return false;
             break;
           case "SSE":
-            if (!(path.includes("sse") || url.includes("event-stream") || p.includes("sse"))) return false;
+            if (!(ct === "text/event-stream" || (!ct && (path.includes("sse") || url.includes("event-stream") || p.includes("sse"))))) return false;
             break;
           case "HTTP1":
-            if (!(p.includes("http/1") || p === "http/1.1" || p === "http/1.0")) return false;
+            if (!(httpVersion.startsWith("http/1") || (!httpVersion && p.includes("http/1")))) return false;
             break;
           case "HTTP2":
-            if (!(p.includes("http/2") || p.includes("h2"))) return false;
+            if (!(httpVersion === "http/2" || (!httpVersion && (p.includes("http/2") || p.includes("h2"))))) return false;
             break;
           case "JSON":
-            if (!(url.includes(".json") || path.endsWith(".json") || path.includes("json"))) return false;
+            if (!(bodyKind === "json" || (!bodyKind && (url.includes(".json") || path.endsWith(".json") || path.includes("json"))))) return false;
             break;
           case "文本":
-            if (!(path.endsWith(".txt") || path.endsWith(".csv") || path.endsWith(".log"))) return false;
+            if (!(bodyKind === "text" || (!bodyKind && (path.endsWith(".txt") || path.endsWith(".csv") || path.endsWith(".log"))))) return false;
             break;
           case "HTML":
-            if (!(path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))) return false;
+            if (!(bodyKind === "html" || (!bodyKind && (path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))))) return false;
             break;
           case "图片":
-            if (!(/\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|svg|ico|bmp)(\?|$)/i.test(url))) return false;
+            if (!(bodyKind === "image" || (!bodyKind && (/\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(url))))) return false;
             break;
           case "媒体":
-            if (!(/\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(path) || /\.(mp4|webm|mp3|m4a|wav|mov|m3u8)(\?|$)/i.test(url))) return false;
+            if (!(bodyKind === "media" || (!bodyKind && (/\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(path) || /\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(url))))) return false;
             break;
           case "二进制":
-            if (!(/\.(bin|dat|wasm|exe|dmg|zip|gz|apk)(\?|$)/i.test(path))) return false;
+            if (!(bodyKind === "binary" || (!bodyKind && /\.(bin|dat|wasm|exe|dmg|zip|gz|7z|rar|apk|pdf|woff2?|ttf|otf)(\?|$)/i.test(path)))) return false;
             break;
           default:
             if (p !== protoFilter.toLowerCase()) return false;
             break;
         }
-        void ct;
       }
       if (!q) return true;
       return (
@@ -350,38 +344,6 @@ export default function App() {
       );
     });
   }, [sessions, filter, hostFilter, hostQuery, protoFilter]);
-  useEffect(() => {
-    if (nav !== "capture") return;
-    const onKey = (e: KeyboardEvent) => {
-      const meta = e.metaKey || e.ctrlKey;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
-      if (meta && e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        setCheckedIds(new Set(filtered.map((s) => s.id)));
-      } else if ((e.key === "Backspace" || e.key === "Delete") && checkedIds.size > 0) {
-        e.preventDefault();
-        void (async () => {
-          const ids = [...checkedIds];
-          try {
-            const n = await api.removeSessions(ids);
-            setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
-            setCheckedIds(new Set());
-            if (selectedId && ids.includes(selectedId)) {
-              setSelectedId(null);
-              setDetail(null);
-            }
-            showToast(`已删除 ${n} 条`);
-          } catch (err) {
-            showToast(String(err));
-          }
-        })();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [nav, filtered, checkedIds, selectedId, showToast]);
-
   const onStart = async () => {
     try {
       const s = await api.startProxy();
@@ -482,7 +444,6 @@ export default function App() {
       await api.clearSessions();
       setSessions([]);
       setSelectedId(null);
-      setCheckedIds(new Set());
       setDetail(null);
       setHostFilter(null);
       await refreshStatus();
@@ -668,60 +629,6 @@ export default function App() {
           }
           break;
         }
-        case "select_all": {
-          setCheckedIds(new Set(filtered.map((s) => s.id)));
-          break;
-        }
-        case "select_invert": {
-          const next = new Set<string>();
-          for (const s of filtered) {
-            if (!checkedIds.has(s.id)) next.add(s.id);
-          }
-          setCheckedIds(next);
-          break;
-        }
-        case "select_same_host": {
-          const next = new Set(
-            filtered.filter((s) => s.host === session.host).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同域名 ${next.size} 条`);
-          break;
-        }
-        case "select_same_path": {
-          const next = new Set(
-            filtered.filter((s) => s.path === session.path).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同路径 ${next.size} 条`);
-          break;
-        }
-        case "select_same_url": {
-          const next = new Set(
-            filtered.filter((s) => s.url === session.url).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同 URL ${next.size} 条`);
-          break;
-        }
-        case "select_reuse": {
-          const next = new Set(
-            filtered
-              .filter((item) => item.host === session.host && item.protocol === session.protocol)
-              .map((item) => item.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同域名与协议 ${next.size} 条`);
-          break;
-        }
-        case "select_partial": {
-          const matched = filtered
-            .filter((item) => item.req_size > 0 || item.res_size > 0)
-            .map((item) => item.id);
-          setCheckedIds(new Set(matched));
-          showToast(`已选包含正文 ${matched.length} 条`);
-          break;
-        }
         case "view_open_url": {
           window.open(session.url, "_blank", "noopener,noreferrer");
           break;
@@ -757,21 +664,6 @@ export default function App() {
           setHostQuery(session.host);
           showToast(`过滤 ${session.host}`);
           break;
-        case "diff_req":
-        case "diff_res": {
-          if (ids.length < 2) {
-            showToast("请先选择两条会话再进行对比");
-            break;
-          }
-          const [left, right] = await Promise.all(ids.slice(0, 2).map((id) => api.getSession(id)));
-          setDiagText(compareText(
-            `#${left.index}`,
-            action === "diff_req" ? formatRequest(left) : formatResponse(left),
-            `#${right.index}`,
-            action === "diff_req" ? formatRequest(right) : formatResponse(right),
-          ));
-          break;
-        }
         case "export_har": {
           const path = await api.exportHar(ids);
           showToast(`HAR 已导出: ${path}`);
@@ -897,21 +789,6 @@ export default function App() {
           showToast("已暂停后续会话写入，点击继续可恢复");
           break;
         }
-        case "pin_host": {
-          pinHost(session.host);
-          showToast(`已置顶 ${session.host}`);
-          break;
-        }
-        case "bookmark_add": {
-          setBookmarkedIds((current) => {
-            const next = new Set(current);
-            ids.forEach((id) => next.add(id));
-            localStorage.setItem("pulsecap.session.bookmarks.v1", JSON.stringify([...next]));
-            return next;
-          });
-          showToast(`已收藏 ${ids.length} 条会话`);
-          break;
-        }
         case "highlight": {
           setHighlightedIds((prev) => {
             const next = new Set(prev);
@@ -952,11 +829,6 @@ export default function App() {
         case "delete": {
           const n = await api.removeSessions(ids);
           setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
-          setCheckedIds((prev) => {
-            const next = new Set(prev);
-            ids.forEach((id) => next.delete(id));
-            return next;
-          });
           if (selectedId && ids.includes(selectedId)) {
             setSelectedId(null);
             setDetail(null);
@@ -988,8 +860,6 @@ export default function App() {
           onSelectHost={setHostFilter}
           filter={filter}
           onFilter={setFilter}
-          bookmarkedIds={bookmarkedIds}
-          onSelectSession={setSelectedId}
           proto={protoFilter}
           onProto={setProtoFilter}
         />
@@ -1041,13 +911,15 @@ export default function App() {
             />
             <div className="pc-capture-list-pane">
               <SplitPane
+                initialRightRatio={0.32}
+                storageKey="pulsecap.split.rightPx.v3"
                 left={
                   <SessionList
                     sessions={filtered}
                     selectedId={selectedId}
-                    checkedIds={checkedIds}
                     onSelect={setSelectedId}
-                    onCheckedChange={setCheckedIds}
+                    filter={filter}
+                    onFilter={setFilter}
                     autoScroll={settings.auto_scroll}
                     highlightedIds={highlightedIds}
                     onContextAction={onListContextAction}
@@ -1217,40 +1089,6 @@ export default function App() {
           />
           </div>
         )}
-        <div className="pc-statusbar">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                status.running ? "bg-run animate-pulse-dot" : "bg-ink-dim"
-              }`}
-            />
-            {status.running
-              ? `Proxying on ${status.lan_ips?.[0] || status.listen_addr}:${status.port}`
-              : "Idle"}
-          </span>
-          <span className="text-ink-dim">·</span>
-          <span>
-            {status.system_proxy
-              ? "系统代理 ON"
-              : status.system_proxy_pending
-                ? "系统代理待启动"
-                : "系统代理 OFF"}
-          </span>
-          <span className="text-ink-dim">·</span>
-          <span className="tabular-nums">
-            共 {filtered.length}/{status.session_count} 项
-            {checkedIds.size > 0 ? `（选择 ${checkedIds.size} 项）` : ""}
-          </span>
-          {hostFilter ? (
-            <>
-              <span className="text-ink-dim">·</span>
-              <span className="font-mono truncate max-w-[220px]" title={hostFilter}>
-                {hostFilter}
-              </span>
-            </>
-          ) : null}
-          <span className="ml-auto text-ink-dim">PulseCap</span>
-        </div>
       </div>
 
       {toast && (

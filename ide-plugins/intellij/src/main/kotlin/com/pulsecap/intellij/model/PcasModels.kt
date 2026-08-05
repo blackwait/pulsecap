@@ -37,6 +37,8 @@ data class PcasController(
 
 data class PcasApi(
     val javaRef: String,
+    /** 不含路由后缀的方法签名，用于单方法导出筛选。 */
+    val methodJavaRef: String,
     val hash: String,
     val name: String,
     val description: String,
@@ -46,6 +48,9 @@ data class PcasApi(
     val alternatePaths: List<String>,
     val consumes: List<String>,
     val query: List<PcasParameter>,
+    val headers: List<PcasParameter>,
+    val cookies: List<PcasParameter>,
+    val form: List<PcasParameter>,
     val pathVariables: List<PcasParameter>,
     val multipart: List<PcasParameter>,
     val requestBody: PcasBody?,

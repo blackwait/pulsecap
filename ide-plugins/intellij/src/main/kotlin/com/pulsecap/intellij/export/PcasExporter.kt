@@ -7,6 +7,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiJavaFile
+import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiMethod
 import com.pulsecap.intellij.model.PcasDocument
@@ -18,7 +19,7 @@ import com.pulsecap.intellij.parser.SpringControllerParser
 import com.pulsecap.intellij.settings.PulseCapSettings
 
 internal class PcasExporter(private val project: Project) {
-    fun build(roots: List<VirtualFile>): PcasDocument {
+    fun build(roots: List<VirtualFile>): List<PcasDocument> {
         val parser = SpringControllerParser(project)
         val psiManager = PsiManager.getInstance(project)
         val projectRoot = project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
@@ -33,10 +34,16 @@ internal class PcasExporter(private val project: Project) {
             selectedRoots.size == 1 && !selectedRoots.single().isDirectory -> "controller"
             else -> "directory"
         }
-        return buildDocument(controllers, scopeKind, if (scopeKind == "project") emptyList() else controllers.map { it.javaRef })
+        return buildDocuments(controllers, scopeKind)
     }
 
-    fun buildMethods(methods: List<PsiMethod>): PcasDocument {
+    fun buildClasses(classes: List<PsiClass>): List<PcasDocument> {
+        val parser = SpringControllerParser(project)
+        val controllers = classes.mapNotNull(parser::parseClass).distinctBy { it.javaRef }.sortedBy { it.javaRef }
+        return buildDocuments(controllers, "controller")
+    }
+
+    fun buildMethods(methods: List<PsiMethod>): List<PcasDocument> {
         val methodRefs = methods.map { method -> PsiSupport.javaRef(method) }.toSet()
         val parser = SpringControllerParser(project)
         val controllers = methods
@@ -44,33 +51,37 @@ internal class PcasExporter(private val project: Project) {
             .distinctBy { it.virtualFile.path }
             .flatMap(parser::parse)
             .mapNotNull { controller ->
-                controller.copy(apis = controller.apis.filter { it.javaRef in methodRefs })
+                controller.copy(apis = controller.apis.filter { it.methodJavaRef in methodRefs })
                     .takeIf { it.apis.isNotEmpty() }
             }
             .sortedBy { it.javaRef }
-        return buildDocument(controllers, "method", methodRefs.sorted())
+        return controllers.flatMap { controller ->
+            val selected = controller.apis.filter { it.methodJavaRef in methodRefs }
+            buildDocuments(listOf(controller.copy(apis = selected)), "method")
+        }
     }
 
-    private fun buildDocument(
+    private fun buildDocuments(
         controllers: List<com.pulsecap.intellij.model.PcasController>,
         scopeKind: String,
-        scopeRefs: List<String>,
-    ): PcasDocument = PcasDocument(
+    ): List<PcasDocument> = controllers.map { controller ->
+        PcasDocument(
             project = PcasProject(
                 name = project.name,
                 root = project.basePath.orEmpty().replace('\\', '/'),
             ),
             scope = PcasScope(
                 kind = scopeKind,
-                complete = true,
-                javaRefs = scopeRefs,
+                complete = scopeKind != "method",
+                javaRefs = controller.apis.map { it.javaRef },
             ),
             responseWrapperTemplate = PulseCapSettings.getInstance()
                 .responseWrapperTemplate
                 .takeIf(String::isNotBlank),
             environments = EnvironmentScanner(project).scan(),
-            controllers = controllers,
+            controllers = listOf(controller),
         )
+    }
 
     private fun collectJavaFiles(roots: List<VirtualFile>): List<VirtualFile> {
         val index = ProjectFileIndex.getInstance(project)

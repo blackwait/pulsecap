@@ -25,6 +25,9 @@ thiserror = "1"
 anyhow = "1"
 parking_lot = "0.12"
 bytes = "1"
+flate2 = "1"
+brotli = "8"
+zstd = "0.13"
 http = "1"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }

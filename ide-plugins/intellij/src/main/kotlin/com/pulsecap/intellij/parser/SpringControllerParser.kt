@@ -15,6 +15,11 @@ internal class SpringControllerParser(private val project: Project) {
         .filter(::isController)
         .mapNotNull(::parseController)
 
+    fun parseClass(psiClass: PsiClass): PcasController? =
+        psiClass.takeIf(::isController)?.let(::parseController)
+
+    fun isControllerClass(psiClass: PsiClass): Boolean = isController(psiClass)
+
     private fun isController(psiClass: PsiClass): Boolean =
         psiClass.hasAnnotation(CONTROLLER, REST_CONTROLLER) &&
             psiClass.methods.any { mapping(it) != null }
@@ -24,8 +29,8 @@ internal class SpringControllerParser(private val project: Project) {
         val javaFile = psiClass.containingFile?.virtualFile ?: return null
         val projectRoot = project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
         val sourceFile = projectRoot?.let { VfsUtilCore.getRelativePath(javaFile, it) } ?: javaFile.path
-        val classPaths = mapping(psiClass)?.paths.orEmpty().ifEmpty { listOf("") }
-        val apis = psiClass.methods.mapNotNull { method -> parseMethod(method, classPaths, sourceFile) }
+        val classMapping = mapping(psiClass)
+        val apis = psiClass.methods.flatMap { method -> parseMethod(method, classMapping, sourceFile) }
         if (apis.isEmpty()) return null
         return PcasController(
             javaRef = qualifiedName,
@@ -36,39 +41,60 @@ internal class SpringControllerParser(private val project: Project) {
         )
     }
 
-    private fun parseMethod(method: PsiMethod, classPaths: List<String>, sourceFile: String): PcasApi? {
-        val methodMapping = mapping(method) ?: return null
+    private fun parseMethod(method: PsiMethod, classMapping: Mapping?, sourceFile: String): List<PcasApi> {
+        val methodMapping = mapping(method) ?: return emptyList()
+        val classPaths = classMapping?.paths.orEmpty().ifEmpty { listOf("") }
         val methodPaths = methodMapping.paths.ifEmpty { listOf("") }
         val paths = classPaths.flatMap { classPath ->
             methodPaths.map { methodPath -> normalizePath(classPath, methodPath) }
         }.distinct().sorted()
-        val path = paths.firstOrNull() ?: "/"
-        val httpMethod = methodMapping.methods.firstOrNull() ?: "GET"
-        val javaRef = PsiSupport.javaRef(method)
+        val classMethods = classMapping?.methods.orEmpty()
+        val methodMethods = methodMapping.methods
+        val httpMethods = when {
+            classMethods.isEmpty() && methodMethods.isEmpty() -> ALL_HTTP_METHODS
+            classMethods.isEmpty() -> methodMethods
+            methodMethods.isEmpty() -> classMethods
+            else -> classMethods.intersect(methodMethods.toSet()).toList()
+        }.distinct().sorted()
+        if (httpMethods.isEmpty()) return emptyList()
+        val consumes = methodMapping.consumes.ifEmpty { classMapping?.consumes.orEmpty() }.distinct().sorted()
         val query = mutableListOf<PcasParameter>()
+        val headers = mutableListOf<PcasParameter>()
+        val cookies = mutableListOf<PcasParameter>()
+        val form = mutableListOf<PcasParameter>()
         val pathVariables = mutableListOf<PcasParameter>()
         val multipart = mutableListOf<PcasParameter>()
         var requestBody: PcasBody? = null
         var requestFields = emptyList<PcasFieldDoc>()
 
+        val multipartRequest = consumes.any { it.lowercase().startsWith("multipart/") }
+        val formRequest = consumes.any { it.lowercase().startsWith("application/x-www-form-urlencoded") }
         method.parameterList.parameters.forEach { parameter ->
             val requestParam = parameter.annotation(REQUEST_PARAM)
             val pathVariable = parameter.annotation(PATH_VARIABLE)
+            val requestHeader = parameter.annotation(REQUEST_HEADER)
+            val cookieValue = parameter.annotation(COOKIE_VALUE)
             val requestPart = parameter.annotation(REQUEST_PART)
             val body = parameter.annotation(REQUEST_BODY)
             when {
-                requestParam != null -> query += parameterInfo(parameter, requestParam, true)
+                requestHeader != null -> headers += parameterInfo(parameter, requestHeader, true)
+                cookieValue != null -> cookies += parameterInfo(parameter, cookieValue, true)
                 pathVariable != null -> pathVariables += parameterInfo(parameter, pathVariable, true)
                 requestPart != null || isMultipart(parameter.type) -> multipart += parameterInfo(parameter, requestPart, false)
+                requestParam != null && multipartRequest -> multipart += parameterInfo(parameter, requestParam, false)
+                requestParam != null && formRequest -> form += parameterInfo(parameter, requestParam, true)
+                requestParam != null -> query += parameterInfo(parameter, requestParam, true)
                 body != null -> {
                     val schema = schemaBuilder.build(parameter.type)
                     requestFields = schema.fields
                     requestBody = PcasBody(
                         javaType = parameter.type.canonicalText,
-                        contentType = methodMapping.consumes.firstOrNull() ?: "application/json",
+                        contentType = consumes.firstOrNull() ?: "application/json",
                         example = schema.example,
                     )
                 }
+                isSimpleType(parameter.type) -> query += parameterInfo(parameter, null, false)
+                else -> form += parameterInfo(parameter, null, false)
             }
         }
 
@@ -86,49 +112,62 @@ internal class SpringControllerParser(private val project: Project) {
         val description = PsiSupport.docText(method)
         val deprecated = method.hasAnnotation(JAVA_DEPRECATED, KOTLIN_DEPRECATED) ||
             method.containingClass?.hasAnnotation(JAVA_DEPRECATED, KOTLIN_DEPRECATED) == true
-        val consumes = methodMapping.consumes.sorted()
         val responseFields = responseSchema?.fields.orEmpty()
-        val hash = SourceHasher.hash(
-            javaRef = javaRef,
-            name = name,
-            description = description,
-            deprecated = deprecated,
-            method = httpMethod,
-            path = path,
-            alternatePaths = paths.drop(1),
-            consumes = consumes,
-            query = query,
-            pathVariables = pathVariables,
-            multipart = multipart,
-            requestBody = requestBody,
-            response = response,
-            requestFields = requestFields,
-            responseFields = responseFields,
+        val methodJavaRef = PsiSupport.javaRef(method)
+        val source = PcasSource(
+            file = sourceFile,
+            line = PsiSupport.sourceLine(method),
+            className = method.containingClass?.qualifiedName.orEmpty(),
+            methodName = method.name,
         )
-        return PcasApi(
-            javaRef = javaRef,
-            hash = hash,
-            name = name,
-            description = description,
-            deprecated = deprecated,
-            method = httpMethod,
-            path = path,
-            alternatePaths = paths.drop(1),
-            consumes = consumes,
-            query = query,
-            pathVariables = pathVariables,
-            multipart = multipart,
-            requestBody = requestBody,
-            response = response,
-            requestFields = requestFields,
-            responseFields = responseFields,
-            source = PcasSource(
-                file = sourceFile,
-                line = PsiSupport.sourceLine(method),
-                className = method.containingClass?.qualifiedName.orEmpty(),
-                methodName = method.name,
-            ),
-        )
+        return httpMethods.flatMap { httpMethod ->
+            paths.map { path ->
+                val javaRef = PsiSupport.routeJavaRef(method, httpMethod, path)
+                val hash = SourceHasher.hash(
+                    javaRef = javaRef,
+                    name = name,
+                    description = description,
+                    deprecated = deprecated,
+                    method = httpMethod,
+                    path = path,
+                    alternatePaths = emptyList(),
+                    consumes = consumes,
+                    query = query,
+                    headers = headers,
+                    cookies = cookies,
+                    form = form,
+                    pathVariables = pathVariables,
+                    multipart = multipart,
+                    requestBody = requestBody,
+                    response = response,
+                    requestFields = requestFields,
+                    responseFields = responseFields,
+                )
+                PcasApi(
+                    javaRef = javaRef,
+                    methodJavaRef = methodJavaRef,
+                    hash = hash,
+                    name = name,
+                    description = description,
+                    deprecated = deprecated,
+                    method = httpMethod,
+                    path = path,
+                    alternatePaths = emptyList(),
+                    consumes = consumes,
+                    query = query,
+                    headers = headers,
+                    cookies = cookies,
+                    form = form,
+                    pathVariables = pathVariables,
+                    multipart = multipart,
+                    requestBody = requestBody,
+                    response = response,
+                    requestFields = requestFields,
+                    responseFields = responseFields,
+                    source = source,
+                )
+            }
+        }
     }
 
     private fun parameterInfo(
@@ -196,7 +235,6 @@ internal class SpringControllerParser(private val project: Project) {
             PATCH_MAPPING -> listOf("PATCH")
             else -> annotationValues(annotation, "method")
                 .map { it.substringAfterLast('.').uppercase() }
-                .ifEmpty { listOf("GET") }
         }
         return Mapping(
             paths = PsiSupport.stringValues(annotation, "path", "value"),
@@ -219,6 +257,11 @@ internal class SpringControllerParser(private val project: Project) {
             .map(String::trim)
             .filter(String::isNotEmpty)
         return if (parts.isEmpty()) "/" else "/${parts.joinToString("/")}"
+    }
+
+    private fun isSimpleType(type: PsiType): Boolean {
+        val canonical = PsiSupport.erasedCanonicalType(type)
+        return type is PsiPrimitiveType || canonical in SIMPLE_TYPES
     }
 
     private fun PsiModifierListOwner.annotation(vararg names: String): PsiAnnotation? =
@@ -244,6 +287,8 @@ internal class SpringControllerParser(private val project: Project) {
         private const val PATCH_MAPPING = "org.springframework.web.bind.annotation.PatchMapping"
         private const val REQUEST_PARAM = "org.springframework.web.bind.annotation.RequestParam"
         private const val PATH_VARIABLE = "org.springframework.web.bind.annotation.PathVariable"
+        private const val REQUEST_HEADER = "org.springframework.web.bind.annotation.RequestHeader"
+        private const val COOKIE_VALUE = "org.springframework.web.bind.annotation.CookieValue"
         private const val REQUEST_PART = "org.springframework.web.bind.annotation.RequestPart"
         private const val REQUEST_BODY = "org.springframework.web.bind.annotation.RequestBody"
         private const val MULTIPART_FILE = "org.springframework.web.multipart.MultipartFile"
@@ -251,6 +296,12 @@ internal class SpringControllerParser(private val project: Project) {
         private const val KOTLIN_DEPRECATED = "kotlin.Deprecated"
         private val MAPPING_ANNOTATIONS = setOf(
             REQUEST_MAPPING, GET_MAPPING, POST_MAPPING, PUT_MAPPING, DELETE_MAPPING, PATCH_MAPPING,
+        )
+        private val ALL_HTTP_METHODS = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+        private val SIMPLE_TYPES = setOf(
+            "java.lang.String", "java.lang.Boolean", "java.lang.Byte", "java.lang.Short",
+            "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double",
+            "java.math.BigDecimal", "java.math.BigInteger", "java.util.UUID",
         )
         private val RESPONSE_WRAPPERS = setOf(
             "org.springframework.http.ResponseEntity",

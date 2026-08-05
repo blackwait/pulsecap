@@ -1,23 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
 import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
-  ApiExample,
   AuthSpec,
-  BodyMode,
   FormField,
   FieldDoc,
   MultipartField,
   QueryParam,
   RequestBody,
+  ScriptLibraryItem,
 } from "../../workspaceTypes";
-import {
-  HTTP_METHODS,
-  METHOD_COLORS,
-  defaultRequestOptions,
-  isDynamicVariable,
-} from "../../workspaceTypes";
+import { defaultRequestOptions, isDynamicVariable } from "../../workspaceTypes";
 import {
   wsOAuth2Acquire,
   wsOAuth2Authorize,
@@ -25,25 +19,13 @@ import {
   wsOAuth2Refresh,
 } from "../../lib/tauri";
 import { CodeTextEditor } from "./CodeTextEditor";
+import { formatJsonBodyText, isJsonContentType, tryFormatJson } from "../../lib/jsonFormat";
+import {
+  PreRequestOperationsEditor,
+  type InheritedOperationGroup,
+} from "./PreRequestOperationsEditor";
 
-export type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
-
-const RAW_TYPES: { label: string; ct: string }[] = [
-  { label: "JSON", ct: "application/json" },
-  { label: "XML", ct: "application/xml" },
-  { label: "Text", ct: "text/plain" },
-  { label: "HTML", ct: "text/html" },
-  { label: "JavaScript", ct: "application/javascript" },
-];
-
-const BODY_MODES: { mode: BodyMode; label: string }[] = [
-  { mode: "none", label: "none" },
-  { mode: "multipart", label: "form-data" },
-  { mode: "url_encoded", label: "x-www-form-urlencoded" },
-  { mode: "raw", label: "JSON" },
-  { mode: "binary", label: "Binary" },
-  { mode: "graph_ql", label: "GraphQL" },
-];
+export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "settings";
 
 export function RequestEditor(props: {
   draft: ApiItem;
@@ -51,7 +33,6 @@ export function RequestEditor(props: {
   loading: boolean;
   /** 当前生效变量表，用于提示未定义的 {{var}} */
   vars: Record<string, string>;
-  collectionAuth: AuthSpec | null;
   onChange: (patch: Partial<ApiItem>) => void;
   onSend: () => void;
   onCancel: () => void;
@@ -64,6 +45,8 @@ export function RequestEditor(props: {
   focusTabVersion?: number;
   onOpenScriptLibrary?: (target: "pre" | "post") => void;
   onNotify?: (message: string) => void;
+  scripts?: ScriptLibraryItem[];
+  inheritedPreRequestGroups?: InheritedOperationGroup[];
 }) {
   const [tab, setTab] = useState<EditorTab>("body");
   const d = props.draft;
@@ -98,30 +81,7 @@ export function RequestEditor(props: {
     <div className="flex flex-col h-full min-h-0">
       {/* URL 行 */}
       <div className="flex shrink-0 items-center gap-2 border-b border-line-soft px-4 py-3">
-        <input
-          className="h-9 w-[clamp(120px,18vw,210px)] shrink-0 rounded-[9px] border border-[#dfe4ee] bg-white px-3 text-[12px] font-semibold text-[#344054] outline-none focus:border-[#0f766e]"
-          value={d.name}
-          maxLength={120}
-          placeholder="接口名称"
-          aria-label="接口名称"
-          onChange={(event) => props.onChange({ name: event.target.value })}
-        />
         <div className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-[9px] border border-[#dfe4ee] bg-[#fafbff]">
-          <select
-            className="w-[72px] shrink-0 border-0 bg-[#fff3eb] px-2 text-[12px] font-bold outline-none cursor-pointer"
-            style={{ color: METHOD_COLORS[d.method] || undefined }}
-            value={d.method}
-            onChange={(e) => props.onChange({ method: e.target.value })}
-          >
-            {HTTP_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <div className="flex w-8 shrink-0 items-center justify-center border-l border-r border-[#e9edf5] text-[#98a2b3]">
-            <span className="text-[13px]">↔</span>
-          </div>
           <input
             className="min-w-0 flex-1 bg-transparent px-3 font-mono text-[12px] text-[#344054] outline-none placeholder:text-[#98a2b3]"
             placeholder="/app/c1_v3/zhiwei/zhiwei/miniProgramQrCode"
@@ -180,10 +140,7 @@ export function RequestEditor(props: {
         <Tab active={tab === "body"} onClick={() => setTab("body")} label="Body" dot={counts.body > 0} />
         <Tab active={tab === "headers"} onClick={() => setTab("headers")} label="Headers" count={counts.headers} />
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
-        <Tab active={tab === "auth"} onClick={() => setTab("auth")} label="Auth" dot={!!d.auth && d.auth.type !== "none"} />
-        <Tab active={tab === "examples"} onClick={() => setTab("examples")} label="Examples" count={d.schema?.examples?.length ?? 0} />
-        <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script} />
-        <Tab active={tab === "tests"} onClick={() => setTab("tests")} label="后置操作" dot={!!d.test_script} />
+        <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
       </div>
 
@@ -212,69 +169,25 @@ export function RequestEditor(props: {
           />
         )}
 
-        {tab === "auth" && (
-          <AuthEditor
-            auth={d.auth ?? null}
-            allowInherit
-            inheritedAuth={props.collectionAuth}
-            onChange={(auth) => props.onChange({ auth })}
-          />
-        )}
-
         {tab === "body" && (
           <BodyEditor
+            key={d.id}
             body={d.body}
             requestFields={d.schema?.request_fields ?? []}
-            requestExample={d.schema?.request_example ?? null}
             onNotify={props.onNotify}
             onChange={(body) => props.onChange({ body })}
-            onExtractFields={(requestFields) =>
-              props.onChange({
-                schema: {
-                  request_fields: requestFields,
-                  response_fields: d.schema?.response_fields ?? [],
-                  request_example: d.body.mode === "raw" ? d.body.text : null,
-                  response_example: d.schema?.response_example ?? null,
-                  examples: d.schema?.examples ?? [],
-                },
-              })
-            }
-          />
-        )}
-
-        {tab === "examples" && (
-          <ExampleEditor
-            examples={d.schema?.examples ?? []}
-            fallbackBody={d.schema?.response_example ?? ""}
-            onChange={(examples) =>
-              props.onChange({
-                schema: {
-                  request_fields: d.schema?.request_fields ?? [],
-                  response_fields: d.schema?.response_fields ?? [],
-                  request_example: d.schema?.request_example ?? null,
-                  response_example: d.schema?.response_example ?? null,
-                  examples,
-                },
-              })
-            }
           />
         )}
 
         {tab === "pre" && (
-          <OperationEditor
-            kind="pre"
-            value={d.pre_request_script}
-            onChange={(pre_request_script) => props.onChange({ pre_request_script })}
-            onOpenScriptLibrary={props.onOpenScriptLibrary}
-          />
-        )}
-
-        {tab === "tests" && (
-          <OperationEditor
-            kind="post"
-            value={d.test_script}
-            onChange={(test_script) => props.onChange({ test_script })}
-            onOpenScriptLibrary={props.onOpenScriptLibrary}
+          <PreRequestOperationsEditor
+            operations={d.pre_request_operations}
+            scripts={props.scripts ?? []}
+            legacyScript={d.pre_request_script}
+            inheritedGroups={props.inheritedPreRequestGroups}
+            onChange={(pre_request_operations) => props.onChange({ pre_request_operations })}
+            onOpenScriptLibrary={() => props.onOpenScriptLibrary?.("pre")}
+            onClearLegacy={() => props.onChange({ pre_request_script: "" })}
           />
         )}
 
@@ -419,8 +332,21 @@ function HeaderTable(props: {
               value={r.value}
               onChange={(e) => update(i, { value: e.target.value })}
             />
-            <span className="px-2.5 font-mono text-[#18a058]">string</span>
-            <span className="px-2.5 text-[#98a2b3]">{r.name.toLowerCase() === "content-type" ? "请求体类型" : ""}</span>
+            <input
+              className="h-full min-w-0 border-0 bg-transparent px-2 font-mono text-[#18a058] outline-none placeholder:text-[#c5cad5]"
+              placeholder="string"
+              list="header-value-types"
+              value={r.value_type ?? ""}
+              onChange={(e) => update(i, { value_type: e.target.value })}
+              title="类型"
+            />
+            <input
+              className="h-full min-w-0 border-0 bg-transparent px-2.5 text-[#4f5b6f] outline-none placeholder:text-[#c5cad5]"
+              placeholder="说明"
+              value={r.description ?? ""}
+              onChange={(e) => update(i, { description: e.target.value })}
+              title="说明"
+            />
             <button
               className="mx-auto rounded p-1 text-ink-faint hover:bg-[#fff1f2] hover:text-rose-500"
               onClick={() => props.onChange(props.rows.filter((_, x) => x !== i))}
@@ -430,9 +356,17 @@ function HeaderTable(props: {
             </button>
           </div>
         ))}
+        <datalist id="header-value-types">
+          <option value="string" />
+          <option value="number" />
+          <option value="boolean" />
+          <option value="integer" />
+          <option value="array" />
+          <option value="object" />
+        </datalist>
         <button
           className="grid min-h-9 w-full grid-cols-[34px_0.8fr_1.2fr_90px_1fr_34px] items-center border-t border-line-soft text-left text-[12px] text-[#c5cad5] hover:bg-[#fafbff]"
-          onClick={() => props.onChange([...props.rows, { name: "", value: "" }])}
+          onClick={() => props.onChange([...props.rows, { name: "", value: "", value_type: "string", description: "" }])}
         >
           <span />
           <span className="px-2.5">添加参数</span>
@@ -1249,28 +1183,61 @@ function authLabel(auth: AuthSpec | null | undefined) {
 function BodyEditor(props: {
   body: RequestBody;
   requestFields: FieldDoc[];
-  requestExample: string | null;
   onChange: (b: RequestBody) => void;
-  onExtractFields: (fields: FieldDoc[]) => void;
   onNotify?: (message: string) => void;
 }) {
   const b = props.body;
-  const setRaw = (contentType: string) =>
+  const rawDraftRef = useRef({
+    contentType: b.mode === "raw" ? b.content_type : "application/json",
+    text: b.mode === "raw" ? b.text : "",
+  });
+
+  useEffect(() => {
+    if (b.mode === "raw") {
+      rawDraftRef.current = { contentType: b.content_type, text: b.text };
+    }
+  }, [b]);
+
+  const setRaw = (contentType: string) => {
+    const prevText = b.mode === "raw" ? b.text : rawDraftRef.current.text;
+    const text =
+      isJsonContentType(contentType) ? formatJsonBodyText(prevText, contentType) ?? prevText : prevText;
     props.onChange({
       mode: "raw",
       content_type: contentType,
-      text: b.mode === "raw" ? b.text : "",
+      text,
     });
+  };
+
+  const formatRawJsonIfNeeded = () => {
+    if (b.mode !== "raw") return;
+    if (!isJsonContentType(b.content_type) && !formatJsonBodyText(b.text)) return;
+    const formatted = tryFormatJson(b.text);
+    if (formatted && formatted !== b.text) {
+      props.onChange({ ...b, text: formatted });
+    }
+  };
+
+  const rawContentType = b.mode === "raw" ? b.content_type : "";
+  const rawText = b.mode === "raw" ? b.text : "";
+
+  useEffect(() => {
+    if (b.mode !== "raw") return;
+    const timer = window.setTimeout(() => {
+      const formatted = formatJsonBodyText(rawText, rawContentType);
+      if (formatted && formatted !== rawText) {
+        props.onChange({ mode: "raw", content_type: rawContentType, text: formatted });
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // Auto-format after typing settles without interrupting incomplete JSON input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [b.mode, rawContentType, rawText]);
   const bodyChoices = [
-    { key: "none", label: "none", active: b.mode === "none", run: () => props.onChange({ mode: "none" as const }) },
     { key: "multipart", label: "form-data", active: b.mode === "multipart", run: () => props.onChange({ mode: "multipart" as const, fields: [] }) },
     { key: "url", label: "x-www-form-urlencoded", active: b.mode === "url_encoded", run: () => props.onChange({ mode: "url_encoded" as const, fields: [] }) },
     { key: "json", label: "JSON", active: b.mode === "raw" && b.content_type === "application/json", run: () => setRaw("application/json") },
-    { key: "xml", label: "XML", active: b.mode === "raw" && b.content_type === "application/xml", run: () => setRaw("application/xml") },
-    { key: "text", label: "Text", active: b.mode === "raw" && b.content_type === "text/plain", run: () => setRaw("text/plain") },
     { key: "binary", label: "Binary", active: b.mode === "binary", run: () => props.onChange({ mode: "binary" as const, path: "", content_type: null }) },
-    { key: "graphql", label: "GraphQL", active: b.mode === "graph_ql", run: () => props.onChange({ mode: "graph_ql" as const, query: "", variables: "{}" }) },
-    { key: "msgpack", label: "msgpack", active: b.mode === "raw" && b.content_type === "application/msgpack", run: () => setRaw("application/msgpack") },
   ];
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
@@ -1294,22 +1261,6 @@ function BodyEditor(props: {
 
       {b.mode === "raw" && (
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line-soft px-4">
-          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: generateRequestExample(props.requestExample, props.requestFields) })}>自动生成</button>
-          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: insertDynamicValue(b.text) })}>动态值</button>
-          <button
-            className="ml-auto flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
-            onClick={() => {
-              const fields = extractJsonFields(b.text);
-              if (!fields.length) {
-                props.onNotify?.("没有可提取的 JSON 字段，请检查正文格式");
-                return;
-              }
-              props.onExtractFields(fields);
-              props.onNotify?.(`已提取 ${fields.length} 个请求字段`);
-            }}
-          >
-            提取
-          </button>
           <button
             className="flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
             onClick={() => {
@@ -1337,10 +1288,11 @@ function BodyEditor(props: {
           <div className="flex h-full min-h-[240px] bg-white">
             <CodeTextEditor
               ariaLabel="请求正文编辑器"
-              language={b.content_type.toLowerCase().includes("json") ? "json" : "text"}
+              language={isJsonContentType(b.content_type) || !!tryFormatJson(b.text) ? "json" : "text"}
               placeholder='{"page": 1, "size": 20}'
               value={b.text}
               onChange={(text) => props.onChange({ ...b, text })}
+              onBlur={formatRawJsonIfNeeded}
             />
             {b.content_type.toLowerCase().includes("json") && props.requestFields.length > 0 && (
               <aside className="w-[220px] shrink-0 border-l border-line-soft overflow-auto bg-black/[0.06]">
@@ -1424,6 +1376,12 @@ function BodyEditor(props: {
                 spellCheck={false}
                 value={b.variables}
                 onChange={(e) => props.onChange({ ...b, variables: e.target.value })}
+                onBlur={() => {
+                  const formatted = tryFormatJson(b.variables);
+                  if (formatted && formatted !== b.variables) {
+                    props.onChange({ ...b, variables: formatted });
+                  }
+                }}
               />
             </div>
           </div>
@@ -1441,102 +1399,6 @@ function fieldTooltip(field: FieldDoc): string {
     );
   }
   return details.filter(Boolean).join("\n") || `${field.path}: ${field.java_type}`;
-}
-
-function generateRequestExample(source: string | null, fields: FieldDoc[]): string {
-  if (source?.trim()) {
-    try {
-      return JSON.stringify(JSON.parse(source), null, 2);
-    } catch {
-      return source;
-    }
-  }
-  const root: Record<string, unknown> = {};
-  for (const field of fields.filter((item) => item.sync_state !== "removed")) {
-    setExamplePath(root, field.path, sampleForType(field));
-  }
-  return JSON.stringify(root, null, 2);
-}
-
-function setExamplePath(root: Record<string, unknown>, path: string, value: unknown) {
-  const parts = path.split(".").filter(Boolean);
-  let current = root;
-  parts.forEach((rawPart, index) => {
-    const array = rawPart.endsWith("[]");
-    const part = array ? rawPart.slice(0, -2) : rawPart;
-    if (index === parts.length - 1) {
-      current[part] = array ? [value] : value;
-      return;
-    }
-    const child: Record<string, unknown> = {};
-    current[part] = array ? [child] : child;
-    current = child;
-  });
-}
-
-function sampleForType(field: FieldDoc): unknown {
-  if (field.enum_values.length) return field.enum_values[0].code;
-  const kind = field.java_type.toLowerCase();
-  if (kind.includes("bool")) return false;
-  if (/(int|long|short|double|float|decimal|number)/.test(kind)) return 0;
-  if (kind.includes("date") || kind.includes("time")) return "2026-01-01T00:00:00Z";
-  return "";
-}
-
-function extractJsonFields(text: string): FieldDoc[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(text || "{}");
-  } catch {
-    return [];
-  }
-  const fields: FieldDoc[] = [];
-  const visit = (current: unknown, prefix: string) => {
-    if (Array.isArray(current)) {
-      if (current.length) visit(current[0], `${prefix}[]`);
-      return;
-    }
-    if (typeof current !== "object" || current == null) return;
-    for (const [name, child] of Object.entries(current)) {
-      const path = prefix ? `${prefix}.${name}` : name;
-      const sample = Array.isArray(child) ? child[0] : child;
-      fields.push({
-        path: Array.isArray(child) ? `${path}[]` : path,
-        name,
-        java_type: inferJsonType(sample),
-        required: false,
-        constraints: [],
-        doc: "",
-        enum_values: [],
-        deprecated: false,
-        sync_state: "added",
-      });
-      visit(child, path);
-    }
-  };
-  visit(value, "");
-  return fields;
-}
-
-function inferJsonType(value: unknown): string {
-  if (value === null) return "Object";
-  if (Array.isArray(value)) return "List";
-  if (typeof value === "boolean") return "Boolean";
-  if (typeof value === "number") return Number.isInteger(value) ? "Long" : "Double";
-  if (typeof value === "object") return "Object";
-  return "String";
-}
-
-function insertDynamicValue(text: string): string {
-  try {
-    const parsed = JSON.parse(text || "{}");
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return JSON.stringify({ ...parsed, dynamicValue: "{{$randomUUID}}" }, null, 2);
-    }
-  } catch {
-    // 非 JSON 正文按纯文本插入。
-  }
-  return `${text}${text ? "\n" : ""}{{$randomUUID}}`;
 }
 
 function FormTable(props: {
@@ -1853,47 +1715,6 @@ function SettingsEditor(props: {
           onChange={(e) => props.onChange({ description: e.target.value })}
         />
       </Field>
-    </div>
-  );
-}
-
-function ExampleEditor(props: {
-  examples: ApiExample[];
-  fallbackBody: string;
-  onChange: (examples: ApiExample[]) => void;
-}) {
-  const update = (index: number, patch: Partial<ApiExample>) =>
-    props.onChange(props.examples.map((example, itemIndex) => itemIndex === index ? { ...example, ...patch } : example));
-  return (
-    <div className="p-2.5 space-y-2">
-      {props.examples.map((example, index) => (
-        <div key={example.id} className="border border-line-soft bg-black/[0.04] p-2">
-          <div className="grid grid-cols-[22px_1fr_90px_26px] items-center gap-2">
-            <input type="checkbox" checked={example.enabled} onChange={(event) => update(index, { enabled: event.target.checked })} />
-            <input className="pc-input !h-7 !text-[11px]" value={example.name} onChange={(event) => update(index, { name: event.target.value })} placeholder="Example 名称" />
-            <input className="pc-input !h-7 !text-[11px]" type="number" min={100} max={599} value={example.status} onChange={(event) => update(index, { status: Number(event.target.value) || 200 })} />
-            <button className="pc-btn-icon !h-6 !w-6" title="删除 Example" onClick={() => props.onChange(props.examples.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={11} /></button>
-          </div>
-          <div className="mt-2 space-y-1">
-            <div className="text-[10px] text-ink-faint">响应 Headers</div>
-            {example.headers.map((header, headerIndex) => (
-              <div key={headerIndex} className="grid grid-cols-[1fr_1.4fr_26px] gap-2">
-                <input className="pc-input !h-7 !text-[10px] font-mono" value={header.name} onChange={(event) => update(index, { headers: example.headers.map((item, itemIndex) => itemIndex === headerIndex ? { ...item, name: event.target.value } : item) })} placeholder="Header" />
-                <input className="pc-input !h-7 !text-[10px] font-mono" value={header.value} onChange={(event) => update(index, { headers: example.headers.map((item, itemIndex) => itemIndex === headerIndex ? { ...item, value: event.target.value } : item) })} placeholder="Value" />
-                <button className="pc-btn-icon !h-6 !w-6" title="删除 Header" onClick={() => update(index, { headers: example.headers.filter((_, itemIndex) => itemIndex !== headerIndex) })}><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="pc-btn-secondary !h-6 !text-[10px]" onClick={() => update(index, { headers: [...example.headers, { name: "", value: "" }] })}><Plus size={10} /> 添加 Header</button>
-          </div>
-          <textarea className="mt-2 h-28 w-full resize-y border border-line-soft bg-surface-0 p-2 font-mono text-[10px] outline-none focus:border-accent" value={example.body} onChange={(event) => update(index, { body: event.target.value })} placeholder="响应正文" />
-        </div>
-      ))}
-      <button
-        className="pc-btn-secondary !h-7"
-        onClick={() => props.onChange([...props.examples, { id: crypto.randomUUID(), name: `Example ${props.examples.length + 1}`, status: 200, headers: [{ name: "Content-Type", value: "application/json" }], body: props.fallbackBody, enabled: true }])}
-      >
-        <Plus size={11} /> 添加 Example
-      </button>
     </div>
   );
 }

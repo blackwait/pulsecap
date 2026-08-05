@@ -32,6 +32,7 @@ com.example.job.JobController#add(com.example.job.AddJobReq,java.lang.Long)
 3. 泛型参数擦除，只保留原始类型；参数间无空格。
 4. 方法重载由参数列表区分；返回类型不参与标识。
 5. Controller 文件夹的 `java_ref` 只使用类的全限定名。
+6. Controller 独立集合的 `collection.java_ref` 使用类的全限定名；接收端按项目根目录与该字段联合匹配集合。
 
 ## hash
 
@@ -43,7 +44,7 @@ com.example.job.JobController#add(com.example.job.AddJobReq,java.lang.Long)
 
 ```text
 java_ref, name, description, deprecated, method, path, alternate_paths,
-consumes, query, path_variables, multipart, request_body, response,
+consumes, query, headers, cookies, form, path_variables, multipart, request_body, response,
 request_fields, response_fields
 ```
 

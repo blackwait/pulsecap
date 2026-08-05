@@ -13,9 +13,12 @@ import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiMethod
 import com.pulsecap.intellij.model.PcasDocument
 import com.pulsecap.intellij.settings.PulseCapSettings
+import com.pulsecap.intellij.transport.ImportDiffItem
+import com.pulsecap.intellij.transport.ImportPreview
 import com.pulsecap.intellij.transport.PulseCapClient
 import java.awt.datatransfer.StringSelection
 import java.nio.charset.StandardCharsets
@@ -26,9 +29,11 @@ import java.nio.file.Path
 class PulseCapExportService(private val project: Project) {
     fun exportFiles(roots: List<VirtualFile>) = submit { PcasExporter(project).build(roots) }
 
+    fun exportClasses(classes: List<PsiClass>) = submit { PcasExporter(project).buildClasses(classes) }
+
     fun exportMethods(methods: List<PsiMethod>) = submit { PcasExporter(project).buildMethods(methods) }
 
-    private fun submit(build: () -> PcasDocument) {
+    private fun submit(build: () -> List<PcasDocument>) {
         val output = project.basePath?.let(Path::of)?.resolve(OUTPUT_FILE)
         if (output == null) {
             notify("无法确定项目根目录", NotificationType.ERROR)
@@ -40,9 +45,12 @@ class PulseCapExportService(private val project: Project) {
                     indicator.text = "等待索引完成"
                     DumbService.getInstance(project).waitForSmartMode()
                     indicator.text = "解析 Spring Controller"
-                    val document = ReadAction.compute<PcasDocument, RuntimeException>(build)
-                    val json = JsonWriter.write(document) + "\n"
-                    deliver(output, json)
+                    val documents = ReadAction.compute<List<PcasDocument>, RuntimeException>(build)
+                    if (documents.isEmpty()) {
+                        notify("未发现 Spring Controller 接口", NotificationType.INFORMATION)
+                        return
+                    }
+                    deliver(output, documents)
                 } catch (error: Exception) {
                     notify("导出失败：${error.message ?: error.javaClass.simpleName}", NotificationType.ERROR)
                 }
@@ -50,43 +58,66 @@ class PulseCapExportService(private val project: Project) {
         }.queue()
     }
 
-    private fun deliver(output: Path, json: String) {
+    private fun deliver(output: Path, documents: List<PcasDocument>) {
+        val payloads = documents.map { JsonWriter.write(it) + "\n" }
         val settings = PulseCapSettings.getInstance()
         if (settings.token.isBlank()) {
-            writeFallback(output, json)
-            notify("未配置配对 token，已写入 ${output.fileName} 并复制到剪贴板", NotificationType.WARNING)
+            writeFallback(output, payloads)
+            notify("未配置配对 token，已写入导出文件并复制到剪贴板", NotificationType.WARNING)
             return
         }
         try {
             val client = PulseCapClient(settings.token, settings.port)
-            val preview = client.preview(json)
+            val previews = payloads.map { json -> json to client.preview(json) }
+            val preview = ImportPreview(
+                added = previews.sumOf { it.second.added },
+                changed = previews.sumOf { it.second.changed },
+                removed = previews.sumOf { it.second.removed },
+                unchanged = previews.sumOf { it.second.unchanged },
+                items = previews.flatMap { it.second.items },
+            )
             val selected = selectChanges(preview) ?: return
             if (selected.isEmpty()) {
                 notify("没有选中需要导入的变更", NotificationType.INFORMATION)
                 return
             }
-            val applied = client.apply(json, selected)
+            val applied = previews.sumOf { (json, itemPreview) ->
+                val refs = itemPreview.items.map(ImportDiffItem::javaRef).filter(selected::contains)
+                if (refs.isEmpty()) 0 else client.apply(json, refs)
+            }
             notify("已同步 $applied 个 API 变更", NotificationType.INFORMATION)
         } catch (error: Exception) {
-            writeFallback(output, json)
+            writeFallback(output, payloads)
             notify(
-                "连接 PulseCap 失败，已写入 ${output.fileName} 并复制到剪贴板：${error.message}",
+                "连接 PulseCap 失败，已写入导出文件并复制到剪贴板：${error.message}",
                 NotificationType.WARNING,
             )
         }
     }
 
-    private fun writeFallback(output: Path, json: String) {
-        Files.writeString(output, json, StandardCharsets.UTF_8)
+    private fun writeFallback(output: Path, payloads: List<String>) {
+        val targetFiles = if (payloads.size == 1) {
+            listOf(output to payloads.single())
+        } else {
+            val directory = output.parent.resolve(".pcap-api")
+            Files.createDirectories(directory)
+            payloads.mapIndexed { index, json ->
+                directory.resolve("controller-${index + 1}.pcap-api.json") to json
+            }
+        }
+        targetFiles.forEach { (file, json) -> Files.writeString(file, json, StandardCharsets.UTF_8) }
+        val clipboardText = payloads.joinToString("\n")
         ApplicationManager.getApplication().invokeLater {
             WriteAction.run<RuntimeException> {
-                LocalFileSystem.getInstance().refreshAndFindFileByNioFile(output)
+                targetFiles.forEach { (file, _) ->
+                    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)
+                }
             }
-            CopyPasteManager.getInstance().setContents(StringSelection(json))
+            CopyPasteManager.getInstance().setContents(StringSelection(clipboardText))
         }
     }
 
-    private fun selectChanges(preview: com.pulsecap.intellij.transport.ImportPreview): List<String>? {
+    private fun selectChanges(preview: ImportPreview): List<String>? {
         var selected: List<String>? = null
         ApplicationManager.getApplication().invokeAndWait {
             val dialog = ImportDiffDialog(project, preview)

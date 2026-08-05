@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cookie as CookieIcon, ChevronDown, Code2, FolderTree, GitBranch, Globe2, History, LibraryBig, Menu, MoreHorizontal, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
+import { ChevronDown, Globe2, Pin, PinOff, Plus, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
 import { ResponsePanel } from "./ResponsePanel";
-import { HistoryPanel } from "./HistoryPanel";
 import { CollectionAuthDialog } from "./CollectionAuthDialog";
-import { CookieJarPanel } from "./CookieJarPanel";
 import { RunnerDialog } from "./RunnerDialog";
 import { CodeSnippetDialog } from "./CodeSnippetDialog";
 import { ProtocolDialog } from "./ProtocolDialog";
@@ -15,9 +13,14 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ShortcutSettingsDialog } from "./ShortcutSettingsDialog";
 import { MockServerDialog } from "./MockServerDialog";
 import { CurlImportDialog } from "./CurlImportDialog";
-import { SchemaCatalogDialog } from "./SchemaCatalogDialog";
 import { ScriptLibraryDialog, type ScriptApplyTarget } from "./ScriptLibraryDialog";
+import {
+  createPreRequestOperation,
+  PreRequestOperationsDialog,
+  type InheritedOperationGroup,
+} from "./PreRequestOperationsEditor";
 import { WorkspaceRenameDialog, type RenameKind } from "./WorkspaceRenameDialog";
+import { WorkspaceAlertDialog } from "./WorkspaceAlertDialog";
 import {
   WorkspaceCreateDialog,
   type CreateTarget,
@@ -35,28 +38,26 @@ import type {
   ApiItem,
   EnvVar,
   Environment,
-  HistoryEntry,
   OpenTab,
   PcasDocument,
+  PreRequestOperation,
   RequestSpec,
-  StoredCookie,
   CodeSnippet,
   WorkspaceTree,
 } from "../../workspaceTypes";
-import {
-  METHOD_COLORS,
-  defaultRequestOptions,
-  emptyTree,
-  isDynamicVariable,
-} from "../../workspaceTypes";
+import { defaultRequestOptions, emptyTree, isDynamicVariable } from "../../workspaceTypes";
+import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
-type SideTab = "collections" | "env" | "history" | "cookies";
 type TreeNodeKind = RenameKind;
 
 const STUDIO_SIDEBAR_MIN = 220;
 const STUDIO_SIDEBAR_MAX = 560;
 const STUDIO_SIDEBAR_DEFAULT = 280;
 const STUDIO_SIDEBAR_KEY = "pulsecap.studio.sidebar.width.v1";
+const STUDIO_RESPONSE_RATIO_MIN = 0.2;
+const STUDIO_RESPONSE_RATIO_MAX = 0.72;
+const STUDIO_RESPONSE_RATIO_DEFAULT = 0.4;
+const STUDIO_RESPONSE_RATIO_KEY = "pulsecap.studio.response.ratio.v1";
 
 function uid() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
@@ -111,9 +112,27 @@ function hasJsonPathValue(value: unknown, path: string): boolean {
   return current !== null && current !== undefined && current !== "";
 }
 
+
+function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
+  const body = api.body;
+  if (!body || typeof body !== "object") return api;
+  if (body.mode === "raw" && typeof body.text === "string") {
+    const formatted = formatJsonBodyText(body.text, body.content_type);
+    if (formatted && formatted !== body.text) {
+      return { ...api, body: { ...body, text: formatted } };
+    }
+  }
+  if (body.mode === "graph_ql" && typeof body.variables === "string") {
+    const formatted = tryFormatJson(body.variables);
+    if (formatted && formatted !== body.variables) {
+      return { ...api, body: { ...body, variables: formatted } };
+    }
+  }
+  return api;
+}
+
 export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
-  const [sideTab, setSideTab] = useState<SideTab>("collections");
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [vars, setVars] = useState<Record<string, string>>({});
@@ -127,15 +146,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     kind: TreeNodeKind;
     id: string;
   } | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [historyQuery, setHistoryQuery] = useState("");
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [authCollectionId, setAuthCollectionId] = useState<string | null>(null);
   const [runnerTarget, setRunnerTarget] = useState<{
     collectionId: string;
     folderId: string | null;
   } | null>(null);
-  const [cookies, setCookies] = useState<StoredCookie[]>([]);
   const [codeSnippets, setCodeSnippets] = useState<CodeSnippet[] | null>(null);
   const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false);
@@ -151,20 +166,29 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     name: string;
   } | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
+  const [successAlert, setSuccessAlert] = useState<string | null>(null);
   const [curlImportOpen, setCurlImportOpen] = useState(false);
   const [curlImportBusy, setCurlImportBusy] = useState(false);
-  const [catalogMode, setCatalogMode] = useState<"models" | "components" | null>(null);
-  const [studioMode, setStudioMode] = useState<"规格" | "编排" | "发送" | "校验" | "Mock Lab">("发送");
   const [editorFocus, setEditorFocus] = useState<{ tab: EditorTab; version: number } | null>(null);
-  const [runValidation, setRunValidation] = useState(true);
   const [scriptLibraryOpen, setScriptLibraryOpen] = useState(false);
   const [scriptApplyContext, setScriptApplyContext] = useState<{
-    scope: "project" | "collection" | "api" | "draft";
+    scope: "draft" | "scope_editor";
     id: string;
     projectId: string;
     target: ScriptApplyTarget;
     label: string;
   } | null>(null);
+  const [scopeOperationsEditor, setScopeOperationsEditor] = useState<{
+    scope: "project" | "collection";
+    id: string;
+    projectId: string | null;
+    title: string;
+    initialLegacyScript: string;
+    legacyScript: string;
+    operations: PreRequestOperation[];
+    inheritedGroups: InheritedOperationGroup[];
+  } | null>(null);
+  const [scopeOperationsSaving, setScopeOperationsSaving] = useState(false);
   const [treeReveal, setTreeReveal] = useState<{ kind: string; id: string; version: number } | null>(null);
   const [shortcuts, setShortcuts] = useState<WorkspaceShortcuts>(loadWorkspaceShortcuts);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -175,8 +199,39 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   });
   const sidebarWidthRef = useRef(sidebarWidth);
   const sidebarDrag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [responseRatio, setResponseRatio] = useState(() => {
+    const saved = Number(localStorage.getItem(STUDIO_RESPONSE_RATIO_KEY));
+    return saved >= STUDIO_RESPONSE_RATIO_MIN && saved <= STUDIO_RESPONSE_RATIO_MAX
+      ? saved
+      : STUDIO_RESPONSE_RATIO_DEFAULT;
+  });
+  const responseRatioRef = useRef(responseRatio);
+  const responseSplitRef = useRef<HTMLDivElement>(null);
+  const responseSplitDrag = useRef(false);
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
+  const activePreRequestGroups = useMemo<InheritedOperationGroup[]>(() => {
+    if (!active) return [];
+    const collection = tree.collections.find(
+      (item) => item.id === active.draft.collection_id,
+    );
+    if (!collection) return [];
+    const project = tree.projects.find((item) => item.id === collection.project_id);
+    return [
+      ...(project
+        ? [{
+            label: `项目 · ${project.name}`,
+            legacyScript: project.pre_request_script,
+            operations: project.pre_request_operations,
+          }]
+        : []),
+      {
+        label: `集合 · ${collection.name}`,
+        legacyScript: collection.pre_request_script,
+        operations: collection.pre_request_operations,
+      },
+    ];
+  }, [active, tree.collections, tree.projects]);
 
   const updateSidebarWidth = useCallback((value: number) => {
     const viewportMax = Math.max(
@@ -186,6 +241,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     const next = Math.round(Math.max(STUDIO_SIDEBAR_MIN, Math.min(viewportMax, value)));
     sidebarWidthRef.current = next;
     setSidebarWidth(next);
+  }, []);
+
+  const updateResponseRatio = useCallback((value: number) => {
+    const next = Math.max(
+      STUDIO_RESPONSE_RATIO_MIN,
+      Math.min(STUDIO_RESPONSE_RATIO_MAX, value),
+    );
+    responseRatioRef.current = next;
+    setResponseRatio(next);
   }, []);
 
   useEffect(() => {
@@ -213,6 +277,30 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     };
   }, [updateSidebarWidth]);
 
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      if (!responseSplitDrag.current || !responseSplitRef.current) return;
+      const rect = responseSplitRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      updateResponseRatio((rect.bottom - event.clientY) / rect.height);
+    };
+    const finishResize = () => {
+      if (!responseSplitDrag.current) return;
+      responseSplitDrag.current = false;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      localStorage.setItem(STUDIO_RESPONSE_RATIO_KEY, String(responseRatioRef.current));
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finishResize);
+    window.addEventListener("pointercancel", finishResize);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishResize);
+      window.removeEventListener("pointercancel", finishResize);
+    };
+  }, [updateResponseRatio]);
+
   const reload = useCallback(async () => {
     try {
       setTree(await api.wsGetTree());
@@ -224,35 +312,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   useEffect(() => {
     void reload();
   }, [reload]);
-
-  const loadHistory = useCallback(async (query: string) => {
-    setHistoryLoading(true);
-    try {
-      setHistory(await api.wsListHistory(query));
-    } catch {
-      setHistory([]);
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (sideTab !== "history") return;
-    const timer = window.setTimeout(() => void loadHistory(historyQuery), 160);
-    return () => window.clearTimeout(timer);
-  }, [sideTab, historyQuery, loadHistory]);
-
-  const loadCookies = useCallback(async () => {
-    try {
-      setCookies(await api.wsListCookies());
-    } catch {
-      setCookies([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (sideTab === "cookies") void loadCookies();
-  }, [sideTab, active?.response, loadCookies]);
 
   // 变量表随集合切换与环境变更刷新，用于未定义变量提示
   useEffect(() => {
@@ -279,10 +338,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       }
       try {
         const item = await api.wsGetApi(id);
+        const draft = formatApiDraftJsonBodies(item);
         const tab: OpenTab = {
           apiId: id,
           key: `api:${id}`,
-          draft: item,
+          draft,
           dirty: false,
           response: null,
           error: null,
@@ -475,25 +535,48 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     void action().catch((error) => props.onToast(String(error)));
   };
 
-  const openNodeScriptLibrary = (
+  const openNodePreRequestOperations = (
     scope: "project" | "collection" | "api",
     id: string,
   ) => {
-    const collection = scope === "collection"
-      ? tree.collections.find((item) => item.id === id)
-      : scope === "api"
-        ? tree.collections.find(
-            (item) => item.id === tree.apis.find((apiItem) => apiItem.id === id)?.collection_id,
-          )
-        : null;
-    const projectId = scope === "project" ? id : collection?.project_id;
-    if (!projectId || !tree.projects.some((project) => project.id === projectId)) {
-      props.onToast("请先将集合归入项目，再选择项目脚本");
+    if (scope === "api") {
+      void openApi(id).then(() => {
+        setEditorFocus({ tab: "pre", version: Date.now() });
+      });
       return;
     }
-    const label = scope === "project" ? "项目前置" : scope === "collection" ? "集合前置" : "接口前置";
-    setScriptApplyContext({ scope, id, projectId, target: "pre", label });
-    setScriptLibraryOpen(true);
+    if (scope === "project") {
+      const project = tree.projects.find((item) => item.id === id);
+      if (!project) return;
+      setScopeOperationsEditor({
+        scope,
+        id,
+        projectId: id,
+        title: `项目前置操作 · ${project.name}`,
+        initialLegacyScript: project.pre_request_script,
+        legacyScript: project.pre_request_script,
+        operations: [...project.pre_request_operations],
+        inheritedGroups: [],
+      });
+      return;
+    }
+    const collection = tree.collections.find((item) => item.id === id);
+    if (!collection) return;
+    const project = tree.projects.find((item) => item.id === collection.project_id);
+    setScopeOperationsEditor({
+      scope,
+      id,
+      projectId: project?.id ?? null,
+      title: `集合前置操作 · ${collection.name}`,
+      initialLegacyScript: collection.pre_request_script,
+      legacyScript: collection.pre_request_script,
+      operations: [...collection.pre_request_operations],
+      inheritedGroups: project ? [{
+        label: `项目 · ${project.name}`,
+        legacyScript: project.pre_request_script,
+        operations: project.pre_request_operations,
+      }] : [],
+    });
   };
 
   const duplicateNode = async (
@@ -609,7 +692,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           type: "item",
           key: "pre-request-script",
           label: "前置操作",
-          onClick: () => openNodeScriptLibrary("project", id),
+          onClick: () => openNodePreRequestOperations("project", id),
         },
         { type: "sep", key: "project-script-sep" },
         {
@@ -751,7 +834,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         type: "item",
         key: "pre-request-script",
         label: "前置操作",
-        onClick: () => openNodeScriptLibrary(kind, id),
+        onClick: () => openNodePreRequestOperations(kind, id),
       });
       items.push({ type: "sep", key: "script-sep" });
     }
@@ -831,9 +914,9 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       }
       try {
         const saved = await api.wsSaveApi({ ...tab.draft, name });
-        patchTab(tab.key, { draft: saved, dirty: false });
+        patchTab(tab.key, { draft: formatApiDraftJsonBodies(saved), dirty: false });
         await reload();
-        props.onToast("已保存");
+        setSuccessAlert("修改成功");
       } catch (e) {
         props.onToast(String(e));
       }
@@ -929,9 +1012,10 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           spec,
           d.collection_id || null,
           tab.apiId,
-          runValidation,
+          true,
           d.pre_request_script,
           d.test_script,
+          d.pre_request_operations,
         );
         patchTab(tab.key, {
           loading: false,
@@ -949,7 +1033,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         });
       }
     },
-    [patchTab, runValidation, vars],
+    [patchTab, vars],
   );
 
   const onCancel = useCallback(
@@ -1011,18 +1095,9 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       } else if (matchesShortcut(e, shortcuts.mock_server)) {
         e.preventDefault();
         setMockServerOpen(true);
-      } else if (matchesShortcut(e, shortcuts.show_collections)) {
-        e.preventDefault();
-        setSideTab("collections");
       } else if (matchesShortcut(e, shortcuts.show_environments)) {
         e.preventDefault();
         setEnvironmentOpen(true);
-      } else if (matchesShortcut(e, shortcuts.show_history)) {
-        e.preventDefault();
-        setSideTab("history");
-      } else if (matchesShortcut(e, shortcuts.show_cookies)) {
-        e.preventDefault();
-        setSideTab("cookies");
       } else if (matchesShortcut(e, shortcuts.shortcut_settings)) {
         e.preventDefault();
         setShortcutSettingsOpen(true);
@@ -1041,7 +1116,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       { id: "mock-server", group: "工具", label: "打开 Mock Server", run: () => setMockServerOpen(true) },
       { id: "environment", group: "工具", label: "打开环境管理", run: () => setEnvironmentOpen(true) },
       { id: "search-replace", group: "工具", label: "跨集合搜索替换", run: () => setSearchReplaceOpen(true) },
-      { id: "history", group: "视图", label: "打开请求历史", run: () => setSideTab("history") },
       { id: "shortcuts", group: "设置", label: "配置快捷键", run: () => setShortcutSettingsOpen(true) },
     ];
     commands.push(
@@ -1078,6 +1152,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       options: defaultRequestOptions,
       description: "",
       pre_request_script: "",
+      pre_request_operations: [],
       test_script: "",
       java_ref: null,
       schema: null,
@@ -1100,59 +1175,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     setTabs((prev) => [...prev, tab]);
     setActiveKey(tab.key);
   }, [tree.collections]);
-
-  const openHistoryEntry = useCallback(
-    async (entry: HistoryEntry) => {
-      if (entry.api_id && tree.apis.some((item) => item.id === entry.api_id)) {
-        await openApi(entry.api_id);
-        return;
-      }
-
-      const id = uid();
-      const now = Date.now();
-      const collectionId =
-        tree.collections.find((item) => item.id === entry.collection_id)?.id ??
-        tree.collections[0]?.id ??
-        "";
-      const draft: ApiItem = {
-        id: `history-${id}`,
-        collection_id: collectionId,
-        folder_id: null,
-        name: entry.name || "历史请求",
-        method: entry.request.method,
-        url: entry.request.url,
-        headers: entry.request.headers,
-        query: entry.request.query,
-        body: entry.request.body,
-        auth: entry.request.auth ?? null,
-        options: entry.request.options,
-        description: "从请求历史恢复",
-        pre_request_script: "",
-        test_script: "",
-        java_ref: null,
-        schema: null,
-        source: null,
-        sync_state: "manual",
-        source_hash: null,
-        sort: 0,
-        created_at: now,
-        updated_at: now,
-      };
-      const tab: OpenTab = {
-        apiId: null,
-        key: `history:${id}`,
-        draft,
-        dirty: false,
-        response: null,
-        error: null,
-        loading: false,
-      };
-      setTabs((current) => [...current, tab]);
-      setActiveKey(tab.key);
-      props.onToast("历史请求已恢复为快捷请求");
-    },
-    [openApi, props, tree.apis, tree.collections],
-  );
 
   return (
     <div
@@ -1179,130 +1201,43 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               <div className="pc-studio-eyebrow">API Studio</div>
               <div className="pc-studio-title">接口工坊</div>
             </div>
-            <button
-              className="pc-studio-branch"
-              onClick={onCreateProject}
-              title="新建项目 / 分支入口"
-            >
-              <GitBranch size={18} strokeWidth={1.8} />
-              <span>新建项目</span>
-              <Plus size={16} />
-            </button>
           </div>
 
           <div className="flex-1 min-h-0">
-            {sideTab === "collections" && (
-              <CollectionTree
-                tree={tree}
-                activeApiId={active?.apiId ?? null}
-                onOpenApi={openApi}
-                onCreateProject={onCreateProject}
-                onCreateCollection={onCreateCollection}
-                onImport={(file) => void onImportFile(file)}
-                onImportCurl={() => setCurlImportOpen(true)}
-                onQuickRequest={createQuickRequest}
-                onOpenModels={() => setCatalogMode("models")}
-                onOpenComponents={() => setCatalogMode("components")}
-                reveal={treeReveal}
-                onCreateFolder={onCreateFolder}
-                onCreateApi={onCreateApi}
-                onRenameApi={(id) => beginRename("api", id)}
-                onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
-                onContext={onContext}
-                onMoveApi={async (id, collectionId, folderId, targetIndex) => {
-                  try {
-                    await api.wsMoveApi(id, collectionId, folderId, targetIndex);
-                    await reload();
-                  } catch (error) {
-                    props.onToast(String(error));
-                    await reload();
-                  }
-                }}
-                onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
-                  try {
-                    await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
-                    await reload();
-                  } catch (error) {
-                    props.onToast(String(error));
-                    await reload();
-                  }
-                }}
-              />
-            )}
-            {sideTab === "env" && (
-              <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#ecfdf5] text-[#0f766e]">
-                  <Globe2 size={28} />
-                </div>
-                <div className="mt-3 text-[16px] font-bold text-[#344054]">环境管理已升级为弹窗</div>
-                <p className="mt-1.5 text-[12px] leading-relaxed text-[#8a94a6]">
-                  打开 PulseCap 原创环境管理面板，统一管理变量、前置 URL 和密钥。
-                </p>
-                <button className="mt-3 h-8 rounded-[9px] bg-[#0f766e] px-4 text-[12px] font-semibold text-white hover:bg-[#0d9488]" onClick={() => setEnvironmentOpen(true)}>
-                  打开环境管理
-                </button>
-              </div>
-            )}
-            {sideTab === "history" && (
-              <HistoryPanel
-                items={history}
-                query={historyQuery}
-                loading={historyLoading}
-                onQueryChange={setHistoryQuery}
-                onRefresh={() => void loadHistory(historyQuery)}
-                onOpen={(entry) => void openHistoryEntry(entry)}
-                onResend={(entry) => {
-                  runTreeAction(async () => {
-                    const response = await api.wsSendRequest(
-                      { ...entry.request, exec_id: uid(), vars: {} },
-                      entry.collection_id,
-                      entry.api_id,
-                    );
-                    props.onToast(`重发完成：${response.status} ${response.status_text}`);
-                    await loadHistory(historyQuery);
-                  });
-                }}
-                onClear={() => {
-                  if (!window.confirm("清空全部请求历史？")) return;
-                  runTreeAction(async () => {
-                    await api.wsClearHistory();
-                    await loadHistory(historyQuery);
-                  });
-                }}
-              />
-            )}
-            {sideTab === "cookies" && (
-              <CookieJarPanel
-                cookies={cookies}
-                onSave={(cookie) => {
-                  runTreeAction(async () => {
-                    await api.wsSaveCookie(cookie);
-                    await loadCookies();
-                    props.onToast("Cookie 已保存");
-                  });
-                }}
-                onDelete={(id) => {
-                  runTreeAction(async () => {
-                    await api.wsDeleteCookie(id);
-                    await loadCookies();
-                  });
-                }}
-                onClear={() => {
-                  if (!window.confirm("清空 Cookie Jar？后续请求将不再携带当前登录态。")) return;
-                  runTreeAction(async () => {
-                    await api.wsClearCookies();
-                    await loadCookies();
-                  });
-                }}
-              />
-            )}
-          </div>
-
-          <div className="pc-studio-switcher">
-            <SideTabBtn active={sideTab === "collections"} onClick={() => setSideTab("collections")} icon={<FolderTree size={14} />} label="接口" />
-            <SideTabBtn active={environmentOpen} onClick={() => setEnvironmentOpen(true)} icon={<Globe2 size={14} />} label="环境" />
-            <SideTabBtn active={sideTab === "history"} onClick={() => setSideTab("history")} icon={<History size={14} />} label="历史" />
-            <SideTabBtn active={sideTab === "cookies"} onClick={() => setSideTab("cookies")} icon={<CookieIcon size={14} />} label="Cookie" />
+            <CollectionTree
+              tree={tree}
+              activeApiId={active?.apiId ?? null}
+              onOpenApi={openApi}
+              onCreateProject={onCreateProject}
+              onCreateCollection={onCreateCollection}
+              onImport={(file) => void onImportFile(file)}
+              onImportCurl={() => setCurlImportOpen(true)}
+              onQuickRequest={createQuickRequest}
+              reveal={treeReveal}
+              onCreateFolder={onCreateFolder}
+              onCreateApi={onCreateApi}
+              onRenameApi={(id) => beginRename("api", id)}
+              onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
+              onContext={onContext}
+              onMoveApi={async (id, collectionId, folderId, targetIndex) => {
+                try {
+                  await api.wsMoveApi(id, collectionId, folderId, targetIndex);
+                  await reload();
+                } catch (error) {
+                  props.onToast(String(error));
+                  await reload();
+                }
+              }}
+              onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
+                try {
+                  await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
+                  await reload();
+                } catch (error) {
+                  props.onToast(String(error));
+                  await reload();
+                }
+              }}
+            />
           </div>
         </aside>
 
@@ -1375,12 +1310,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                     });
                   }}
                 >
-                  <span
-                    className="text-[11px] font-bold shrink-0"
-                    style={{ color: METHOD_COLORS[t.draft.method] || "#98a2b3" }}
-                  >
-                    {t.draft.method}
-                  </span>
                   <span className="min-w-0 flex-1 truncate text-[12px] font-semibold" title={t.draft.name}>
                     {t.draft.name}
                   </span>
@@ -1425,13 +1354,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               >
                 <Plus size={24} />
               </button>
-              <button
-                className="pc-tabbar-action"
-                onClick={() => setCurlImportOpen(true)}
-                title="导入 cURL"
-              >
-                <MoreHorizontal size={24} />
-              </button>
             </div>
             <div className="pc-studio-top-actions">
               <button
@@ -1442,76 +1364,23 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                 <span>{activeEnvName === "无环境" ? "请选择环境" : activeEnvName}</span>
                 <ChevronDown size={18} />
               </button>
-              <button className="pc-icon-tile" onClick={() => setProtocolDialogOpen(true)} title="高级协议">
-                <Menu size={24} />
+              <button className="pc-icon-tile" onClick={() => setEnvironmentOpen(true)} title="环境管理">
+                <Globe2 size={22} />
               </button>
-            </div>
-          </div>
-
-          <div className="pc-mode-strip">
-            {["规格", "编排", "发送", "校验", "Mock Lab"].map((item) => (
-              <button
-                key={item}
-                className={`relative mr-3 h-full text-[13px] font-semibold ${
-                  item === studioMode
-                    ? "is-active"
-                    : ""
-                }`}
-                onClick={() => {
-                  const mode = item as typeof studioMode;
-                  setStudioMode(mode);
-                  if (mode === "规格") setCatalogMode("models");
-                  else if (mode === "编排") {
-                    if (active?.draft.collection_id) setRunnerTarget({ collectionId: active.draft.collection_id, folderId: active.draft.folder_id ?? null });
-                    else props.onToast("请先打开集合中的接口");
-                  } else if (mode === "校验") {
-                    setEditorFocus({ tab: "tests", version: Date.now() });
-                  } else if (mode === "Mock Lab") setMockServerOpen(true);
-                }}
-              >
-                {item}
-              </button>
-            ))}
-            <div className="pc-mode-actions">
-              <button
-                className="pc-btn-icon !h-7 !w-7"
-                title="项目脚本库"
-                onClick={() => {
-                  setScriptApplyContext(null);
-                  setScriptLibraryOpen(true);
-                }}
-              >
-                <LibraryBig size={18} />
-              </button>
-              <button
-                className="pc-btn-icon !h-7 !w-7"
-                title="生成代码片段"
-                onClick={() => {
-                  if (!active?.apiId) {
-                    props.onToast("请先保存当前接口再生成代码");
-                    return;
-                  }
-                  runTreeAction(async () => setCodeSnippets(await api.wsGenerateCodeSnippets(active.apiId!)));
-                }}
-              ><Code2 size={18} /></button>
-              <button className="pc-btn-icon !h-7 !w-7" title="Mock Server" onClick={() => setMockServerOpen(true)}><ServerCog size={18} /></button>
-              <button className="pc-btn-icon !h-7 !w-7" title="高级协议" onClick={() => setProtocolDialogOpen(true)}><RadioTower size={18} /></button>
             </div>
           </div>
 
           {active ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="min-h-0 flex-[1_1_58%]">
+            <div ref={responseSplitRef} className="pc-workspace-vsplit">
+              <div
+                className="pc-workspace-request"
+                style={{ flexGrow: 1 - responseRatio, flexBasis: 0 }}
+              >
                 <RequestEditor
                   draft={active.draft}
                   dirty={active.dirty}
                   loading={!!active.loading}
                   vars={vars}
-                  collectionAuth={
-                    tree.collections.find(
-                      (collection) => collection.id === active.draft.collection_id,
-                    )?.auth ?? null
-                  }
                   onChange={(patch) =>
                     patchTab(active.key, {
                       draft: { ...active.draft, ...patch },
@@ -1529,6 +1398,8 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   isQuickRequest={!active.apiId}
                   focusTab={editorFocus?.tab ?? null}
                   focusTabVersion={editorFocus?.version}
+                  scripts={tree.scripts}
+                  inheritedPreRequestGroups={activePreRequestGroups}
                   onOpenScriptLibrary={(target) => {
                     const projectId = tree.collections.find(
                       (collection) => collection.id === active.draft.collection_id,
@@ -1549,20 +1420,48 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   onNotify={props.onToast}
                 />
               </div>
-              <div className="pc-response-dock">
-                <div className="pc-response-head">
-                  <span>响应控制台</span>
-                  <div className="pc-response-meta">
-                    <span>校验</span>
-                    <button
-                      className={`relative inline-flex h-7 w-12 items-center rounded-full ${runValidation ? "bg-[#0f766e]" : "bg-[#98a2b3]"}`}
-                      aria-pressed={runValidation}
-                      title={runValidation ? "发送时执行后置校验" : "发送时跳过后置校验"}
-                      onClick={() => setRunValidation((value) => !value)}
-                    ><span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${runValidation ? "translate-x-6" : "translate-x-1"}`} /></button>
-                    <span>{active.response ? `HTTP ${active.response.status}` : "Standby"}</span>
-                  </div>
-                </div>
+              <div
+                className="pc-workspace-vsplit-handle"
+                role="separator"
+                aria-label="调整请求与响应区域高度"
+                aria-orientation="horizontal"
+                aria-valuemin={Math.round(STUDIO_RESPONSE_RATIO_MIN * 100)}
+                aria-valuemax={Math.round(STUDIO_RESPONSE_RATIO_MAX * 100)}
+                aria-valuenow={Math.round(responseRatio * 100)}
+                tabIndex={0}
+                title="上下拖动调整请求和响应区域，双击恢复默认"
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  responseSplitDrag.current = true;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  document.body.style.cursor = "row-resize";
+                  document.body.style.userSelect = "none";
+                }}
+                onDoubleClick={() => {
+                  updateResponseRatio(STUDIO_RESPONSE_RATIO_DEFAULT);
+                  localStorage.setItem(
+                    STUDIO_RESPONSE_RATIO_KEY,
+                    String(STUDIO_RESPONSE_RATIO_DEFAULT),
+                  );
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                  event.preventDefault();
+                  const step = event.shiftKey ? 0.08 : 0.03;
+                  updateResponseRatio(
+                    responseRatioRef.current + (event.key === "ArrowUp" ? step : -step),
+                  );
+                  localStorage.setItem(
+                    STUDIO_RESPONSE_RATIO_KEY,
+                    String(responseRatioRef.current),
+                  );
+                }}
+              />
+              <div
+                className="pc-response-dock"
+                style={{ flexGrow: responseRatio, flexBasis: 0 }}
+              >
                 <div className="min-h-0 flex-1">
                   <ResponsePanel
                     response={active.response ?? null}
@@ -1590,6 +1489,14 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           y={treeMenu.y}
           items={treeMenuItems()}
           onClose={() => setTreeMenu(null)}
+        />
+      ) : null}
+      {successAlert ? (
+        <WorkspaceAlertDialog
+          title="提示"
+          message={successAlert}
+          confirmLabel="知道了"
+          onClose={() => setSuccessAlert(null)}
         />
       ) : null}
       {renameTarget ? (
@@ -1711,7 +1618,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           onChanged={reload}
           onOpenApi={openApi}
           onReveal={(kind, id) => {
-            setSideTab("collections");
             setTreeReveal({ kind, id, version: Date.now() });
           }}
           onToast={props.onToast}
@@ -1755,12 +1661,52 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           }}
         />
       ) : null}
-      {catalogMode ? (
-        <SchemaCatalogDialog
-          mode={catalogMode}
-          tree={tree}
-          onClose={() => setCatalogMode(null)}
-          onOpenApi={(id) => void openApi(id)}
+      {scopeOperationsEditor ? (
+        <PreRequestOperationsDialog
+          title={scopeOperationsEditor.title}
+          operations={scopeOperationsEditor.operations}
+          scripts={tree.scripts}
+          legacyScript={scopeOperationsEditor.legacyScript}
+          inheritedGroups={scopeOperationsEditor.inheritedGroups}
+          busy={scopeOperationsSaving}
+          onChange={(operations) =>
+            setScopeOperationsEditor((current) => current ? { ...current, operations } : current)
+          }
+          onOpenScriptLibrary={() => {
+            if (!scopeOperationsEditor.projectId) {
+              props.onToast("请先将集合归入项目，再选择项目脚本");
+              return;
+            }
+            setScriptApplyContext({
+              scope: "scope_editor",
+              id: scopeOperationsEditor.id,
+              projectId: scopeOperationsEditor.projectId,
+              target: "pre",
+              label: scopeOperationsEditor.scope === "project" ? "项目前置" : "集合前置",
+            });
+            setScriptLibraryOpen(true);
+          }}
+          onClearLegacy={() =>
+            setScopeOperationsEditor((current) => current ? { ...current, legacyScript: "" } : current)
+          }
+          onSave={() => {
+            const editor = scopeOperationsEditor;
+            setScopeOperationsSaving(true);
+            void api.wsSetPreRequestOperations(editor.scope, editor.id, editor.operations)
+              .then(async () => {
+                if (editor.legacyScript !== editor.initialLegacyScript) {
+                  await api.wsSetPreRequestScript(editor.scope, editor.id, editor.legacyScript);
+                }
+                await reload();
+                setScopeOperationsEditor(null);
+                props.onToast("前置操作已保存");
+              })
+              .catch((error) => props.onToast(`保存前置操作失败：${String(error)}`))
+              .finally(() => setScopeOperationsSaving(false));
+          }}
+          onClose={() => {
+            if (!scopeOperationsSaving) setScopeOperationsEditor(null);
+          }}
         />
       ) : null}
       {scriptLibraryOpen ? (
@@ -1792,6 +1738,14 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           }}
           onApply={async (script, target) => {
             const context = scriptApplyContext;
+            const expectedProjectId = context?.projectId
+              ?? tree.collections.find(
+                (collection) => collection.id === active?.draft.collection_id,
+              )?.project_id;
+            if (target === "pre" && script.project_id !== expectedProjectId) {
+              props.onToast("前置操作只能引用当前项目的脚本");
+              return false;
+            }
             if (context) {
               if (context.target !== target) return false;
               if (context.scope === "draft") {
@@ -1800,46 +1754,37 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   props.onToast("目标接口草稿已关闭");
                   return false;
                 }
-                const field = target === "pre" ? "pre_request_script" : "test_script";
-                patchTab(tab.key, {
-                  draft: {
-                    ...tab.draft,
-                    [field]: appendScript(tab.draft[field], script.code),
-                  },
-                  dirty: true,
-                });
-              } else if (context.scope === "api") {
-                const openTab = tabs.find((item) => item.apiId === context.id);
-                if (openTab) {
-                  patchTab(openTab.key, {
+                if (target === "pre") {
+                  patchTab(tab.key, {
                     draft: {
-                      ...openTab.draft,
-                      pre_request_script: appendScript(
-                        openTab.draft.pre_request_script,
-                        script.code,
-                      ),
+                      ...tab.draft,
+                      pre_request_operations: [
+                        ...tab.draft.pre_request_operations,
+                        createPreRequestOperation("script_ref", script.id),
+                      ],
                     },
                     dirty: true,
                   });
                 } else {
-                  const item = await api.wsGetApi(context.id);
-                  await api.wsSetPreRequestScript(
-                    "api",
-                    context.id,
-                    appendScript(item.pre_request_script, script.code),
-                  );
-                  await reload();
+                  patchTab(tab.key, {
+                    draft: {
+                      ...tab.draft,
+                      test_script: appendScript(tab.draft.test_script, script.code),
+                    },
+                    dirty: true,
+                  });
                 }
               } else {
-                const current = context.scope === "project"
-                  ? tree.projects.find((project) => project.id === context.id)?.pre_request_script
-                  : tree.collections.find((collection) => collection.id === context.id)?.pre_request_script;
-                await api.wsSetPreRequestScript(
-                  context.scope,
-                  context.id,
-                  appendScript(current, script.code),
-                );
-                await reload();
+                setScopeOperationsEditor((current) => {
+                  if (!current || current.id !== context.id) return current;
+                  return {
+                    ...current,
+                    operations: [
+                      ...current.operations,
+                      createPreRequestOperation("script_ref", script.id),
+                    ],
+                  };
+                });
               }
               setScriptLibraryOpen(false);
               setScriptApplyContext(null);
@@ -1849,12 +1794,19 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               props.onToast("请先打开接口，再应用脚本");
               return false;
             }
-            const field = target === "pre" ? "pre_request_script" : "test_script";
             patchTab(active.key, {
-              draft: {
-                ...active.draft,
-                [field]: appendScript(active.draft[field], script.code),
-              },
+              draft: target === "pre"
+                ? {
+                    ...active.draft,
+                    pre_request_operations: [
+                      ...active.draft.pre_request_operations,
+                      createPreRequestOperation("script_ref", script.id),
+                    ],
+                  }
+                : {
+                    ...active.draft,
+                    test_script: appendScript(active.draft.test_script, script.code),
+                  },
               dirty: true,
             });
             setScriptLibraryOpen(false);
@@ -1864,23 +1816,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         />
       ) : null}
     </div>
-  );
-}
-
-function SideTabBtn(props: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-}) {
-  return (
-    <button
-      onClick={props.onClick}
-      className={`pc-studio-switch-button ${props.active ? "is-active" : ""}`}
-    >
-      {props.icon}
-      {props.label}
-    </button>
   );
 }
 
