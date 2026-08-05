@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ApiSchema, FieldDoc, ResponseResult } from "../../workspaceTypes";
 import { CodeTextEditor } from "./CodeTextEditor";
-import { tryFormatJson } from "../../lib/jsonFormat";
+import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "schema" | "diff";
 
@@ -355,15 +355,18 @@ function BodyView(props: { response: ResponseResult }) {
   const isImage = !!imageMime && !!r.body_b64;
 
   const text = r.body_text ?? "";
-  const parsedJson = useMemo(() => tryFormatJson(text), [text]);
+  const parsedJson = useMemo(
+    () => formatJsonBodyText(text, contentType),
+    [contentType, text],
+  );
   const isJson = contentType.toLowerCase().includes("json") || parsedJson !== null;
   const prettyText = parsedJson ?? text;
   const [editorText, setEditorText] = useState(() => prettyText);
 
   useEffect(() => {
     setMode(isImage ? "preview" : "json");
-    setEditorText(tryFormatJson(text) ?? text);
-  }, [r.exec_id, text, isImage]);
+    setEditorText(prettyText);
+  }, [r.exec_id, prettyText, isImage]);
 
   const imgSrc = isImage && r.body_b64 && imageMime
     ? `data:${imageMime};base64,${r.body_b64}`
@@ -480,7 +483,7 @@ function BodyView(props: { response: ResponseResult }) {
           className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "json" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
           onClick={() => {
             setMode("json");
-            setEditorText(isJson ? (tryFormatJson(text) ?? tryFormatJson(editorText) ?? editorText) : text);
+            setEditorText(isJson ? (parsedJson ?? tryFormatJson(editorText) ?? editorText) : text);
           }}
         >
           JSON

@@ -1281,14 +1281,16 @@ function BodyEditor(props: {
 
   useEffect(() => {
     if (b.mode !== "raw") return;
-    if (!isJsonContentType(rawContentType) && !tryFormatJson(rawText)) return;
-    const formatted = tryFormatJson(rawText);
-    if (formatted && formatted !== rawText) {
-      props.onChange({ mode: "raw", content_type: rawContentType, text: formatted });
-    }
-    // Format when switching to JSON / opening a different content type.
+    const timer = window.setTimeout(() => {
+      const formatted = formatJsonBodyText(rawText, rawContentType);
+      if (formatted && formatted !== rawText) {
+        props.onChange({ mode: "raw", content_type: rawContentType, text: formatted });
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // Auto-format after typing settles without interrupting incomplete JSON input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [b.mode, rawContentType]);
+  }, [b.mode, rawContentType, rawText]);
   const bodyChoices = [
     { key: "none", label: "none", active: b.mode === "none", run: () => props.onChange({ mode: "none" as const }) },
     { key: "multipart", label: "form-data", active: b.mode === "multipart", run: () => props.onChange({ mode: "multipart" as const, fields: [] }) },
