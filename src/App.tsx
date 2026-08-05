@@ -13,6 +13,7 @@ import { CertPage } from "./components/CertPage";
 import { DevicePage } from "./components/DevicePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { RulesPage } from "./components/RulesPage";
+import { TokenPage } from "./components/TokenPage";
 import { WorkspacePage } from "./components/workspace/WorkspacePage";
 import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
@@ -1039,6 +1040,17 @@ export default function App() {
             onCopy={copyText}
             onDiagnose={onDiagnose}
           />
+          </div>
+        )}
+
+        {nav === "token" && (
+          <div className="pc-page">
+            <TokenPage
+              onCopy={async (text, message) => {
+                await writeClipboard(text);
+                showToast(message);
+              }}
+            />
           </div>
         )}
 

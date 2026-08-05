@@ -59,16 +59,26 @@ pub async fn start_proxy_server(
             return Err(anyhow!(message));
         }
     };
-    let socks_port = settings.port.saturating_add(2);
-    let socks_listener = match TcpListener::bind(("127.0.0.1", socks_port)).await {
+    let socks_listener = match TcpListener::bind(("127.0.0.1", 0)).await {
         Ok(listener) => listener,
         Err(error) => {
-            let message = format!("无法监听增强抓包接入端口 127.0.0.1:{socks_port}: {error}");
+            let message = format!("无法分配增强抓包接入端口: {error}");
             let _ = startup_tx.send(Err(message.clone()));
             return Err(anyhow!(message));
         }
     };
-    tracing::info!("PulseCap proxy listening on {addr}");
+    let socks_port = match socks_listener.local_addr() {
+        Ok(address) => address.port(),
+        Err(error) => {
+            let message = format!("无法读取增强抓包接入端口: {error}");
+            let _ = startup_tx.send(Err(message.clone()));
+            return Err(anyhow!(message));
+        }
+    };
+    state
+        .enhanced_capture_port
+        .store(socks_port, std::sync::atomic::Ordering::SeqCst);
+    tracing::info!("PulseCap proxy listening on {addr}, enhanced capture SOCKS on 127.0.0.1:{socks_port}");
     state
         .running
         .store(true, std::sync::atomic::Ordering::SeqCst);

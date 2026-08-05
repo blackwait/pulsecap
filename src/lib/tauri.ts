@@ -10,6 +10,7 @@ import type {
   RuleSet,
   SessionDetail,
   SessionSummary,
+  TokenGenerationResult,
 } from "../types";
 
 const isTauri = () =>
@@ -326,6 +327,10 @@ export async function saveRules(rules: RuleSet): Promise<RuleSet> {
   return call("save_rules", { rules });
 }
 
+export async function generateUserTokens(uid: string): Promise<TokenGenerationResult> {
+  return call("generate_user_tokens", { uid });
+}
+
 export async function exportHar(ids?: string[]): Promise<string> {
   return call("export_har", { ids: ids ?? null });
 }
@@ -370,6 +375,9 @@ import type {
   AuthSpec,
   Collection,
   CodeSnippet,
+  DeepSeekMockInput,
+  DeepSeekMockResult,
+  DeepSeekSettings,
   Environment,
   EnvVar,
   FolderItem,
@@ -583,6 +591,10 @@ export async function wsDeleteCollection(id: string): Promise<void> {
   return call("ws_delete_collection", { id });
 }
 
+export async function wsMoveCollection(id: string, targetIndex: number): Promise<void> {
+  return call("ws_move_collection", { id, targetIndex });
+}
+
 export async function wsCreateFolder(
   collectionId: string,
   parentId: string | null,
@@ -693,6 +705,21 @@ export async function wsListHistory(query = "", limit = 200): Promise<HistoryEnt
 
 export async function wsClearHistory(): Promise<number> {
   return call("ws_clear_history");
+}
+
+export async function deepSeekGetSettings(): Promise<DeepSeekSettings> {
+  if (!isTauri()) return { configured: false, model: "deepseek-v4-flash" };
+  return call("deepseek_get_settings");
+}
+
+export async function deepSeekSaveApiKey(apiKey: string): Promise<DeepSeekSettings> {
+  return call("deepseek_save_api_key", { apiKey });
+}
+
+export async function deepSeekGenerateJsonMock(
+  input: DeepSeekMockInput,
+): Promise<DeepSeekMockResult> {
+  return call("deepseek_generate_json_mock", { input });
 }
 
 export async function wsListCookies(): Promise<StoredCookie[]> {

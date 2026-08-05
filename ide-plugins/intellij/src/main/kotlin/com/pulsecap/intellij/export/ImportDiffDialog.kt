@@ -50,7 +50,9 @@ internal class ImportDiffDialog(
     private data class DiffRow(val item: ImportDiffItem, var selected: Boolean)
 
     private class DiffTableModel(items: List<ImportDiffItem>) : AbstractTableModel() {
-        val rows = items.map { item -> DiffRow(item, item.kind != "unchanged") }
+        val rows = items
+            .sortedWith(compareBy<ImportDiffItem>({ it.javaRef }, { it.name }, { it.kind }))
+            .map { item -> DiffRow(item, true) }
 
         override fun getRowCount(): Int = rows.size
         override fun getColumnCount(): Int = 4
@@ -58,8 +60,7 @@ internal class ImportDiffDialog(
         override fun getColumnClass(columnIndex: Int): Class<*> =
             if (columnIndex == 0) java.lang.Boolean::class.java else String::class.java
 
-        override fun isCellEditable(rowIndex: Int, columnIndex: Int): Boolean =
-            columnIndex == 0 && rows[rowIndex].item.kind != "unchanged"
+        override fun isCellEditable(rowIndex: Int, columnIndex: Int): Boolean = columnIndex == 0
 
         override fun getValueAt(rowIndex: Int, columnIndex: Int): Any {
             val row = rows[rowIndex]

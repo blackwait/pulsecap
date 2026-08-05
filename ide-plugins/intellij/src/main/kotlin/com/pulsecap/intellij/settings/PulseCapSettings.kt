@@ -14,6 +14,7 @@ class PulseCapSettings : PersistentStateComponent<PulseCapSettings.State> {
     data class State(
         var port: Int = 9081,
         var responseWrapperTemplate: String = "",
+        var projectMappings: MutableMap<String, String> = linkedMapOf(),
     )
 
     private var state = State()
@@ -42,10 +43,19 @@ class PulseCapSettings : PersistentStateComponent<PulseCapSettings.State> {
             state.responseWrapperTemplate = value.trim()
         }
 
+    fun projectMapping(projectRoot: String): String? = state.projectMappings[normalizeRoot(projectRoot)]
+
+    fun rememberProject(projectRoot: String, projectId: String) {
+        state.projectMappings[normalizeRoot(projectRoot)] = projectId
+    }
+
     companion object {
         private val TOKEN_ATTRIBUTES = CredentialAttributes("PulseCap PCAS pairing token")
 
         fun getInstance(): PulseCapSettings =
             ApplicationManager.getApplication().getService(PulseCapSettings::class.java)
+
+        private fun normalizeRoot(root: String): String =
+            root.trim().replace('\\', '/').trimEnd('/')
     }
 }

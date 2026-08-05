@@ -15,6 +15,9 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub struct PcasDocument {
     pub pcas_version: String,
     pub project: PcasProject,
+    /// 目标 PulseCap 项目。旧版插件不传时保持原有未归类行为。
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub collection: PcasCollection,
     pub scope: PcasScope,
     #[serde(default)]
@@ -159,6 +162,9 @@ impl PcasDocument {
         }
         validate_text("项目名", &self.project.name, 256, false)?;
         validate_text("项目根目录", &self.project.root, 4096, false)?;
+        if let Some(project_id) = self.project_id.as_deref() {
+            validate_text("目标项目 ID", project_id, 256, false)?;
+        }
         validate_text("集合名", &self.collection.name, 256, false)?;
         if let Some(java_ref) = self.collection.java_ref.as_deref() {
             validate_class_ref(java_ref)?;

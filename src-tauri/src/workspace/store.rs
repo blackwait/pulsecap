@@ -826,9 +826,45 @@ impl WorkspaceStore {
         }
         let mut collection = Collection::new(name.to_string());
         collection.project_id = project_id;
+        collection.sort = next_collection_sort(&g, collection.project_id.as_deref());
         upsert_collection(&self.db.lock(), &collection)?;
         g.collections.push(collection.clone());
         Ok(collection)
+    }
+
+    /// 在集合所属分组（同一项目或未分组）内重新排序集合。
+    pub fn move_collection(&self, id: &str, target_index: usize) -> anyhow::Result<()> {
+        let mut g = self.inner.write();
+        let Some(collection_index) = g.collections.iter().position(|c| c.id == id) else {
+            anyhow::bail!("集合不存在");
+        };
+        let group = g.collections[collection_index].project_id.clone();
+        let mut siblings: Vec<usize> = g
+            .collections
+            .iter()
+            .enumerate()
+            .filter(|(_, collection)| {
+                collection.id != id && collection.project_id == group
+            })
+            .map(|(index, _)| index)
+            .collect();
+        siblings.sort_by_key(|index| g.collections[*index].sort);
+        siblings.insert(target_index.min(siblings.len()), collection_index);
+        for (sort, index) in siblings.into_iter().enumerate() {
+            g.collections[index].sort = sort as i32 + 1;
+        }
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for collection in g
+            .collections
+            .iter()
+            .filter(|collection| collection.project_id == group)
+        {
+            upsert_collection(&tx, collection)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn rename_collection(&self, id: &str, name: String) -> anyhow::Result<()> {
@@ -1476,6 +1512,7 @@ impl WorkspaceStore {
 
     pub fn preview_pcas_import(&self, document: &PcasDocument) -> anyhow::Result<PcasDiffSummary> {
         document.validate()?;
+        validate_pcas_project(&self.inner.read(), document)?;
         Ok(preview_pcas_data(&self.inner.read(), document))
     }
 
@@ -1485,6 +1522,7 @@ impl WorkspaceStore {
         selected_java_refs: Option<&[String]>,
     ) -> anyhow::Result<PcasApplyResult> {
         document.validate()?;
+        validate_pcas_project(&self.inner.read(), document)?;
         let diff = preview_pcas_data(&self.inner.read(), document);
         let selected: Option<HashSet<&str>> =
             selected_java_refs.map(|refs| refs.iter().map(String::as_str).collect());
@@ -1495,14 +1533,21 @@ impl WorkspaceStore {
             .collect();
 
         let (collection_id, applied, open_api_id) = self.with_data_mut(|data| {
-            let collection_index = data
-                .collections
-                .iter()
-                .position(|collection| collection_matches_document(collection, document));
+            let collection_index = find_pcas_collection(&data.collections, document);
+            let target_sort = document
+                .project_id
+                .as_deref()
+                .map(|project_id| next_collection_sort(data, Some(project_id)));
             let collection_id = if let Some(index) = collection_index {
                 let collection = &mut data.collections[index];
                 collection.name = document.collection.name.clone();
                 collection.java_ref = document.collection.java_ref.clone();
+                if let Some(project_id) = document.project_id.clone() {
+                    if collection.project_id.as_deref() != Some(project_id.as_str()) {
+                        collection.project_id = Some(project_id);
+                        collection.sort = target_sort.unwrap_or(collection.sort);
+                    }
+                }
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.description = document.collection.description.clone();
@@ -1518,6 +1563,8 @@ impl WorkspaceStore {
                 let mut collection = Collection::new(document.collection.name.clone());
                 collection.description = document.collection.description.clone();
                 collection.java_ref = document.collection.java_ref.clone();
+                collection.project_id = document.project_id.clone();
+                collection.sort = target_sort.unwrap_or(collection.sort);
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.variables = document.collection.variables.clone();
@@ -1837,10 +1884,8 @@ fn default_signature_script(project_id: String, sort: i32) -> ScriptLibraryItem 
 }
 
 fn preview_pcas_data(data: &WorkspaceData, document: &PcasDocument) -> PcasDiffSummary {
-    let collection = data
-        .collections
-        .iter()
-        .find(|collection| collection_matches_document(collection, document));
+    let collection = find_pcas_collection(&data.collections, document)
+        .and_then(|index| data.collections.get(index));
     let mut summary = PcasDiffSummary {
         collection_id: collection.map(|collection| collection.id.clone()),
         ..PcasDiffSummary::default()
@@ -2135,6 +2180,28 @@ fn collection_matches_document(collection: &Collection, document: &PcasDocument)
         && collection.java_ref.as_deref() == document.collection.java_ref.as_deref()
 }
 
+fn find_pcas_collection(collections: &[Collection], document: &PcasDocument) -> Option<usize> {
+    let same_source = |collection: &Collection| collection_matches_document(collection, document);
+    document
+        .project_id
+        .as_deref()
+        .and_then(|project_id| {
+            collections.iter().position(|collection| {
+                same_source(collection) && collection.project_id.as_deref() == Some(project_id)
+            })
+        })
+        .or_else(|| collections.iter().position(same_source))
+}
+
+fn validate_pcas_project(data: &WorkspaceData, document: &PcasDocument) -> anyhow::Result<()> {
+    if let Some(project_id) = document.project_id.as_deref() {
+        if !data.projects.iter().any(|project| project.id == project_id) {
+            anyhow::bail!("目标项目不存在");
+        }
+    }
+    Ok(())
+}
+
 fn normalize_project_root(value: &str) -> String {
     let normalized = value.trim().replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');
@@ -2351,6 +2418,26 @@ fn descendant_folder_ids(folders: &[FolderItem], root_id: &str) -> HashSet<Strin
     descendants
 }
 
+fn next_collection_sort(data: &WorkspaceData, project_id: Option<&str>) -> i32 {
+    data.collections
+        .iter()
+        .filter(|collection| collection.project_id.as_deref() == project_id)
+        .map(|collection| collection.sort)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+/// 给旧数据补齐集合排序值：按当前数组顺序，在每个分组内从 1 递增。
+fn normalize_collection_sorts(collections: &mut [Collection]) {
+    let mut cursor: HashMap<Option<String>, i32> = HashMap::new();
+    for collection in collections.iter_mut() {
+        let next = cursor.get(&collection.project_id).copied().unwrap_or(0) + 1;
+        collection.sort = next;
+        cursor.insert(collection.project_id.clone(), next);
+    }
+}
+
 fn next_api_sort(data: &WorkspaceData, collection_id: &str, folder_id: Option<&str>) -> i32 {
     data.apis
         .iter()
@@ -2401,12 +2488,15 @@ fn copy_name(name: &str) -> String {
 }
 
 fn load_snapshot(conn: &Connection) -> anyhow::Result<WorkspaceData> {
+    let mut collections: Vec<Collection> = load_payloads(
+        conn,
+        "SELECT payload FROM workspace_collections ORDER BY rowid",
+    )?;
+    // 旧数据里没有 sort 字段，统一按现有顺序补齐排序值，保证稳定顺序。
+    normalize_collection_sorts(&mut collections);
     Ok(WorkspaceData {
         projects: load_meta(conn, "projects")?.unwrap_or_default(),
-        collections: load_payloads(
-            conn,
-            "SELECT payload FROM workspace_collections ORDER BY rowid",
-        )?,
+        collections,
         folders: load_payloads(
             conn,
             "SELECT payload FROM workspace_folders ORDER BY collection_id, parent_id, sort, rowid",

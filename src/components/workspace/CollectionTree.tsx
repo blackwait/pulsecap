@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   FileCheck2,
@@ -8,6 +10,7 @@ import {
   FolderKanban,
   FolderPlus,
   MoreHorizontal,
+  ListCollapse,
   Package,
   PackagePlus,
   Pencil,
@@ -32,7 +35,7 @@ const SYNC_BADGE: Record<SyncState, { dot: string; title: string } | null> = {
   orphaned: { dot: "#ef4444", title: "源码中已不存在该接口" },
 };
 
-type DragNode = { kind: "folder" | "api"; id: string };
+type DragNode = { kind: "collection" | "folder" | "api"; id: string };
 type DropZone = "before" | "inside" | "after";
 
 interface TreeDnd {
@@ -89,6 +92,7 @@ export function CollectionTree(props: {
     parentId: string | null,
     targetIndex: number,
   ) => Promise<void>;
+  onMoveCollection: (id: string, targetIndex: number) => Promise<void>;
   onContext: (
     kind: "project" | "collection" | "folder" | "api",
     id: string,
@@ -107,23 +111,32 @@ export function CollectionTree(props: {
     if (!props.reveal) return;
     setCollapsed((current) => {
       const next = new Set(current);
-      if (props.reveal?.kind === "collection") next.delete(props.reveal.id);
-      if (props.reveal?.kind === "folder") {
-        let folder = props.tree.folders.find((item) => item.id === props.reveal?.id);
+      const reveal = props.reveal;
+      let collectionId: string | undefined;
+      const expandFolder = (folderId: string | null | undefined) => {
+        let folder = props.tree.folders.find((item) => item.id === folderId);
         while (folder) {
           next.delete(folder.id);
-          next.delete(folder.collection_id);
+          collectionId = folder.collection_id;
           folder = folder.parent_id ? props.tree.folders.find((item) => item.id === folder?.parent_id) : undefined;
         }
+      };
+      if (reveal.kind === "collection") {
+        collectionId = reveal.id;
+      } else if (reveal.kind === "folder") {
+        expandFolder(reveal.id);
+      } else if (reveal.kind === "api") {
+        next.delete(`api:${reveal.id}`);
+        const api = props.tree.apis.find((item) => item.id === reveal.id);
+        collectionId = api?.collection_id;
+        expandFolder(api?.folder_id);
       }
-      const collectionId = props.reveal?.kind === "collection"
-        ? props.reveal.id
-        : props.tree.folders.find((item) => item.id === props.reveal?.id)?.collection_id;
+      if (collectionId) next.delete(collectionId);
       const projectId = props.tree.collections.find((item) => item.id === collectionId)?.project_id;
       if (projectId) next.delete(`project:${projectId}`);
       return next;
     });
-  }, [props.reveal, props.tree.collections, props.tree.folders]);
+  }, [props.reveal, props.tree.apis, props.tree.collections, props.tree.folders]);
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -132,6 +145,15 @@ export function CollectionTree(props: {
       else next.add(id);
       return next;
     });
+
+  const collapseAll = () => {
+    setCollapsed(new Set([
+      ...props.tree.projects.map((project) => `project:${project.id}`),
+      ...props.tree.collections.map((collection) => collection.id),
+      ...props.tree.folders.map((folder) => folder.id),
+      ...props.tree.apis.map((api) => `api:${api.id}`),
+    ]));
+  };
 
   const q = query.trim().toLowerCase();
 
@@ -171,7 +193,9 @@ export function CollectionTree(props: {
     const operation =
       drag.kind === "api"
         ? props.onMoveApi(drag.id, collectionId, folderId, targetIndex)
-        : props.onMoveFolder(drag.id, collectionId, folderId, targetIndex);
+        : drag.kind === "folder"
+          ? props.onMoveFolder(drag.id, collectionId, folderId, targetIndex)
+          : props.onMoveCollection(drag.id, targetIndex);
     finishDrag();
     void operation;
   };
@@ -189,10 +213,28 @@ export function CollectionTree(props: {
       if (!drag) return;
       ev.preventDefault();
       ev.dataTransfer.dropEffect = "move";
-      setHint(`collection:${collection.id}:inside`);
+      if (drag.kind === "collection") {
+        if (drag.id === collection.id) return;
+        setHint(`collection:${collection.id}:${zoneAt(ev, false)}`);
+      } else {
+        setHint(`collection:${collection.id}:inside`);
+      }
     },
     dropCollection: (collection, ev) => {
       ev.preventDefault();
+      if (drag?.kind === "collection") {
+        if (drag.id === collection.id) return;
+        const zone = zoneAt(ev, false);
+        const siblings = props.tree.collections
+          .filter(
+            (sibling) =>
+              sibling.id !== drag.id && sibling.project_id === collection.project_id,
+          )
+          .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+        const index = Math.max(0, siblings.findIndex((sibling) => sibling.id === collection.id));
+        moveTo("", null, index + (zone === "after" ? 1 : 0));
+        return;
+      }
       const count =
         drag?.kind === "folder"
           ? props.tree.folders.filter(
@@ -290,6 +332,14 @@ export function CollectionTree(props: {
           >
             <Filter size={16} strokeWidth={1.8} />
           </button>
+          <button
+            type="button"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-none border border-[#e9edf5] bg-white text-[#4f5b6f] hover:border-[#d8dded] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+            title="折叠全部接口树"
+            onClick={collapseAll}
+          >
+            <ListCollapse size={16} strokeWidth={1.8} />
+          </button>
         </div>
         {showFilters ? (
           <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -350,9 +400,9 @@ export function CollectionTree(props: {
         )}
 
         {props.tree.projects.map((project) => {
-          const projectCollections = props.tree.collections.filter(
-            (collection) => collection.project_id === project.id,
-          );
+          const projectCollections = props.tree.collections
+            .filter((collection) => collection.project_id === project.id)
+            .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
           const open = !!q || !collapsed.has(`project:${project.id}`);
           return (
             <div key={project.id}>
@@ -384,7 +434,7 @@ export function CollectionTree(props: {
               </div>
               {open ? (
                 <div className="ml-5 border-l border-line-soft">
-                  {projectCollections.map((collection) => (
+                  {projectCollections.map((collection, index) => (
                     <CollectionNode
                       key={collection.id}
                       collection={collection}
@@ -401,6 +451,11 @@ export function CollectionTree(props: {
                       onDeleteApi={props.onDeleteApi}
                       onContext={props.onContext}
                       dnd={dnd}
+                      onMoveApi={props.onMoveApi}
+                      onMoveFolder={props.onMoveFolder}
+                      onMoveCollection={props.onMoveCollection}
+                      moveIndex={index}
+                      moveCount={projectCollections.length}
                     />
                   ))}
                   {projectCollections.length === 0 ? (
@@ -432,7 +487,8 @@ export function CollectionTree(props: {
               !collection.project_id ||
               !props.tree.projects.some((project) => project.id === collection.project_id),
           )
-          .map((collection) => (
+          .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name))
+          .map((collection, index, list) => (
             <CollectionNode
               key={collection.id}
               collection={collection}
@@ -449,6 +505,11 @@ export function CollectionTree(props: {
               onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={dnd}
+              onMoveApi={props.onMoveApi}
+              onMoveFolder={props.onMoveFolder}
+              onMoveCollection={props.onMoveCollection}
+              moveIndex={index}
+              moveCount={list.length}
             />
           ))}
 
@@ -488,6 +549,21 @@ function CollectionNode(props: {
     ev: React.MouseEvent,
   ) => void;
   dnd: TreeDnd;
+  onMoveApi: (
+    id: string,
+    collectionId: string,
+    folderId: string | null,
+    targetIndex: number,
+  ) => Promise<void>;
+  onMoveFolder: (
+    id: string,
+    collectionId: string,
+    parentId: string | null,
+    targetIndex: number,
+  ) => Promise<void>;
+  onMoveCollection: (id: string, targetIndex: number) => Promise<void>;
+  moveIndex: number;
+  moveCount: number;
 }) {
   const c = props.collection;
   const open = props.forceExpand || !props.collapsed.has(c.id);
@@ -505,6 +581,9 @@ function CollectionNode(props: {
         className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 px-3 pr-2 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `collection:${c.id}`)}`}
         onClick={() => props.onToggle(c.id)}
         onContextMenu={(e) => props.onContext("collection", c.id, e)}
+        draggable
+        onDragStart={(e) => props.dnd.start({ kind: "collection", id: c.id }, e)}
+        onDragEnd={props.dnd.end}
         onDragOver={(e) => props.dnd.overCollection(c, e)}
         onDrop={(e) => props.dnd.dropCollection(c, e)}
       >
@@ -515,6 +594,12 @@ function CollectionNode(props: {
         <span className="text-[13px] font-medium truncate flex-1 text-[#4f5b6f]" title={c.name}>
           {c.name}
         </span>
+        <MoveButtons
+          canUp={props.moveIndex > 0}
+          canDown={props.moveIndex < props.moveCount - 1}
+          onUp={() => props.onMoveCollection(c.id, props.moveIndex - 1)}
+          onDown={() => props.onMoveCollection(c.id, props.moveIndex + 1)}
+        />
         <NodeActions
           onFolder={(e) => {
             e.stopPropagation();
@@ -533,7 +618,7 @@ function CollectionNode(props: {
 
       {open && (
         <div>
-          {rootFolders.map((f) => (
+          {rootFolders.map((f, index) => (
             <FolderNode
               key={f.id}
               folder={f}
@@ -551,11 +636,14 @@ function CollectionNode(props: {
               onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={props.dnd}
+              onMoveApi={props.onMoveApi}
+              onMoveFolder={props.onMoveFolder}
+              moveIndex={index}
+              moveCount={rootFolders.length}
             />
           ))}
-          {rootApis
-            .filter((a) => !props.matched || props.matched.has(a.id))
-            .map((a) => (
+          {rootApis.map((a, index) =>
+            !props.matched || props.matched.has(a.id) ? (
               <ApiNode
                 key={a.id}
                 api={a}
@@ -570,8 +658,13 @@ function CollectionNode(props: {
                 onDelete={props.onDeleteApi}
                 onContext={props.onContext}
                 dnd={props.dnd}
+                onMoveApi={props.onMoveApi}
+                moveIndex={index}
+                moveCount={rootApis.length}
+                folderId={null}
               />
-            ))}
+            ) : null,
+          )}
         </div>
       )}
     </div>
@@ -598,6 +691,20 @@ function FolderNode(props: {
     ev: React.MouseEvent,
   ) => void;
   dnd: TreeDnd;
+  onMoveApi: (
+    id: string,
+    collectionId: string,
+    folderId: string | null,
+    targetIndex: number,
+  ) => Promise<void>;
+  onMoveFolder: (
+    id: string,
+    collectionId: string,
+    parentId: string | null,
+    targetIndex: number,
+  ) => Promise<void>;
+  moveIndex: number;
+  moveCount: number;
 }) {
   const f = props.folder;
   const open = props.forceExpand || !props.collapsed.has(f.id);
@@ -634,6 +741,12 @@ function FolderNode(props: {
         <span className="text-[11px] text-ink-dim tabular-nums shrink-0">
           {apis.length || ""}
         </span>
+        <MoveButtons
+          canUp={props.moveIndex > 0}
+          canDown={props.moveIndex < props.moveCount - 1}
+          onUp={() => props.onMoveFolder(f.id, f.collection_id, f.parent_id ?? null, props.moveIndex - 1)}
+          onDown={() => props.onMoveFolder(f.id, f.collection_id, f.parent_id ?? null, props.moveIndex + 1)}
+        />
         <NodeActions
           onFolder={(e) => {
             e.stopPropagation();
@@ -652,7 +765,7 @@ function FolderNode(props: {
 
       {open && (
         <div>
-          {children.map((cf) => (
+          {children.map((cf, index) => (
             <FolderNode
               key={cf.id}
               folder={cf}
@@ -670,25 +783,35 @@ function FolderNode(props: {
               onDeleteApi={props.onDeleteApi}
               onContext={props.onContext}
               dnd={props.dnd}
+              onMoveApi={props.onMoveApi}
+              onMoveFolder={props.onMoveFolder}
+              moveIndex={index}
+              moveCount={children.length}
             />
           ))}
-          {visibleApis.map((a) => (
-            <ApiNode
-              key={a.id}
-              api={a}
-              depth={props.depth + 1}
-              active={props.activeApiId === a.id}
-              collapsed={props.collapsed}
-              forceExpand={props.forceExpand}
-              onToggle={props.onToggle}
-              onOpen={props.onOpenApi}
-              onCreate={() => props.onCreateApi(f.collection_id, f.id)}
-              onRename={props.onRenameApi}
-              onDelete={props.onDeleteApi}
-              onContext={props.onContext}
-              dnd={props.dnd}
-            />
-          ))}
+          {apis.map((a, index) =>
+            !props.matched || props.matched.has(a.id) ? (
+              <ApiNode
+                key={a.id}
+                api={a}
+                depth={props.depth + 1}
+                active={props.activeApiId === a.id}
+                collapsed={props.collapsed}
+                forceExpand={props.forceExpand}
+                onToggle={props.onToggle}
+                onOpen={props.onOpenApi}
+                onCreate={() => props.onCreateApi(f.collection_id, f.id)}
+                onRename={props.onRenameApi}
+                onDelete={props.onDeleteApi}
+                onContext={props.onContext}
+                dnd={props.dnd}
+                onMoveApi={props.onMoveApi}
+                moveIndex={index}
+                moveCount={apis.length}
+                folderId={f.id}
+              />
+            ) : null,
+          )}
         </div>
       )}
     </div>
@@ -708,11 +831,22 @@ function ApiNode(props: {
   onDelete: (id: string) => void;
   onContext: (kind: "api", id: string, ev: React.MouseEvent) => void;
   dnd: TreeDnd;
+  onMoveApi: (
+    id: string,
+    collectionId: string,
+    folderId: string | null,
+    targetIndex: number,
+  ) => Promise<void>;
+  moveIndex: number;
+  moveCount: number;
+  folderId: string | null;
 }) {
   const a = props.api;
   const badge = SYNC_BADGE[a.sync_state];
   const cases = a.cases ?? [];
   const casesOpen = props.forceExpand || !props.collapsed.has(`api:${a.id}`);
+  const move = (targetIndex: number) =>
+    props.onMoveApi(a.id, a.collection_id, props.folderId, targetIndex);
   return (
     <div>
       <div
@@ -753,6 +887,12 @@ function ApiNode(props: {
           <span className="text-[8px] text-ink-dim shrink-0 font-mono" title="由 IDEA 插件同步">J</span>
         )}
         <span className="hidden shrink-0 items-center gap-1.5 group-hover:flex">
+          <MoveButtons
+            canUp={props.moveIndex > 0}
+            canDown={props.moveIndex < props.moveCount - 1}
+            onUp={() => move(props.moveIndex - 1)}
+            onDown={() => move(props.moveIndex + 1)}
+          />
           <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e]" title="新建同级接口" onClick={(event) => { event.stopPropagation(); props.onCreate(); }}>
             <FilePlus2 size={14} strokeWidth={1.9} />
           </button>
@@ -779,6 +919,44 @@ function ApiNode(props: {
         </button>
       ))}
     </div>
+  );
+}
+
+function MoveButtons(props: {
+  onUp: () => void;
+  onDown: () => void;
+  canUp: boolean;
+  canDown: boolean;
+}) {
+  const btn =
+    "inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e] disabled:pointer-events-none disabled:opacity-30";
+  return (
+    <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+      <button
+        type="button"
+        className={btn}
+        title="上移"
+        disabled={!props.canUp}
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onUp();
+        }}
+      >
+        <ArrowUp size={13} strokeWidth={1.9} />
+      </button>
+      <button
+        type="button"
+        className={btn}
+        title="下移"
+        disabled={!props.canDown}
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onDown();
+        }}
+      >
+        <ArrowDown size={13} strokeWidth={1.9} />
+      </button>
+    </span>
   );
 }
 

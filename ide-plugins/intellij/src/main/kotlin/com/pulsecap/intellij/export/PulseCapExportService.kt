@@ -11,6 +11,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiClass
@@ -20,6 +21,7 @@ import com.pulsecap.intellij.settings.PulseCapSettings
 import com.pulsecap.intellij.transport.ImportDiffItem
 import com.pulsecap.intellij.transport.ImportPreview
 import com.pulsecap.intellij.transport.PulseCapClient
+import com.pulsecap.intellij.transport.PulseCapProject
 import java.awt.datatransfer.StringSelection
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -68,7 +70,10 @@ class PulseCapExportService(private val project: Project) {
         }
         try {
             val client = PulseCapClient(settings.token, settings.port)
-            val previews = payloads.map { json -> json to client.preview(json) }
+            val projectRoot = project.basePath.orEmpty()
+            val targetProjectId = resolveTargetProject(client, settings, projectRoot) ?: return
+            val targetedPayloads = payloads.map { client.withProjectId(it, targetProjectId) }
+            val previews = targetedPayloads.map { json -> json to client.preview(json) }
             val preview = ImportPreview(
                 added = previews.sumOf { it.second.added },
                 changed = previews.sumOf { it.second.changed },
@@ -78,13 +83,20 @@ class PulseCapExportService(private val project: Project) {
             )
             val selected = selectChanges(preview) ?: return
             if (selected.isEmpty()) {
-                notify("没有选中需要导入的变更", NotificationType.INFORMATION)
+                if (preview.added + preview.changed + preview.removed > 0) {
+                    notify("没有选中需要导入的变更", NotificationType.INFORMATION)
+                    return
+                }
+                previews.forEach { (json, _) -> client.apply(json, emptyList()) }
+                settings.rememberProject(projectRoot, targetProjectId)
+                notify("接口无变化，已记住目标项目", NotificationType.INFORMATION)
                 return
             }
             val applied = previews.sumOf { (json, itemPreview) ->
                 val refs = itemPreview.items.map(ImportDiffItem::javaRef).filter(selected::contains)
-                if (refs.isEmpty()) 0 else client.apply(json, refs)
+                client.apply(json, refs)
             }
+            settings.rememberProject(projectRoot, targetProjectId)
             notify("已同步 $applied 个 API 变更", NotificationType.INFORMATION)
         } catch (error: Exception) {
             writeFallback(output, payloads)
@@ -124,6 +136,40 @@ class PulseCapExportService(private val project: Project) {
             if (dialog.showAndGet()) selected = dialog.selectedJavaRefs
         }
         return selected
+    }
+
+    private fun resolveTargetProject(
+        client: PulseCapClient,
+        settings: PulseCapSettings,
+        projectRoot: String,
+    ): String? {
+        val projects = client.listProjects()
+        if (projects.isEmpty()) {
+            ApplicationManager.getApplication().invokeAndWait {
+                Messages.showWarningDialog(
+                    project,
+                    "PulseCap 中还没有项目，请先在客户端创建项目后重新导出。",
+                    "需要创建 PulseCap 项目",
+                )
+            }
+            return null
+        }
+        val remembered = settings.projectMapping(projectRoot)
+        if (projects.any { it.id == remembered }) return remembered
+
+        var selected: PulseCapProject? = null
+        ApplicationManager.getApplication().invokeAndWait {
+            val index = Messages.showChooseDialog(
+                project,
+                "请选择当前 Java 工程要导入到的 PulseCap 项目",
+                "选择 PulseCap 项目",
+                Messages.getQuestionIcon(),
+                projects.map(PulseCapProject::name).toTypedArray(),
+                projects.first().name,
+            )
+            if (index >= 0) selected = projects[index]
+        }
+        return selected?.id
     }
 
     private fun notify(content: String, type: NotificationType) {

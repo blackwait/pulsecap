@@ -360,19 +360,9 @@ pub fn ws_sessions_to_requests(
             let target_id = match collection_id.as_deref() {
                 Some(id) if data.collections.iter().any(|item| item.id == id) => id.to_string(),
                 Some(_) => return Err(anyhow::anyhow!("目标集合不存在")),
-                None => {
-                    let name = if sessions.len() == 1 {
-                        "抓包会话".into()
-                    } else {
-                        format!("抓包会话 {}", unix_time_ms())
-                    };
-                    let collection = Collection::new(name);
-                    let id = collection.id.clone();
-                    data.collections.push(collection);
-                    id
-                }
+                None => ensure_capture_collection(data),
             };
-            let next_sort = data
+            let mut next_sort = data
                 .apis
                 .iter()
                 .filter(|api| api.collection_id == target_id && api.folder_id.is_none())
@@ -380,11 +370,28 @@ pub fn ws_sessions_to_requests(
                 .max()
                 .unwrap_or(0);
             let mut api_ids = Vec::with_capacity(sessions.len());
-            for (index, session) in sessions.iter().enumerate() {
+            for session in &sessions {
                 let mut api = api_from_session(session, &target_id);
-                api.sort = next_sort + index as i32 + 1;
-                api_ids.push(api.id.clone());
-                data.apis.push(api);
+                let existing = data.apis.iter().position(|item| {
+                    item.collection_id == target_id
+                        && captured_api_key(item) == captured_api_key(&api)
+                });
+                if let Some(index) = existing {
+                    let current = &mut data.apis[index];
+                    current.method = api.method;
+                    current.url = api.url;
+                    current.headers = api.headers;
+                    current.query = api.query;
+                    current.body = api.body;
+                    current.schema = api.schema;
+                    current.updated_at = api.updated_at;
+                    api_ids.push(current.id.clone());
+                } else {
+                    next_sort += 1;
+                    api.sort = next_sort;
+                    api_ids.push(api.id.clone());
+                    data.apis.push(api);
+                }
             }
             Ok(SessionImportResult {
                 collection_id: target_id,
@@ -393,6 +400,220 @@ pub fn ws_sessions_to_requests(
         })
         .map_err(|error| format!("{error:#}"))?
         .map_err(|error| format!("{error:#}"))
+}
+
+const CAPTURE_COLLECTION_NAME: &str = "抓包会话";
+
+fn captured_api_key(api: &ApiItem) -> String {
+    let normalized_url = url::Url::parse(&api.url)
+        .map(|url| {
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            let port = url.port().map(|value| format!(":{value}")).unwrap_or_default();
+            let path = if url.path().len() > 1 {
+                url.path().trim_end_matches('/')
+            } else {
+                url.path()
+            };
+            format!("{host}{port}{path}")
+        })
+        .unwrap_or_else(|_| api.url.split('?').next().unwrap_or(&api.url).trim_end_matches('/').into());
+    format!("{} {normalized_url}", api.method.to_ascii_uppercase())
+}
+
+fn ensure_capture_collection(data: &mut WorkspaceData) -> String {
+    let candidates: Vec<String> = data
+        .collections
+        .iter()
+        .filter(|collection| is_auto_capture_collection(&collection.name))
+        .map(|collection| collection.id.clone())
+        .collect();
+    let target_id = data
+        .collections
+        .iter()
+        .find(|collection| collection.name == CAPTURE_COLLECTION_NAME)
+        .map(|collection| collection.id.clone())
+        .or_else(|| candidates.first().cloned())
+        .unwrap_or_else(|| {
+            let mut collection = Collection::new(CAPTURE_COLLECTION_NAME.into());
+            collection.sort = data
+                .collections
+                .iter()
+                .filter(|item| item.project_id.is_none())
+                .map(|item| item.sort)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let id = collection.id.clone();
+            data.collections.push(collection);
+            id
+        });
+    if let Some(collection) = data.collections.iter_mut().find(|item| item.id == target_id) {
+        collection.name = CAPTURE_COLLECTION_NAME.into();
+        collection.updated_at = unix_time_ms();
+    }
+
+    let duplicate_ids: std::collections::HashSet<String> = candidates
+        .into_iter()
+        .filter(|id| id != &target_id)
+        .collect();
+    let duplicate_collections: Vec<Collection> = data
+        .collections
+        .iter()
+        .filter(|collection| duplicate_ids.contains(&collection.id))
+        .cloned()
+        .collect();
+    if let Some(target) = data.collections.iter_mut().find(|item| item.id == target_id) {
+        for duplicate in &duplicate_collections {
+            merge_capture_collection(target, duplicate);
+        }
+    }
+
+    let mut capture_ids = duplicate_ids.clone();
+    capture_ids.insert(target_id.clone());
+    let mut merged_apis = Vec::with_capacity(data.apis.len());
+    let mut api_by_key: HashMap<String, usize> = HashMap::new();
+    for mut api in std::mem::take(&mut data.apis) {
+        if !capture_ids.contains(&api.collection_id) {
+            merged_apis.push(api);
+            continue;
+        }
+        api.collection_id = target_id.clone();
+        let key = captured_api_key(&api);
+        if let Some(index) = api_by_key.get(&key).copied() {
+            merge_capture_api(&mut merged_apis[index], api);
+        } else {
+            api_by_key.insert(key, merged_apis.len());
+            merged_apis.push(api);
+        }
+    }
+    data.apis = merged_apis;
+    for folder in data
+        .folders
+        .iter_mut()
+        .filter(|folder| duplicate_ids.contains(&folder.collection_id))
+    {
+        folder.collection_id = target_id.clone();
+    }
+    for environment in data.environments.iter_mut().filter(|environment| {
+        environment
+            .collection_id
+            .as_ref()
+            .is_some_and(|id| duplicate_ids.contains(id))
+    }) {
+        environment.collection_id = Some(target_id.clone());
+    }
+    data.collections
+        .retain(|collection| !duplicate_ids.contains(&collection.id));
+    target_id
+}
+
+fn merge_capture_collection(target: &mut Collection, duplicate: &Collection) {
+    merge_text(&mut target.description, &duplicate.description);
+    merge_text(&mut target.pre_request_script, &duplicate.pre_request_script);
+    if target.auth.is_none() {
+        target.auth = duplicate.auth.clone();
+    }
+    if target.project_id.is_none() {
+        target.project_id = duplicate.project_id.clone();
+    }
+    for (name, value) in &duplicate.variables {
+        target.variables.entry(name.clone()).or_insert_with(|| value.clone());
+    }
+    for operation in &duplicate.pre_request_operations {
+        if !target
+            .pre_request_operations
+            .iter()
+            .any(|item| item.id == operation.id)
+        {
+            target.pre_request_operations.push(operation.clone());
+        }
+    }
+    target.created_at = target.created_at.min(duplicate.created_at);
+    target.updated_at = target.updated_at.max(duplicate.updated_at);
+}
+
+fn merge_capture_api(target: &mut ApiItem, duplicate: ApiItem) {
+    let duplicate_is_newer = duplicate.updated_at > target.updated_at;
+    let mut duplicate_schema = duplicate.schema.clone();
+    if duplicate_is_newer {
+        target.method = duplicate.method.clone();
+        target.url = duplicate.url.clone();
+        target.headers = duplicate.headers.clone();
+        target.query = duplicate.query.clone();
+        target.body = duplicate.body.clone();
+        if is_default_capture_api_name(&target.name, &target.method) {
+            target.name = duplicate.name.clone();
+        }
+    }
+    merge_text(&mut target.description, &duplicate.description);
+    merge_text(&mut target.pre_request_script, &duplicate.pre_request_script);
+    merge_text(&mut target.test_script, &duplicate.test_script);
+    if target.auth.is_none() {
+        target.auth = duplicate.auth;
+    }
+    if target.options.is_none() {
+        target.options = duplicate.options;
+    }
+    for operation in duplicate.pre_request_operations {
+        if !target
+            .pre_request_operations
+            .iter()
+            .any(|item| item.id == operation.id)
+        {
+            target.pre_request_operations.push(operation);
+        }
+    }
+    match (&mut target.schema, &mut duplicate_schema) {
+        (None, Some(schema)) => target.schema = Some(std::mem::take(schema)),
+        (Some(target_schema), Some(schema)) => {
+            if schema.request_example.is_some()
+                && (duplicate_is_newer || target_schema.request_example.is_none())
+            {
+                target_schema.request_example = schema.request_example.clone();
+            }
+            if schema.response_example.is_some()
+                && (duplicate_is_newer || target_schema.response_example.is_none())
+            {
+                target_schema.response_example = schema.response_example.clone();
+            }
+            if target_schema.request_fields.is_empty() {
+                target_schema.request_fields = std::mem::take(&mut schema.request_fields);
+            }
+            if target_schema.response_fields.is_empty() {
+                target_schema.response_fields = std::mem::take(&mut schema.response_fields);
+            }
+            for example in std::mem::take(&mut schema.examples) {
+                if !target_schema.examples.iter().any(|item| item.id == example.id) {
+                    target_schema.examples.push(example);
+                }
+            }
+        }
+        _ => {}
+    }
+    target.created_at = target.created_at.min(duplicate.created_at);
+    target.updated_at = target.updated_at.max(duplicate.updated_at);
+}
+
+fn merge_text(target: &mut String, incoming: &str) {
+    let incoming = incoming.trim();
+    if incoming.is_empty() || target.contains(incoming) {
+        return;
+    }
+    if !target.trim().is_empty() {
+        target.push_str("\n\n");
+    }
+    target.push_str(incoming);
+}
+
+fn is_default_capture_api_name(name: &str, method: &str) -> bool {
+    name.starts_with(&format!("{} ", method.to_ascii_uppercase()))
+}
+
+fn is_auto_capture_collection(name: &str) -> bool {
+    name == CAPTURE_COLLECTION_NAME
+        || name
+            .strip_prefix(&format!("{CAPTURE_COLLECTION_NAME} "))
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 #[tauri::command]
@@ -792,6 +1013,18 @@ pub fn ws_rename_collection(
     state
         .workspace
         .rename_collection(&id, name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn ws_move_collection(
+    state: State<Arc<AppState>>,
+    id: String,
+    target_index: usize,
+) -> Result<(), String> {
+    state
+        .workspace
+        .move_collection(&id, target_index)
         .map_err(|e| e.to_string())
 }
 

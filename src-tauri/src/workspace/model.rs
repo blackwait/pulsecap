@@ -262,6 +262,9 @@ pub struct Collection {
     pub pre_request_script: String,
     #[serde(default)]
     pub pre_request_operations: Vec<PreRequestOperation>,
+    /// 同级集合（同一项目或未分组）内的排序值，支持拖拽/上下移动。
+    #[serde(default)]
+    pub sort: i32,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -281,6 +284,7 @@ impl Collection {
             variables: HashMap::new(),
             pre_request_script: String::new(),
             pre_request_operations: vec![],
+            sort: 0,
             created_at: t,
             updated_at: t,
         }

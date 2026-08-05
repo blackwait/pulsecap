@@ -422,6 +422,7 @@ export interface Collection {
   variables: Record<string, string>;
   pre_request_script: string;
   pre_request_operations: PreRequestOperation[];
+  sort: number;
   created_at: number;
   updated_at: number;
 }
@@ -522,6 +523,21 @@ export interface HistoryEntry {
   error?: string | null;
   started_at: number;
   request: RequestSpec;
+}
+
+export interface DeepSeekSettings {
+  configured: boolean;
+  model: string;
+}
+
+export interface DeepSeekMockInput {
+  api_name: string;
+  request_fields: FieldDoc[];
+  current_body: string;
+}
+
+export interface DeepSeekMockResult {
+  body: string;
 }
 
 export type RunnerDataFormat = "none" | "csv" | "json";

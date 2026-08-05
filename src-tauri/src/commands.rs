@@ -41,6 +41,7 @@ pub async fn start_proxy(
         if let Err(e) = result {
             let _ = app2.emit("proxy://error", format!("proxy stopped: {e:#}"));
         }
+        state_arc.enhanced_capture_port.store(0, Ordering::SeqCst);
         state_arc.running.store(false, Ordering::SeqCst);
         let _ = app2.emit("proxy://status", state_arc.status());
     });
@@ -66,6 +67,7 @@ pub async fn start_proxy(
             if let Some(handle) = state.proxy_handle.lock().take() {
                 handle.abort();
             }
+            state.enhanced_capture_port.store(0, Ordering::SeqCst);
             return Err("代理启动超时（2 秒内未监听端口）".into());
         }
     }
@@ -99,6 +101,7 @@ pub async fn stop_proxy(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         handle.abort();
     }
+    state.enhanced_capture_port.store(0, Ordering::SeqCst);
     state.running.store(false, Ordering::SeqCst);
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
@@ -628,7 +631,10 @@ async fn start_enhanced_capture(app: &AppHandle, state: &Arc<AppState>) -> Resul
             .map_err(|error| format!("切换增强抓包前恢复系统代理失败: {error:#}"))?;
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let socks_port = state.settings.lock().port.saturating_add(2);
+    let socks_port = state.enhanced_capture_port.load(Ordering::SeqCst);
+    if socks_port == 0 {
+        return Err("增强抓包接入端口尚未就绪，请停止抓包后重新启动".into());
+    }
     let interface_index = state
         .enhanced_capture
         .lock()

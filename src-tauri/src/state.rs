@@ -12,7 +12,7 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::cookie::Jar;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU16, AtomicU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -76,6 +76,8 @@ pub struct AppState {
     pub enhanced_capture: Mutex<EnhancedCaptureController>,
     /// 增强抓包启动前的默认接口索引；代理上游绑定该接口以避免再次进入 TUN。
     pub upstream_interface_index: AtomicU32,
+    /// 代理进程为增强抓包分配的本机 SOCKS 接入端口，0 表示代理尚未就绪。
+    pub enhanced_capture_port: AtomicU16,
     pub running: AtomicBool,
     pub capturing: AtomicBool,
     pub proxy_handle: Mutex<Option<JoinHandle<()>>>,
@@ -116,6 +118,7 @@ impl AppState {
             sys_proxy: Mutex::new(SystemProxyController::with_app_dir(&app_dir)),
             enhanced_capture: Mutex::new(EnhancedCaptureController::with_app_dir(&app_dir)),
             upstream_interface_index: AtomicU32::new(0),
+            enhanced_capture_port: AtomicU16::new(0),
             running: AtomicBool::new(false),
             capturing: AtomicBool::new(true),
             proxy_handle: Mutex::new(None),
