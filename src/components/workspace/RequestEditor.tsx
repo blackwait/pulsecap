@@ -4,7 +4,6 @@ import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
   AuthSpec,
-  BodyMode,
   FormField,
   FieldDoc,
   MultipartField,
@@ -32,23 +31,6 @@ import {
 } from "./PreRequestOperationsEditor";
 
 export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "tests" | "settings";
-
-const RAW_TYPES: { label: string; ct: string }[] = [
-  { label: "JSON", ct: "application/json" },
-  { label: "XML", ct: "application/xml" },
-  { label: "Text", ct: "text/plain" },
-  { label: "HTML", ct: "text/html" },
-  { label: "JavaScript", ct: "application/javascript" },
-];
-
-const BODY_MODES: { mode: BodyMode; label: string }[] = [
-  { mode: "none", label: "none" },
-  { mode: "multipart", label: "form-data" },
-  { mode: "url_encoded", label: "x-www-form-urlencoded" },
-  { mode: "raw", label: "JSON" },
-  { mode: "binary", label: "Binary" },
-  { mode: "graph_ql", label: "GraphQL" },
-];
 
 export function RequestEditor(props: {
   draft: ApiItem;
@@ -220,20 +202,8 @@ export function RequestEditor(props: {
           <BodyEditor
             body={d.body}
             requestFields={d.schema?.request_fields ?? []}
-            requestExample={d.schema?.request_example ?? null}
             onNotify={props.onNotify}
             onChange={(body) => props.onChange({ body })}
-            onExtractFields={(requestFields) =>
-              props.onChange({
-                schema: {
-                  request_fields: requestFields,
-                  response_fields: d.schema?.response_fields ?? [],
-                  request_example: d.body.mode === "raw" ? d.body.text : null,
-                  response_example: d.schema?.response_example ?? null,
-                  examples: d.schema?.examples ?? [],
-                },
-              })
-            }
           />
         )}
 
@@ -1250,9 +1220,7 @@ function authLabel(auth: AuthSpec | null | undefined) {
 function BodyEditor(props: {
   body: RequestBody;
   requestFields: FieldDoc[];
-  requestExample: string | null;
   onChange: (b: RequestBody) => void;
-  onExtractFields: (fields: FieldDoc[]) => void;
   onNotify?: (message: string) => void;
 }) {
   const b = props.body;
@@ -1299,8 +1267,6 @@ function BodyEditor(props: {
     { key: "xml", label: "XML", active: b.mode === "raw" && b.content_type === "application/xml", run: () => setRaw("application/xml") },
     { key: "text", label: "Text", active: b.mode === "raw" && b.content_type === "text/plain", run: () => setRaw("text/plain") },
     { key: "binary", label: "Binary", active: b.mode === "binary", run: () => props.onChange({ mode: "binary" as const, path: "", content_type: null }) },
-    { key: "graphql", label: "GraphQL", active: b.mode === "graph_ql", run: () => props.onChange({ mode: "graph_ql" as const, query: "", variables: "{}" }) },
-    { key: "msgpack", label: "msgpack", active: b.mode === "raw" && b.content_type === "application/msgpack", run: () => setRaw("application/msgpack") },
   ];
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
@@ -1324,22 +1290,6 @@ function BodyEditor(props: {
 
       {b.mode === "raw" && (
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line-soft px-4">
-          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: generateRequestExample(props.requestExample, props.requestFields) })}>自动生成</button>
-          <button className="flex h-7 items-center rounded-[8px] bg-[#f5f7fb] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:text-[#2f96ff]" onClick={() => props.onChange({ ...b, text: insertDynamicValue(b.text) })}>动态值</button>
-          <button
-            className="ml-auto flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
-            onClick={() => {
-              const fields = extractJsonFields(b.text);
-              if (!fields.length) {
-                props.onNotify?.("没有可提取的 JSON 字段，请检查正文格式");
-                return;
-              }
-              props.onExtractFields(fields);
-              props.onNotify?.(`已提取 ${fields.length} 个请求字段`);
-            }}
-          >
-            提取
-          </button>
           <button
             className="flex h-7 items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:bg-[#f5f7fb] hover:text-[#2f96ff]"
             onClick={() => {
@@ -1478,102 +1428,6 @@ function fieldTooltip(field: FieldDoc): string {
     );
   }
   return details.filter(Boolean).join("\n") || `${field.path}: ${field.java_type}`;
-}
-
-function generateRequestExample(source: string | null, fields: FieldDoc[]): string {
-  if (source?.trim()) {
-    try {
-      return JSON.stringify(JSON.parse(source), null, 2);
-    } catch {
-      return source;
-    }
-  }
-  const root: Record<string, unknown> = {};
-  for (const field of fields.filter((item) => item.sync_state !== "removed")) {
-    setExamplePath(root, field.path, sampleForType(field));
-  }
-  return JSON.stringify(root, null, 2);
-}
-
-function setExamplePath(root: Record<string, unknown>, path: string, value: unknown) {
-  const parts = path.split(".").filter(Boolean);
-  let current = root;
-  parts.forEach((rawPart, index) => {
-    const array = rawPart.endsWith("[]");
-    const part = array ? rawPart.slice(0, -2) : rawPart;
-    if (index === parts.length - 1) {
-      current[part] = array ? [value] : value;
-      return;
-    }
-    const child: Record<string, unknown> = {};
-    current[part] = array ? [child] : child;
-    current = child;
-  });
-}
-
-function sampleForType(field: FieldDoc): unknown {
-  if (field.enum_values.length) return field.enum_values[0].code;
-  const kind = field.java_type.toLowerCase();
-  if (kind.includes("bool")) return false;
-  if (/(int|long|short|double|float|decimal|number)/.test(kind)) return 0;
-  if (kind.includes("date") || kind.includes("time")) return "2026-01-01T00:00:00Z";
-  return "";
-}
-
-function extractJsonFields(text: string): FieldDoc[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(text || "{}");
-  } catch {
-    return [];
-  }
-  const fields: FieldDoc[] = [];
-  const visit = (current: unknown, prefix: string) => {
-    if (Array.isArray(current)) {
-      if (current.length) visit(current[0], `${prefix}[]`);
-      return;
-    }
-    if (typeof current !== "object" || current == null) return;
-    for (const [name, child] of Object.entries(current)) {
-      const path = prefix ? `${prefix}.${name}` : name;
-      const sample = Array.isArray(child) ? child[0] : child;
-      fields.push({
-        path: Array.isArray(child) ? `${path}[]` : path,
-        name,
-        java_type: inferJsonType(sample),
-        required: false,
-        constraints: [],
-        doc: "",
-        enum_values: [],
-        deprecated: false,
-        sync_state: "added",
-      });
-      visit(child, path);
-    }
-  };
-  visit(value, "");
-  return fields;
-}
-
-function inferJsonType(value: unknown): string {
-  if (value === null) return "Object";
-  if (Array.isArray(value)) return "List";
-  if (typeof value === "boolean") return "Boolean";
-  if (typeof value === "number") return Number.isInteger(value) ? "Long" : "Double";
-  if (typeof value === "object") return "Object";
-  return "String";
-}
-
-function insertDynamicValue(text: string): string {
-  try {
-    const parsed = JSON.parse(text || "{}");
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return JSON.stringify({ ...parsed, dynamicValue: "{{$randomUUID}}" }, null, 2);
-    }
-  } catch {
-    // 非 JSON 正文按纯文本插入。
-  }
-  return `${text}${text ? "\n" : ""}{{$randomUUID}}`;
 }
 
 function FormTable(props: {
