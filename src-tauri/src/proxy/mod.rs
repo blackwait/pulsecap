@@ -157,7 +157,9 @@ async fn dispatch(
     peer: SocketAddr,
     ctx: ProxyContext,
 ) -> Result<Response<BoxBody>, hyper::Error> {
-    if req.method() == Method::GET {
+    // 设备接入页 / 证书下载仅在「直连代理本机」时返回；
+    // 系统代理转发其它站点（含 http://xxx/）必须走上游，否则会劫持抓包。
+    if req.method() == Method::GET && is_local_helper_request(&req, &ctx) {
         let path = req.uri().path();
         // Android/iOS 安装器更认 .crt；默认 /cert 下发 CRT（PEM 编码 + .crt 文件名）
         if path == "/cert"
@@ -190,6 +192,59 @@ async fn dispatch(
     }
 
     handle_http(req, peer, ctx, false).await
+}
+
+/// 从 Host / absolute-URI 取出主机名（去掉端口）
+fn strip_host_port(raw: &str) -> &str {
+    let host = raw.trim();
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return &rest[..end];
+        }
+    }
+    if let Some((name, port)) = host.rsplit_once(':') {
+        if !name.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            return name;
+        }
+    }
+    host
+}
+
+/// 请求目标是否为代理自身（局域网 IP / localhost / 监听地址）
+fn is_local_helper_request(req: &Request<Incoming>, ctx: &ProxyContext) -> bool {
+    let host = req.uri().host().map(|h| h.to_string()).or_else(|| {
+        req.headers()
+            .get(HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|h| strip_host_port(h).to_string())
+    });
+
+    let Some(host) = host else {
+        // 无 Host：视为直连代理端口
+        return true;
+    };
+
+    let host = host.trim().trim_matches(|c| c == '[' || c == ']');
+    let lower = host.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::"
+    ) {
+        return true;
+    }
+
+    let listen = ctx.state.settings.lock().listen_addr.clone();
+    let listen = listen.trim().to_ascii_lowercase();
+    if !listen.is_empty()
+        && !matches!(listen.as_str(), "0.0.0.0" | "::" | "*")
+        && lower == listen
+    {
+        return true;
+    }
+
+    crate::state::list_lan_ips()
+        .iter()
+        .any(|ip| ip.eq_ignore_ascii_case(host))
 }
 
 fn cert_response(ctx: &ProxyContext, format: &str) -> Response<BoxBody> {
