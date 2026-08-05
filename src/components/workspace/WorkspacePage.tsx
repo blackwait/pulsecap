@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Code2, Globe2, LibraryBig, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
+import { ChevronDown, Globe2, Pin, PinOff, Plus, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
@@ -174,7 +174,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [successAlert, setSuccessAlert] = useState<string | null>(null);
   const [curlImportOpen, setCurlImportOpen] = useState(false);
   const [curlImportBusy, setCurlImportBusy] = useState(false);
-  const [studioMode, setStudioMode] = useState<"编排" | "发送" | "校验" | "Mock Lab">("发送");
   const [editorFocus, setEditorFocus] = useState<{ tab: EditorTab; version: number } | null>(null);
   const [scriptLibraryOpen, setScriptLibraryOpen] = useState(false);
   const [scriptApplyContext, setScriptApplyContext] = useState<{
@@ -1379,56 +1378,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               <button className="pc-icon-tile" onClick={() => setEnvironmentOpen(true)} title="环境管理">
                 <Globe2 size={22} />
               </button>
-            </div>
-          </div>
-
-          <div className="pc-mode-strip">
-            {["编排", "发送", "校验", "Mock Lab"].map((item) => (
-              <button
-                key={item}
-                className={`relative mr-3 h-full text-[13px] font-semibold ${
-                  item === studioMode
-                    ? "is-active"
-                    : ""
-                }`}
-                onClick={() => {
-                  const mode = item as typeof studioMode;
-                  setStudioMode(mode);
-                  if (mode === "编排") {
-                    if (active?.draft.collection_id) setRunnerTarget({ collectionId: active.draft.collection_id, folderId: active.draft.folder_id ?? null });
-                    else props.onToast("请先打开集合中的接口");
-                  } else if (mode === "校验") {
-                    setEditorFocus({ tab: "tests", version: Date.now() });
-                  } else if (mode === "Mock Lab") setMockServerOpen(true);
-                }}
-              >
-                {item}
-              </button>
-            ))}
-            <div className="pc-mode-actions">
-              <button
-                className="pc-btn-icon !h-7 !w-7"
-                title="项目脚本库"
-                onClick={() => {
-                  setScriptApplyContext(null);
-                  setScriptLibraryOpen(true);
-                }}
-              >
-                <LibraryBig size={18} />
-              </button>
-              <button
-                className="pc-btn-icon !h-7 !w-7"
-                title="生成代码片段"
-                onClick={() => {
-                  if (!active?.apiId) {
-                    props.onToast("请先保存当前接口再生成代码");
-                    return;
-                  }
-                  runTreeAction(async () => setCodeSnippets(await api.wsGenerateCodeSnippets(active.apiId!)));
-                }}
-              ><Code2 size={18} /></button>
-              <button className="pc-btn-icon !h-7 !w-7" title="Mock Server" onClick={() => setMockServerOpen(true)}><ServerCog size={18} /></button>
-              <button className="pc-btn-icon !h-7 !w-7" title="高级协议" onClick={() => setProtocolDialogOpen(true)}><RadioTower size={18} /></button>
             </div>
           </div>
 
