@@ -1,6 +1,7 @@
 //! IntelliJ 插件导入通道。仅监听 loopback，并对每个请求校验配对 token。
 
 use crate::state::AppState;
+use crate::workspace::model::WorkspaceProject;
 use crate::workspace::pcas::{
     json_depth, PcasApplyRequest, PcasDocument, MAX_DOCUMENT_BYTES, MAX_JSON_DEPTH, PCAS_VERSION,
 };
@@ -20,6 +21,12 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 pub const PCAS_PORT: u16 = 9081;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PcasProjectSummary {
+    pub id: String,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PcasServerConfig {
@@ -115,6 +122,19 @@ async fn handle_inner(
                 "address": format!("127.0.0.1:{PCAS_PORT}")
             }),
         ),
+        (&Method::GET, "/v1/pcas/projects") => {
+            let projects: Vec<PcasProjectSummary> = state
+                .workspace
+                .snapshot()
+                .projects
+                .into_iter()
+                .map(|project: WorkspaceProject| PcasProjectSummary {
+                    id: project.id,
+                    name: project.name,
+                })
+                .collect();
+            json_response(StatusCode::OK, &projects)
+        }
         (&Method::POST, "/v1/pcas/preview") => {
             let document: PcasDocument = read_json(request).await?;
             let preview = state

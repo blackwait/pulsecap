@@ -34,7 +34,8 @@ internal class SpringControllerParser(private val project: Project) {
         if (apis.isEmpty()) return null
         return PcasController(
             javaRef = qualifiedName,
-            name = PsiSupport.docFirstLine(psiClass).ifBlank { psiClass.name ?: qualifiedName.substringAfterLast('.') },
+            name = PsiSupport.docFirstLine(psiClass, COLLECTION_NAME_MAX_BYTES)
+                .ifBlank { psiClass.name ?: qualifiedName.substringAfterLast('.') },
             description = PsiSupport.docText(psiClass),
             sourceFile = sourceFile,
             apis = apis.sortedWith(compareBy(PcasApi::path, PcasApi::method, PcasApi::javaRef)),
@@ -108,7 +109,7 @@ internal class SpringControllerParser(private val project: Project) {
                 example = responseSchema?.example,
             )
         }
-        val name = PsiSupport.docFirstLine(method).ifBlank { method.name }
+        val name = PsiSupport.docFirstLine(method, API_NAME_MAX_BYTES).ifBlank { method.name }
         val description = PsiSupport.docText(method)
         val deprecated = method.hasAnnotation(JAVA_DEPRECATED, KOTLIN_DEPRECATED) ||
             method.containingClass?.hasAnnotation(JAVA_DEPRECATED, KOTLIN_DEPRECATED) == true
@@ -277,6 +278,8 @@ internal class SpringControllerParser(private val project: Project) {
     )
 
     companion object {
+        private const val COLLECTION_NAME_MAX_BYTES = 256
+        private const val API_NAME_MAX_BYTES = 512
         private const val CONTROLLER = "org.springframework.stereotype.Controller"
         private const val REST_CONTROLLER = "org.springframework.web.bind.annotation.RestController"
         private const val REQUEST_MAPPING = "org.springframework.web.bind.annotation.RequestMapping"

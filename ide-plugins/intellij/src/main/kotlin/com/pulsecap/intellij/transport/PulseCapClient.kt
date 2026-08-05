@@ -23,6 +23,11 @@ internal data class ImportDiffItem(
     val kind: String,
 )
 
+internal data class PulseCapProject(
+    val id: String,
+    val name: String,
+)
+
 internal class PulseCapClient(
     private val token: String,
     private val port: Int,
@@ -50,6 +55,20 @@ internal class PulseCapClient(
         )
     }
 
+    fun listProjects(): List<PulseCapProject> {
+        val root = JsonParser.parseString(get("/v1/pcas/projects")).asJsonArray
+        return root.map { element ->
+            val project = element.asJsonObject
+            PulseCapProject(project.get("id").asString, project.get("name").asString)
+        }
+    }
+
+    fun withProjectId(document: String, projectId: String): String {
+        val root = JsonParser.parseString(document).asJsonObject
+        root.addProperty("project_id", projectId)
+        return root.toString()
+    }
+
     fun apply(document: String, selectedJavaRefs: List<String>): Int {
         val payload = JsonObject().apply {
             add("document", JsonParser.parseString(document))
@@ -70,6 +89,20 @@ internal class PulseCapClient(
             .header("Authorization", "Bearer $token")
             .header("Content-Type", "application/json; charset=utf-8")
             .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build()
+        val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() !in 200..299) {
+            throw IllegalStateException("PulseCap 返回 HTTP ${response.statusCode()}：${response.body()}")
+        }
+        return response.body()
+    }
+
+    private fun get(path: String): String {
+        require(token.isNotBlank()) { "未配置配对 token" }
+        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+            .timeout(Duration.ofSeconds(10))
+            .header("Authorization", "Bearer $token")
+            .GET()
             .build()
         val response = client.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {

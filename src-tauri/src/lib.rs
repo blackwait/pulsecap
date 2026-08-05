@@ -1,6 +1,7 @@
 mod cert;
 mod cloud_sync;
 mod commands;
+mod deepseek;
 mod enhanced_capture;
 mod har;
 mod pcas_server;
@@ -9,6 +10,7 @@ mod rules;
 mod state;
 mod store;
 mod sys_proxy;
+mod token_generator;
 mod workspace;
 mod workspace_commands;
 
@@ -85,6 +87,10 @@ pub fn run() {
             commands::export_har_text,
             commands::export_session_content,
             commands::diagnose_capture,
+            generate_user_tokens,
+            deepseek::deepseek_get_settings,
+            deepseek::deepseek_save_api_key,
+            deepseek::deepseek_generate_json_mock,
             cloud_sync::cloud_get_settings,
             cloud_sync::cloud_save_settings,
             cloud_sync::cloud_login,
@@ -122,6 +128,7 @@ pub fn run() {
             workspace_commands::ws_rename_collection,
             workspace_commands::ws_save_collection,
             workspace_commands::ws_delete_collection,
+            workspace_commands::ws_move_collection,
             workspace_commands::ws_create_folder,
             workspace_commands::ws_rename_folder,
             workspace_commands::ws_delete_folder,
@@ -197,6 +204,13 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[tauri::command]
+async fn generate_user_tokens(
+    uid: String,
+) -> Result<token_generator::TokenGenerationResult, String> {
+    token_generator::generate(&uid).await
 }
 
 /// 无 UI 的 Collection Runner 入口，供 `pulsecap-runner` 二进制调用。

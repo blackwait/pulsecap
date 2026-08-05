@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import {
   FolderTree,
+  KeyRound,
   MonitorSmartphone,
   RadioTower,
-  Route,
   Settings,
   ShieldCheck,
 } from "lucide-react";
@@ -50,10 +50,10 @@ const captureTools: NavItem[] = [
     tone: "tool",
   },
   {
-    key: "rules",
-    label: "规则",
-    desc: "Hosts / Rewrite",
-    icon: <Route size={19} strokeWidth={1.8} />,
+    key: "token",
+    label: "Token",
+    desc: "UID / FAT",
+    icon: <KeyRound size={19} strokeWidth={1.8} />,
     tone: "tool",
   },
   {

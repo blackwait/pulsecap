@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
+import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
 import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
   AuthSpec,
   FormField,
   FieldDoc,
+  EnvVar,
   MultipartField,
   QueryParam,
   RequestBody,
@@ -13,6 +14,7 @@ import type {
 } from "../../workspaceTypes";
 import { defaultRequestOptions, isDynamicVariable } from "../../workspaceTypes";
 import {
+  deepSeekGenerateJsonMock,
   wsOAuth2Acquire,
   wsOAuth2Authorize,
   wsOAuth2Cancel,
@@ -33,11 +35,13 @@ export function RequestEditor(props: {
   loading: boolean;
   /** 当前生效变量表，用于提示未定义的 {{var}} */
   vars: Record<string, string>;
+  globalHeaders?: EnvVar[];
   onChange: (patch: Partial<ApiItem>) => void;
   onSend: () => void;
   onCancel: () => void;
   onSave: () => void;
   onSaveAs: () => void;
+  onSaveResponseAsCase: () => void;
   onCreateSibling?: () => void;
   onDelete?: () => void;
   isQuickRequest?: boolean;
@@ -73,7 +77,11 @@ export function RequestEditor(props: {
 
   const counts = {
     params: d.query.filter((q) => q.enabled && q.name).length,
-    headers: d.headers.filter((h) => h.name).length,
+    headers: d.headers.filter((h) => h.name).length + (props.globalHeaders ?? []).filter(
+      (item) => item.enabled && item.name && !d.headers.some(
+        (header) => header.name.toLowerCase() === item.name.toLowerCase(),
+      ),
+    ).length,
     body: d.body.mode === "none" ? 0 : 1,
   };
 
@@ -113,7 +121,7 @@ export function RequestEditor(props: {
           <>
             <button
               className="flex h-9 items-center whitespace-nowrap rounded-[9px] border border-[#e5e8f0] bg-white px-3 text-[12px] font-semibold text-[#4f5b6f] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
-              onClick={props.onSaveAs}
+              onClick={props.onSaveResponseAsCase}
               title="把当前响应保存为用例"
             >
               保存为用例
@@ -158,6 +166,7 @@ export function RequestEditor(props: {
         {tab === "headers" && (
           <HeaderTable
             rows={d.headers}
+            globalRows={props.globalHeaders ?? []}
             onChange={(headers) => props.onChange({ headers })}
           />
         )}
@@ -173,6 +182,7 @@ export function RequestEditor(props: {
           <BodyEditor
             key={d.id}
             body={d.body}
+            apiName={d.name}
             requestFields={d.schema?.request_fields ?? []}
             onNotify={props.onNotify}
             onChange={(body) => props.onChange({ body })}
@@ -303,6 +313,7 @@ function KeyValueTable(props: {
 /** 请求头表格（HeaderPair 没有 enabled 字段，单独一个组件） */
 function HeaderTable(props: {
   rows: HeaderPair[];
+  globalRows: EnvVar[];
   onChange: (rows: HeaderPair[]) => void;
 }) {
   const update = (i: number, patch: Partial<HeaderPair>) => {
@@ -375,6 +386,44 @@ function HeaderTable(props: {
           <span>Content-Type 留空时会按 Body 类型自动补上</span>
           <Plus size={16} />
         </button>
+      </div>
+      <div className="mb-2 mt-5 flex items-center gap-2">
+        <span className="text-[13px] font-semibold text-[#4f5b6f]">全局 Headers</span>
+        <span className="text-[10px] text-ink-faint">发送时自动合并，接口同名 Header 优先</span>
+      </div>
+      <div className="overflow-hidden rounded-[12px] border border-line-soft bg-[#fafbff]">
+        <div className="grid min-h-8 grid-cols-[0.8fr_1.2fr_110px_1fr] items-center px-2 text-[10px] font-semibold text-ink-faint">
+          <span className="px-2">参数名</span>
+          <span className="px-2">参数值</span>
+          <span className="px-2">状态</span>
+          <span className="px-2">说明</span>
+        </div>
+        {props.globalRows.length === 0 ? (
+          <div className="border-t border-line-soft px-4 py-4 text-[11px] text-ink-faint">
+            暂无全局 Header
+          </div>
+        ) : props.globalRows.map((row, index) => {
+          const overridden = props.rows.some(
+            (header) => header.name.trim().toLowerCase() === row.name.trim().toLowerCase(),
+          );
+          const status = !row.enabled ? "已停用" : overridden ? "被接口覆盖" : "已生效";
+          const value = row.local_value ?? row.value;
+          return (
+            <div
+              key={`${row.name}-${index}`}
+              className="grid min-h-9 grid-cols-[0.8fr_1.2fr_110px_1fr] items-center border-t border-line-soft px-2 text-[11px]"
+            >
+              <span className="truncate px-2 font-mono text-[#344054]" title={row.name}>{row.name}</span>
+              <span className="truncate px-2 font-mono text-[#667085]" title={row.secret ? "密钥值已隐藏" : value}>
+                {row.secret && value ? "********" : value}
+              </span>
+              <span className={`px-2 font-medium ${status === "已生效" ? "text-[#0f766e]" : "text-ink-faint"}`}>
+                {status}
+              </span>
+              <span className="truncate px-2 text-[#667085]" title={row.description}>{row.description}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -1182,11 +1231,13 @@ function authLabel(auth: AuthSpec | null | undefined) {
 
 function BodyEditor(props: {
   body: RequestBody;
+  apiName: string;
   requestFields: FieldDoc[];
   onChange: (b: RequestBody) => void;
   onNotify?: (message: string) => void;
 }) {
   const b = props.body;
+  const [aiBusy, setAiBusy] = useState(false);
   const rawDraftRef = useRef({
     contentType: b.mode === "raw" ? b.content_type : "application/json",
     text: b.mode === "raw" ? b.text : "",
@@ -1276,6 +1327,31 @@ function BodyEditor(props: {
           >
             格式化
           </button>
+          {isJsonContentType(b.content_type) ? (
+            <button
+              className="ml-auto flex h-7 items-center gap-1.5 rounded-[8px] border border-[#d8dded] bg-white px-2.5 text-[12px] font-medium text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e] disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={aiBusy}
+              title="根据接口输入结构生成 JSON Body"
+              onClick={() => {
+                if (aiBusy) return;
+                setAiBusy(true);
+                void deepSeekGenerateJsonMock({
+                  api_name: props.apiName,
+                  request_fields: props.requestFields.filter((field) => field.sync_state !== "removed"),
+                  current_body: b.text,
+                })
+                  .then((result) => {
+                    props.onChange({ ...b, text: result.body });
+                    props.onNotify?.("AI Mock 已填充 JSON Body");
+                  })
+                  .catch((error) => props.onNotify?.(String(error).replace(/^Error:\s*/, "")))
+                  .finally(() => setAiBusy(false));
+              }}
+            >
+              {aiBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              AI Mock
+            </button>
+          ) : null}
         </div>
       )}
 

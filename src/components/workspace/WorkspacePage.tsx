@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Globe2, Pin, PinOff, Plus, X } from "lucide-react";
+import { Braces, ChevronDown, Clock3, Globe2, Pin, PinOff, Plus, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
@@ -13,6 +13,7 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ShortcutSettingsDialog } from "./ShortcutSettingsDialog";
 import { MockServerDialog } from "./MockServerDialog";
 import { CurlImportDialog } from "./CurlImportDialog";
+import { HistoryPanel } from "./HistoryPanel";
 import { ScriptLibraryDialog, type ScriptApplyTarget } from "./ScriptLibraryDialog";
 import {
   createPreRequestOperation,
@@ -21,6 +22,7 @@ import {
 } from "./PreRequestOperationsEditor";
 import { WorkspaceRenameDialog, type RenameKind } from "./WorkspaceRenameDialog";
 import { WorkspaceAlertDialog } from "./WorkspaceAlertDialog";
+import { SaveApiCaseDialog } from "./SaveApiCaseDialog";
 import {
   WorkspaceCreateDialog,
   type CreateTarget,
@@ -38,6 +40,7 @@ import type {
   ApiItem,
   EnvVar,
   Environment,
+  HistoryEntry,
   OpenTab,
   PcasDocument,
   PreRequestOperation,
@@ -133,6 +136,10 @@ function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
 
 export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
+  const [sidebarView, setSidebarView] = useState<"tree" | "history">("tree");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [vars, setVars] = useState<Record<string, string>>({});
@@ -160,6 +167,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const [createTarget, setCreateTarget] = useState<CreateTarget | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
+  const [saveCaseTarget, setSaveCaseTarget] = useState<{
+    tabKey: string;
+    initialName: string;
+  } | null>(null);
+  const [saveCaseBusy, setSaveCaseBusy] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{
     kind: TreeNodeKind;
     id: string;
@@ -210,6 +222,16 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const responseSplitDrag = useRef(false);
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
+  const activeProjectId = useMemo(() => {
+    if (!active) return null;
+    return tree.collections.find(
+      (collection) => collection.id === active.draft.collection_id,
+    )?.project_id ?? null;
+  }, [active, tree.collections]);
+  const activeProjectScripts = useMemo(
+    () => tree.scripts.filter((script) => script.project_id === activeProjectId),
+    [activeProjectId, tree.scripts],
+  );
   const activePreRequestGroups = useMemo<InheritedOperationGroup[]>(() => {
     if (!active) return [];
     const collection = tree.collections.find(
@@ -309,9 +331,26 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     }
   }, []);
 
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      setHistory(await api.wsListHistory(historyQuery, 300));
+    } catch (error) {
+      props.onToast(String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [historyQuery, props]);
+
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    if (sidebarView !== "history") return;
+    const timer = window.setTimeout(() => void loadHistory(), 180);
+    return () => window.clearTimeout(timer);
+  }, [loadHistory, sidebarView]);
 
   // 变量表随集合切换与环境变更刷新，用于未定义变量提示
   useEffect(() => {
@@ -926,38 +965,56 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
 
   const onSaveAs = useCallback(
     async (tab: OpenTab) => {
-      if (!tab.apiId) {
-        const collectionId = tab.draft.collection_id || tree.collections[0]?.id;
-        if (!collectionId) {
-          setCreateTarget({ kind: "collection", projectId: null });
-          props.onToast("请先创建集合，再保存快捷请求");
-          return;
-        }
-        const name = window.prompt("接口名称", tab.draft.name || "新建接口")?.trim();
-        if (!name) return;
-        try {
-          const created = await api.wsCreateApi(collectionId, tab.draft.folder_id ?? null, name);
-          const saved = await api.wsSaveApi({
-            ...tab.draft,
-            id: created.id,
-            collection_id: collectionId,
-            name,
-            created_at: created.created_at,
-            updated_at: created.updated_at,
-          });
-          const key = `api:${saved.id}`;
-          setTabs((current) => current.map((item) => item.key === tab.key ? { ...item, key, apiId: saved.id, draft: saved, dirty: false } : item));
-          setActiveKey(key);
-          await reload();
-          props.onToast("快捷请求已保存为接口");
-        } catch (error) {
-          props.onToast(String(error));
-        }
+      if (tab.apiId) return;
+      const collectionId = tab.draft.collection_id || tree.collections[0]?.id;
+      if (!collectionId) {
+        setCreateTarget({ kind: "collection", projectId: null });
+        props.onToast("请先创建集合，再保存快捷请求");
         return;
       }
-
-      const name = window.prompt("用例名称", `用例 ${(tab.draft.schema?.examples?.length ?? 0) + 1}`)?.trim();
+      const name = window.prompt("接口名称", tab.draft.name || "新建接口")?.trim();
       if (!name) return;
+      try {
+        const created = await api.wsCreateApi(collectionId, tab.draft.folder_id ?? null, name);
+        const saved = await api.wsSaveApi({
+          ...tab.draft,
+          id: created.id,
+          collection_id: collectionId,
+          name,
+          created_at: created.created_at,
+          updated_at: created.updated_at,
+        });
+        const key = `api:${saved.id}`;
+        setTabs((current) => current.map((item) => item.key === tab.key ? { ...item, key, apiId: saved.id, draft: saved, dirty: false } : item));
+        setActiveKey(key);
+        await reload();
+        props.onToast("快捷请求已保存为接口");
+      } catch (error) {
+        props.onToast(String(error));
+      }
+    },
+    [props, reload, tree.collections],
+  );
+
+  const openSaveCaseDialog = useCallback((tab: OpenTab) => {
+    if (!tab.apiId) return;
+    setSaveCaseTarget({
+      tabKey: tab.key,
+      initialName: `用例 ${(tab.draft.schema?.examples?.length ?? 0) + 1}`,
+    });
+  }, []);
+
+  const submitSaveCase = async (name: string) => {
+    if (!saveCaseTarget || saveCaseBusy) return;
+    const tab = tabs.find((item) => item.key === saveCaseTarget.tabKey);
+    if (!tab?.apiId) {
+      setSaveCaseTarget(null);
+      props.onToast("当前接口已不存在");
+      return;
+    }
+
+    setSaveCaseBusy(true);
+    try {
       const response = tab.response;
       const example = {
         id: uid(),
@@ -977,10 +1034,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       const saved = await api.wsSaveApi({ ...tab.draft, schema });
       patchTab(tab.key, { draft: saved, dirty: false });
       await reload();
+      setTreeReveal({ kind: "api", id: saved.id, version: Date.now() });
+      setSaveCaseTarget(null);
       props.onToast("响应已保存为用例");
-    },
-    [patchTab, props, reload, tree.collections],
-  );
+    } catch (error) {
+      props.onToast(`保存用例失败：${String(error)}`);
+    } finally {
+      setSaveCaseBusy(false);
+    }
+  };
 
   const onSend = useCallback(
     async (tab: OpenTab) => {
@@ -1176,6 +1238,74 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     setActiveKey(tab.key);
   }, [tree.collections]);
 
+  const historyTab = useCallback((entry: HistoryEntry): OpenTab => {
+    const now = Date.now();
+    const request = entry.request;
+    return {
+      apiId: null,
+      key: `history:${entry.id}`,
+      draft: {
+        id: `history-${entry.id}`,
+        collection_id: entry.collection_id ?? tree.collections[0]?.id ?? "",
+        folder_id: null,
+        name: entry.name,
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        query: request.query,
+        body: request.body,
+        auth: request.auth ?? null,
+        options: request.options ?? defaultRequestOptions,
+        description: "",
+        pre_request_script: "",
+        pre_request_operations: [],
+        test_script: "",
+        java_ref: null,
+        schema: null,
+        source: null,
+        sync_state: "manual",
+        source_hash: null,
+        sort: 0,
+        created_at: now,
+        updated_at: now,
+      },
+      dirty: false,
+      response: null,
+      error: null,
+      loading: false,
+    };
+  }, [tree.collections]);
+
+  const openHistory = useCallback((entry: HistoryEntry) => {
+    const tab = historyTab(entry);
+    setTabs((current) => current.some((item) => item.key === tab.key) ? current : [...current, tab]);
+    setActiveKey(tab.key);
+  }, [historyTab]);
+
+  const resendHistory = useCallback(async (entry: HistoryEntry) => {
+    const tab = historyTab(entry);
+    const execId = uid();
+    setTabs((current) => {
+      const next = { ...tab, loading: true, execId };
+      return current.some((item) => item.key === tab.key)
+        ? current.map((item) => item.key === tab.key ? next : item)
+        : [...current, next];
+    });
+    setActiveKey(tab.key);
+    try {
+      const response = await api.wsSendRequest(
+        { ...entry.request, exec_id: execId },
+        entry.collection_id ?? null,
+        entry.api_id ?? null,
+        true,
+      );
+      patchTab(tab.key, { response, loading: false, execId: null, error: null });
+      await loadHistory();
+    } catch (error) {
+      patchTab(tab.key, { loading: false, execId: null, error: String(error) });
+    }
+  }, [historyTab, loadHistory, patchTab]);
+
   return (
     <div
       className="pc-main-body"
@@ -1201,10 +1331,26 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               <div className="pc-studio-eyebrow">API Studio</div>
               <div className="pc-studio-title">接口工坊</div>
             </div>
+            <div className="flex items-center border border-line-soft bg-white p-0.5">
+              <button
+                className={`flex h-7 items-center gap-1 px-2 text-[11px] font-medium ${sidebarView === "tree" ? "bg-[#f0fdfa] text-[#0f766e]" : "text-ink-faint hover:text-[#4f5b6f]"}`}
+                onClick={() => setSidebarView("tree")}
+                title="接口树"
+              >
+                <Braces size={13} /> 接口
+              </button>
+              <button
+                className={`flex h-7 items-center gap-1 px-2 text-[11px] font-medium ${sidebarView === "history" ? "bg-[#f0fdfa] text-[#0f766e]" : "text-ink-faint hover:text-[#4f5b6f]"}`}
+                onClick={() => setSidebarView("history")}
+                title="历史请求"
+              >
+                <Clock3 size={13} /> 历史
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0">
-            <CollectionTree
+            {sidebarView === "tree" ? <CollectionTree
               tree={tree}
               activeApiId={active?.apiId ?? null}
               onOpenApi={openApi}
@@ -1237,7 +1383,30 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   await reload();
                 }
               }}
-            />
+              onMoveCollection={async (id, targetIndex) => {
+                try {
+                  await api.wsMoveCollection(id, targetIndex);
+                  await reload();
+                } catch (error) {
+                  props.onToast(String(error));
+                  await reload();
+                }
+              }}
+            /> : <HistoryPanel
+              items={history}
+              query={historyQuery}
+              loading={historyLoading}
+              onQueryChange={setHistoryQuery}
+              onRefresh={() => void loadHistory()}
+              onOpen={openHistory}
+              onResend={(entry) => void resendHistory(entry)}
+              onClear={() => {
+                if (!window.confirm("清空全部请求历史？")) return;
+                void api.wsClearHistory()
+                  .then(() => setHistory([]))
+                  .catch((error) => props.onToast(String(error)));
+              }}
+            />}
           </div>
         </aside>
 
@@ -1381,6 +1550,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   dirty={active.dirty}
                   loading={!!active.loading}
                   vars={vars}
+                  globalHeaders={tree.globals.filter((item) => item.kind === "header")}
                   onChange={(patch) =>
                     patchTab(active.key, {
                       draft: { ...active.draft, ...patch },
@@ -1391,6 +1561,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   onCancel={() => void onCancel(active)}
                   onSave={() => void onSave(active)}
                   onSaveAs={() => void onSaveAs(active)}
+                  onSaveResponseAsCase={() => openSaveCaseDialog(active)}
                   onCreateSibling={() => onCreateApi(active.draft.collection_id, active.draft.folder_id ?? null)}
                   onDelete={() => {
                     if (active.apiId) runTreeAction(() => deleteNode("api", active.apiId!));
@@ -1398,12 +1569,10 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   isQuickRequest={!active.apiId}
                   focusTab={editorFocus?.tab ?? null}
                   focusTabVersion={editorFocus?.version}
-                  scripts={tree.scripts}
+                  scripts={activeProjectScripts}
                   inheritedPreRequestGroups={activePreRequestGroups}
                   onOpenScriptLibrary={(target) => {
-                    const projectId = tree.collections.find(
-                      (collection) => collection.id === active.draft.collection_id,
-                    )?.project_id;
+                    const projectId = activeProjectId;
                     if (!projectId) {
                       props.onToast("请先将集合归入项目，再选择项目脚本");
                       return;
@@ -1497,6 +1666,17 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           message={successAlert}
           confirmLabel="知道了"
           onClose={() => setSuccessAlert(null)}
+        />
+      ) : null}
+      {saveCaseTarget ? (
+        <SaveApiCaseDialog
+          key={saveCaseTarget.tabKey}
+          initialName={saveCaseTarget.initialName}
+          busy={saveCaseBusy}
+          onClose={() => {
+            if (!saveCaseBusy) setSaveCaseTarget(null);
+          }}
+          onSubmit={(name) => void submitSaveCase(name)}
         />
       ) : null}
       {renameTarget ? (
@@ -1665,7 +1845,9 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         <PreRequestOperationsDialog
           title={scopeOperationsEditor.title}
           operations={scopeOperationsEditor.operations}
-          scripts={tree.scripts}
+          scripts={tree.scripts.filter(
+            (script) => script.project_id === scopeOperationsEditor.projectId,
+          )}
           legacyScript={scopeOperationsEditor.legacyScript}
           inheritedGroups={scopeOperationsEditor.inheritedGroups}
           busy={scopeOperationsSaving}

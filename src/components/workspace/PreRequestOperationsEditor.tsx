@@ -2,12 +2,7 @@ import { useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
-  ChevronDown,
-  Clock3,
   Code2,
-  Database,
-  LibraryBig,
   Plus,
   Trash2,
   X,
@@ -18,6 +13,7 @@ import type {
   ScriptLibraryItem,
 } from "../../workspaceTypes";
 import { HTTP_METHODS, METHOD_COLORS } from "../../workspaceTypes";
+import { PreRequestScriptPickerDialog } from "./PreRequestScriptPickerDialog";
 
 export interface InheritedOperationGroup {
   label: string;
@@ -51,7 +47,7 @@ export function PreRequestOperationsEditor(props: {
   onClearLegacy?: () => void;
   compact?: boolean;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [scriptPickerOpen, setScriptPickerOpen] = useState(false);
 
   const update = (index: number, patch: Partial<PreRequestOperation>) => {
     props.onChange(
@@ -69,9 +65,16 @@ export function PreRequestOperationsEditor(props: {
     props.onChange(next);
   };
 
-  const add = (kind: Exclude<PreRequestOperationKind, "script_ref">) => {
-    props.onChange([...props.operations, createPreRequestOperation(kind)]);
-    setMenuOpen(false);
+  const addScripts = (scriptIds: string[]) => {
+    const existingIds = new Set(
+      props.operations
+        .filter((operation) => operation.kind === "script_ref")
+        .map((operation) => operation.script_id),
+    );
+    const additions = scriptIds
+      .filter((scriptId) => !existingIds.has(scriptId))
+      .map((scriptId) => createPreRequestOperation("script_ref", scriptId));
+    if (additions.length > 0) props.onChange([...props.operations, ...additions]);
   };
 
   const inheritedGroups = (props.inheritedGroups ?? []).filter(
@@ -142,31 +145,26 @@ export function PreRequestOperationsEditor(props: {
         </div>
       ) : null}
 
-      <div className="relative mt-3">
+      <div className="mt-3">
         <button
           className="flex h-9 w-full items-center justify-center rounded-[7px] border border-dashed border-[#b8c3d2] bg-white text-[12px] font-semibold text-[#0f766e] hover:border-[#0f766e] hover:bg-[#f0fdfa]"
-          onClick={() => setMenuOpen((open) => !open)}
+          onClick={() => setScriptPickerOpen(true)}
         >
-          <Plus size={14} className="mr-1.5" /> 添加前置操作
-          <ChevronDown size={13} className="ml-1.5" />
+          <Plus size={14} className="mr-1.5" /> 添加脚本
         </button>
-        {menuOpen ? (
-          <div className="absolute bottom-11 left-0 z-20 w-full overflow-hidden rounded-[7px] border border-[#d9dee8] bg-white p-1.5 shadow-[0_14px_34px_rgba(32,45,67,0.18)]">
-            <ActionButton
-              icon={<LibraryBig size={15} />}
-              label="脚本"
-              description="从项目脚本库选择"
-              onClick={() => {
-                setMenuOpen(false);
-                props.onOpenScriptLibrary();
-              }}
-            />
-            <ActionButton icon={<Database size={15} />} label="设置变量" description="写入运行时变量" onClick={() => add("set_variable")} />
-            <ActionButton icon={<CheckCircle2 size={15} />} label="断言模板" description="发送前校验变量或 URL" onClick={() => add("assertion")} />
-            <ActionButton icon={<Clock3 size={15} />} label="发送子请求" description="发送辅助 HTTP 请求" onClick={() => add("sub_request")} />
-          </div>
-        ) : null}
       </div>
+
+      {scriptPickerOpen ? (
+        <PreRequestScriptPickerDialog
+          scripts={props.scripts}
+          existingScriptIds={props.operations
+            .filter((operation) => operation.kind === "script_ref" && operation.script_id)
+            .map((operation) => operation.script_id!)}
+          onAdd={addScripts}
+          onManageScriptLibrary={props.onOpenScriptLibrary}
+          onClose={() => setScriptPickerOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -287,16 +285,6 @@ function OperationRow(props: {
         ) : null}
       </div>
     </div>
-  );
-}
-
-function ActionButton(props: { icon: React.ReactNode; label: string; description: string; onClick: () => void }) {
-  return (
-    <button className="flex w-full items-center gap-3 rounded-[6px] px-3 py-2 text-left hover:bg-[#f0fdfa]" onClick={props.onClick}>
-      <span className="text-[#0f766e]">{props.icon}</span>
-      <span className="text-[11px] font-semibold text-[#344054]">{props.label}</span>
-      <span className="ml-auto text-[10px] text-[#98a2b3]">{props.description}</span>
-    </button>
   );
 }
 

@@ -3,15 +3,17 @@ import {
   AlertTriangle,
   ClipboardCopy,
   Cloud,
+  Bot,
   DownloadCloud,
   LoaderCircle,
   LogIn,
   LogOut,
   Save,
+  Trash2,
   UploadCloud,
 } from "lucide-react";
 import type { AppSettings, CloudSyncSettings } from "../types";
-import type { PcasServerConfig } from "../workspaceTypes";
+import type { DeepSeekSettings, PcasServerConfig } from "../workspaceTypes";
 import {
   cloudGetSettings,
   cloudLogin,
@@ -19,6 +21,8 @@ import {
   cloudPull,
   cloudPush,
   cloudSaveSettings,
+  deepSeekGetSettings,
+  deepSeekSaveApiKey,
   wsGetPcasConfig,
 } from "../lib/tauri";
 import { applyCloudPreferences, collectCloudPreferences } from "../lib/cloudPreferences";
@@ -42,6 +46,13 @@ export function SettingsPage(props: {
 }) {
   const s = props.settings;
   const [pcas, setPcas] = useState<PcasServerConfig | null>(null);
+  const [deepSeek, setDeepSeek] = useState<DeepSeekSettings>({
+    configured: false,
+    model: "deepseek-v4-flash",
+  });
+  const [deepSeekApiKey, setDeepSeekApiKey] = useState("");
+  const [deepSeekBusy, setDeepSeekBusy] = useState(false);
+  const [deepSeekStatus, setDeepSeekStatus] = useState("");
   const [cloud, setCloud] = useState<CloudSyncSettings>(defaultCloudSettings);
   const [serverUrl, setServerUrl] = useState(defaultCloudSettings.server_url);
   const [projectName, setProjectName] = useState(defaultCloudSettings.project_name);
@@ -53,6 +64,7 @@ export function SettingsPage(props: {
 
   useEffect(() => {
     void wsGetPcasConfig().then(setPcas).catch(() => setPcas(null));
+    void deepSeekGetSettings().then(setDeepSeek).catch(() => undefined);
     void cloudGetSettings()
       .then((value) => {
         setCloud(value);
@@ -347,6 +359,74 @@ export function SettingsPage(props: {
           )}
         </section>
       </div>
+
+      <section className="pc-card p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-primary">
+            <Bot size={15} />
+            DeepSeek AI Mock
+          </div>
+          <span className={`pc-sync-state ${deepSeek.configured ? "is-online" : ""}`}>
+            {deepSeek.configured ? "API Key 已配置" : "未配置"}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_220px] gap-3">
+          <Field label="DeepSeek API Key">
+            <input
+              type="password"
+              className="pc-input font-mono"
+              value={deepSeekApiKey}
+              placeholder={deepSeek.configured ? "输入新 Key 可替换当前配置" : "sk-..."}
+              disabled={deepSeekBusy}
+              onChange={(event) => setDeepSeekApiKey(event.target.value)}
+            />
+          </Field>
+          <Field label="模型">
+            <input className="pc-input font-mono" value={deepSeek.model} readOnly />
+          </Field>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            className="pc-btn-primary"
+            disabled={deepSeekBusy || !deepSeekApiKey.trim()}
+            onClick={() => {
+              setDeepSeekBusy(true);
+              setDeepSeekStatus("");
+              void deepSeekSaveApiKey(deepSeekApiKey)
+                .then((value) => {
+                  setDeepSeek(value);
+                  setDeepSeekApiKey("");
+                  setDeepSeekStatus("API Key 已保存到本机");
+                  props.onToast("DeepSeek API Key 已保存");
+                })
+                .catch((error) => setDeepSeekStatus(String(error)))
+                .finally(() => setDeepSeekBusy(false));
+            }}
+          >
+            <Save size={14} /> 保存 Key
+          </button>
+          {deepSeek.configured ? (
+            <button
+              className="pc-btn-secondary"
+              disabled={deepSeekBusy}
+              onClick={() => {
+                setDeepSeekBusy(true);
+                void deepSeekSaveApiKey("")
+                  .then((value) => {
+                    setDeepSeek(value);
+                    setDeepSeekApiKey("");
+                    setDeepSeekStatus("API Key 已移除");
+                  })
+                  .catch((error) => setDeepSeekStatus(String(error)))
+                  .finally(() => setDeepSeekBusy(false));
+              }}
+            >
+              <Trash2 size={14} /> 移除
+            </button>
+          ) : null}
+          {deepSeekStatus ? <span className="text-[11px] text-ink-muted">{deepSeekStatus}</span> : null}
+        </div>
+      </section>
 
       {pcas && (
         <section className="pc-card p-4 space-y-3">

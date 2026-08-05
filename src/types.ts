@@ -3,6 +3,7 @@ export type NavKey =
   | "workspace"
   | "cert"
   | "device"
+  | "token"
   | "rules"
   | "settings";
 
@@ -117,6 +118,23 @@ export interface CloudSyncResult {
   cookies: number;
   rules: number;
   preferences: Record<string, string>;
+}
+
+export type TokenSource = "app" | "pc";
+
+export interface GeneratedToken {
+  source: TokenSource;
+  token: string;
+  short_token: string;
+  tenant_key: string;
+  package_name: string;
+  expire_at: number;
+  reg_rt: string;
+}
+
+export interface TokenGenerationResult {
+  uid: number;
+  tokens: GeneratedToken[];
 }
 
 export type RewriteAction =

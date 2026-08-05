@@ -70,11 +70,40 @@ internal object PsiSupport {
             .trim()
     }
 
-    fun docFirstLine(owner: PsiDocCommentOwner): String = docText(owner)
-        .split(Regex("[。.!！？?]"), limit = 2)
-        .firstOrNull()
-        ?.trim()
-        .orEmpty()
+    fun docFirstLine(owner: PsiDocCommentOwner, maxUtf8Bytes: Int): String {
+        val rawDescription = owner.docComment?.descriptionElements
+            ?.joinToString("") { it.text }
+            .orEmpty()
+        val firstLine = rawDescription
+            .replace(BLOCK_TAG, "\n")
+            .replace(HTML_TAG, " ")
+            .lineSequence()
+            .map { line -> line.replace(WHITESPACE, " ").trim() }
+            .firstOrNull(String::isNotEmpty)
+            .orEmpty()
+            .split(SENTENCE_END, limit = 2)
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+        return firstLine.truncateUtf8(maxUtf8Bytes)
+    }
+
+    private fun String.truncateUtf8(maxBytes: Int): String {
+        if (toByteArray(StandardCharsets.UTF_8).size <= maxBytes) return this
+        val result = StringBuilder()
+        var offset = 0
+        var bytes = 0
+        while (offset < length) {
+            val codePoint = codePointAt(offset)
+            val text = String(Character.toChars(codePoint))
+            val nextBytes = text.toByteArray(StandardCharsets.UTF_8).size
+            if (bytes + nextBytes > maxBytes) break
+            result.append(text)
+            bytes += nextBytes
+            offset += Character.charCount(codePoint)
+        }
+        return result.toString().trimEnd()
+    }
 
     fun sourceLine(element: PsiElement): Int {
         val document = PsiDocumentManager.getInstance(element.project)
@@ -86,4 +115,8 @@ internal object PsiSupport {
         annotation.qualifiedName?.substringAfterLast('.') ?: annotation.nameReferenceElement?.referenceName.orEmpty()
 
     private const val SPRING_DEFAULT_MARKER = '\uE000'
+    private val BLOCK_TAG = Regex("(?i)</?(?:p|pre|div|ul|ol|li|table|tr|h[1-6]|br)\\b[^>]*>")
+    private val HTML_TAG = Regex("<[^>]+>")
+    private val WHITESPACE = Regex("\\s+")
+    private val SENTENCE_END = Regex("[。.!！？?]")
 }
