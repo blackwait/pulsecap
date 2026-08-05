@@ -117,42 +117,15 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-surface-0">
-      <div className="shrink-0 px-2.5 pt-2 pb-1.5 border-b border-line-soft">
-        <div className="flex items-start gap-2 min-w-0">
+      <div className="pc-detail-overview">
+        <div className="pc-detail-primary">
           <span
-            className={`mt-0.5 shrink-0 text-micro font-bold font-mono method-${d.method.toUpperCase()}`}
+            className={`pc-detail-method method-${d.method.toUpperCase()}`}
           >
             {d.method}
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-micro font-mono text-ink-primary break-all leading-snug" title={d.url}>
-              {d.url}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-ink-faint">
-              <span className={`font-mono font-semibold ${statusClass(d.status)}`}>
-                {d.status ?? "—"}
-              </span>
-              <Dot />
-              <span className="font-mono tabular-nums">{d.timings.total_ms ?? "—"} ms</span>
-              <Dot />
-              <span className="font-mono">{formatBytes(d.res_size)}</span>
-              <Dot />
-              <span className="font-mono">{formatBytes(d.req_size)}</span>
-              {d.remote_ip ? (
-                <>
-                  <Dot />
-                  <span className="font-mono">{d.remote_ip}</span>
-                </>
-              ) : null}
-              {d.error ? (
-                <>
-                  <Dot />
-                  <span className="text-rose-300 truncate max-w-[180px]" title={d.error}>
-                    {d.error}
-                  </span>
-                </>
-              ) : null}
-            </div>
+          <div className="pc-detail-url" title={d.url}>
+            {d.url}
           </div>
           <div className="shrink-0 flex items-center gap-1.5">
             <button onClick={props.onCopyCurl} className="pc-btn-ghost h-6 px-1.5" title="复制 cURL">
@@ -163,13 +136,44 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
             </button>
           </div>
         </div>
+        <div className="pc-detail-summary">
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">状态</span>
+            <span className={`pc-detail-metric-value ${statusClass(d.status)}`}>
+              {d.status ?? "—"}
+            </span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">耗时</span>
+            <span className="pc-detail-metric-value">{d.timings.total_ms ?? "—"} ms</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">响应大小</span>
+            <span className="pc-detail-metric-value">{formatBytes(d.res_size)}</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">请求大小</span>
+            <span className="pc-detail-metric-value">{formatBytes(d.req_size)}</span>
+          </div>
+          <div className="pc-detail-metric">
+            <span className="pc-detail-metric-label">服务器 IP</span>
+            <span className="pc-detail-metric-value truncate" title={d.remote_ip || ""}>
+              {d.remote_ip || "—"}
+            </span>
+          </div>
+          {d.error ? (
+            <div className="pc-detail-metric pc-detail-metric-error" title={d.error}>
+              <span className="pc-detail-metric-label">错误</span>
+              <span className="pc-detail-metric-value truncate">{d.error}</span>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <div ref={splitRef} className="pc-detail-vsplit flex-1 min-h-0">
         {/* 上方：请求 */}
         <section className="pc-detail-pane" style={{ flexGrow: topRatio, flexShrink: 1, flexBasis: 0 }}>
           <div className="pc-detail-pane-head">
-            <div className="pc-detail-pane-title">请求</div>
             <div className="pc-insp-tabs !mx-0 !border-0 !h-auto min-w-0 flex-1 overflow-x-auto">
               {(
                 [
@@ -206,7 +210,7 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
                 key={`req-body-${d.id}`}
                 text={d.req_body_text}
                 truncated={d.req_body_truncated}
-                empty="无请求体"
+                empty=""
                 b64={d.req_body_b64}
                 contentType={pickContentType(d.req_headers)}
                 size={d.req_size}
@@ -233,7 +237,6 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
         {/* 下方：响应 */}
         <section className="pc-detail-pane" style={{ flexGrow: 1 - topRatio, flexShrink: 1, flexBasis: 0 }}>
           <div className="pc-detail-pane-head">
-            <div className="pc-detail-pane-title">响应</div>
             <div className="pc-insp-tabs !mx-0 !border-0 !h-auto min-w-0 flex-1 overflow-x-auto">
               {(
                 [
@@ -304,10 +307,6 @@ function ms(v?: number | null) {
   return `${Math.round(v)} ms`;
 }
 
-function Dot() {
-  return <span className="text-ink-dim">·</span>;
-}
-
 function KV(props: { k: string; v: string; mono?: boolean }) {
   return (
     <div className="grid grid-cols-[88px_1fr] gap-2 py-1 border-b border-line-soft/70">
@@ -338,7 +337,7 @@ function HeaderTable(props: { headers: HeaderPair[] }) {
           key={`${h.name}-${i}`}
           className="grid grid-cols-[minmax(120px,0.35fr)_1fr] border-b border-line-soft/70 last:border-0 hover:bg-white/[0.03]"
         >
-          <div className="px-2 py-1.5 font-mono text-[11.5px] text-[#8ec8e8] break-all">{h.name}</div>
+          <div className="px-2 py-1.5 font-mono text-[11.5px] text-[#16120d] break-all">{h.name}</div>
           <div className="px-2 py-1.5 font-mono text-[11.5px] text-ink-secondary break-all">
             {h.value}
           </div>
@@ -868,6 +867,7 @@ function BodyBlock(props: {
   }, [view, props.text, hexBytes, hasBin]);
 
   if (!props.text && !hasBin) {
+    if (!props.empty) return <div className="flex-1 min-h-0" />;
     return (
       <div className="text-ink-faint py-8 text-center px-4 space-y-2">
         <div>{headerLooksImage ? "Content-Type 是图片，但响应体为空" : props.empty}</div>

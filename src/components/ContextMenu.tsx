@@ -19,13 +19,15 @@ type SubState = {
   left: number;
   top: number;
   items: CtxItem[];
-  /** 主菜单项矩形，用于桥接条 */
   anchor: DOMRect;
+  side: "left" | "right";
 };
 
 const PAD = 8;
 const SUB_ESTIMATE_W = 200;
-const CLOSE_DELAY_MS = 180;
+const SUB_OVERLAP = 4;
+const CLOSE_DELAY_MS = 320;
+const SWITCH_DELAY_MS = 280;
 
 export function ContextMenu(props: {
   x: number;
@@ -36,6 +38,7 @@ export function ContextMenu(props: {
   const menuRef = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<number | null>(null);
+  const switchTimer = useRef<number | null>(null);
   const [pos, setPos] = useState({ left: props.x, top: props.y });
   const [sub, setSub] = useState<SubState | null>(null);
 
@@ -43,6 +46,13 @@ export function ContextMenu(props: {
     if (closeTimer.current != null) {
       window.clearTimeout(closeTimer.current);
       closeTimer.current = null;
+    }
+  };
+
+  const clearSwitchTimer = () => {
+    if (switchTimer.current != null) {
+      window.clearTimeout(switchTimer.current);
+      switchTimer.current = null;
     }
   };
 
@@ -56,22 +66,29 @@ export function ContextMenu(props: {
 
   const openSubFor = (key: string, items: CtxItem[], anchorEl: HTMLElement) => {
     clearCloseTimer();
+    clearSwitchTimer();
     const rect = anchorEl.getBoundingClientRect();
     const menuRect = menuRef.current?.getBoundingClientRect();
-    // 先按估算宽度决定左右，真正尺寸在 layout 后再钳制
-    let left = rect.right - 4; // 与主菜单重叠 4px，消灭缝隙
-    if (left + SUB_ESTIMATE_W > window.innerWidth - PAD) {
-      left = Math.max(PAD, rect.left - SUB_ESTIMATE_W + 4);
+    const canOpenRight = (menuRect?.right ?? rect.right) + SUB_ESTIMATE_W <= window.innerWidth - PAD;
+    const side = canOpenRight ? "right" : "left";
+    const left = side === "right"
+      ? (menuRect?.right ?? rect.right) - SUB_OVERLAP
+      : Math.max(PAD, (menuRect?.left ?? rect.left) - SUB_ESTIMATE_W + SUB_OVERLAP);
+    const top = Math.max(PAD, rect.top - SUB_OVERLAP);
+    setSub({ key, left, top, items, anchor: rect, side });
+  };
+
+  const scheduleOpenSubFor = (key: string, items: CtxItem[], anchorEl: HTMLElement) => {
+    clearCloseTimer();
+    clearSwitchTimer();
+    if (!sub || sub.key === key) {
+      openSubFor(key, items, anchorEl);
+      return;
     }
-    let top = rect.top - 4;
-    if (top < PAD) top = PAD;
-    setSub({ key, left, top, items, anchor: rect });
-    // 若主菜单本身在右侧被翻转，优先贴着主菜单右/左边缘
-    if (menuRect) {
-      const preferRight = menuRect.right + SUB_ESTIMATE_W < window.innerWidth - PAD;
-      left = preferRight ? menuRect.right - 4 : Math.max(PAD, menuRect.left - SUB_ESTIMATE_W + 4);
-      setSub({ key, left, top, items, anchor: rect });
-    }
+    // 斜向移入当前子菜单时会短暂经过其他一级项，延迟切换可避免菜单被抢走。
+    switchTimer.current = window.setTimeout(() => {
+      openSubFor(key, items, anchorEl);
+    }, SWITCH_DELAY_MS);
   };
 
   useLayoutEffect(() => {
@@ -93,18 +110,24 @@ export function ContextMenu(props: {
   useLayoutEffect(() => {
     if (!sub || !subRef.current) return;
     const r = subRef.current.getBoundingClientRect();
-    let left = sub.left;
-    let top = sub.top;
-    if (left + r.width > window.innerWidth - PAD) {
-      // 翻到主菜单左侧
-      const menuRect = menuRef.current?.getBoundingClientRect();
-      left = Math.max(PAD, (menuRect?.left ?? sub.anchor.left) - r.width + 4);
+    const menuRect = menuRef.current?.getBoundingClientRect();
+    if (!menuRect) return;
+    let side = sub.side;
+    if (side === "right" && menuRect.right + r.width - SUB_OVERLAP > window.innerWidth - PAD) {
+      side = "left";
+    } else if (side === "left" && menuRect.left - r.width + SUB_OVERLAP < PAD) {
+      side = "right";
     }
+    let left = side === "right"
+      ? menuRect.right - SUB_OVERLAP
+      : menuRect.left - r.width + SUB_OVERLAP;
+    let top = sub.top;
+    left = Math.min(Math.max(PAD, left), window.innerWidth - r.width - PAD);
     if (top + r.height > window.innerHeight - PAD) {
       top = Math.max(PAD, window.innerHeight - r.height - PAD);
     }
-    if (left !== sub.left || top !== sub.top) {
-      setSub({ ...sub, left, top });
+    if (left !== sub.left || top !== sub.top || side !== sub.side) {
+      setSub((current) => current?.key === sub.key ? { ...current, left, top, side } : current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sub?.key, sub?.items]);
@@ -131,6 +154,7 @@ export function ContextMenu(props: {
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("wheel", onScroll, true);
       clearCloseTimer();
+      clearSwitchTimer();
     };
   }, [props]);
 
@@ -150,10 +174,13 @@ export function ContextMenu(props: {
           }`}
           onMouseEnter={(e) => {
             if (!hasKids) {
-              if (!isSubmenu) scheduleCloseSub();
+              if (!isSubmenu) {
+                clearSwitchTimer();
+                scheduleCloseSub();
+              }
               return;
             }
-            openSubFor(it.key, it.children!, e.currentTarget);
+            scheduleOpenSubFor(it.key, it.children!, e.currentTarget);
           }}
           onMouseLeave={() => {
             // 离开项时不立刻关，给移动到子菜单的时间；由桥接/子菜单 hover 取消关闭
@@ -182,32 +209,30 @@ export function ContextMenu(props: {
   const bridgeStyle = (() => {
     if (!sub || !menuRef.current) return null;
     const menuRect = menuRef.current.getBoundingClientRect();
-    const subLeft = sub.left;
+    const subRect = subRef.current?.getBoundingClientRect();
+    if (!subRect) return null;
     const menuRight = menuRect.right;
     const menuLeft = menuRect.left;
-    const opensRight = subLeft >= menuRight - 8;
-    if (opensRight) {
-      const left = menuRight - 2;
-      const width = Math.max(8, subLeft - menuRight + 10);
-      const top = Math.min(sub.anchor.top, sub.top) - 4;
-      const bottom = Math.max(sub.anchor.bottom, sub.top + 40) + 4;
+    if (sub.side === "right") {
+      const left = Math.min(menuRight, subRect.left) - SUB_OVERLAP;
+      const right = Math.max(menuRight, subRect.left) + SUB_OVERLAP;
+      const top = Math.min(sub.anchor.top, subRect.top) - SUB_OVERLAP;
+      const bottom = Math.max(sub.anchor.bottom, subRect.bottom) + SUB_OVERLAP;
       return {
         left,
         top,
-        width,
+        width: Math.max(8, right - left),
         height: Math.max(28, bottom - top),
       };
     }
-    // 左侧展开
-    const right = menuLeft + 2;
-    const left = Math.min(subLeft + SUB_ESTIMATE_W, right) - 10;
-    const width = Math.max(8, right - left);
-    const top = Math.min(sub.anchor.top, sub.top) - 4;
-    const bottom = Math.max(sub.anchor.bottom, sub.top + 40) + 4;
+    const left = Math.min(subRect.right, menuLeft) - SUB_OVERLAP;
+    const right = Math.max(subRect.right, menuLeft) + SUB_OVERLAP;
+    const top = Math.min(sub.anchor.top, subRect.top) - SUB_OVERLAP;
+    const bottom = Math.max(sub.anchor.bottom, subRect.bottom) + SUB_OVERLAP;
     return {
       left,
       top,
-      width,
+      width: Math.max(8, right - left),
       height: Math.max(28, bottom - top),
     };
   })();
@@ -232,7 +257,10 @@ export function ContextMenu(props: {
             width: bridgeStyle.width,
             height: bridgeStyle.height,
           }}
-          onMouseEnter={clearCloseTimer}
+          onMouseEnter={() => {
+            clearCloseTimer();
+            clearSwitchTimer();
+          }}
           onMouseLeave={scheduleCloseSub}
         />
       ) : null}
@@ -242,7 +270,10 @@ export function ContextMenu(props: {
           className="pc-ctx-menu pc-ctx-submenu"
           ref={subRef}
           style={{ left: sub.left, top: sub.top }}
-          onMouseEnter={clearCloseTimer}
+          onMouseEnter={() => {
+            clearCloseTimer();
+            clearSwitchTimer();
+          }}
           onMouseLeave={scheduleCloseSub}
         >
           {renderItems(sub.items, true)}

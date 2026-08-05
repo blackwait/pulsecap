@@ -23,17 +23,17 @@ export interface ColumnDef {
 
 /** PulseCap 抓包列表头：方法/状态码/主机/路径/应用程序/服务器IP/时长/大小 */
 export const ALL_COLUMNS: ColumnDef[] = [
-  { key: "index", label: "#", defaultWidth: 40, minWidth: 32, mandatory: true },
+  { key: "index", label: "序号", defaultWidth: 58, minWidth: 54, mandatory: true },
   { key: "method", label: "方法", defaultWidth: 58, minWidth: 48, mandatory: true },
-  { key: "status", label: "状态码", defaultWidth: 56, minWidth: 48, align: "right", mandatory: true },
+  { key: "status", label: "状态码", defaultWidth: 56, minWidth: 48, mandatory: true },
   { key: "host", label: "主机", defaultWidth: 140, minWidth: 80, mandatory: true },
   { key: "path", label: "路径", defaultWidth: 220, minWidth: 100, mandatory: true },
   { key: "process", label: "应用程序", defaultWidth: 120, minWidth: 72 },
   { key: "remote", label: "服务器IP", defaultWidth: 110, minWidth: 80 },
-  { key: "time", label: "时长", defaultWidth: 64, minWidth: 48, align: "right" },
-  { key: "size", label: "大小", defaultWidth: 64, minWidth: 48, align: "right" },
+  { key: "time", label: "时长", defaultWidth: 64, minWidth: 48 },
+  { key: "size", label: "大小", defaultWidth: 64, minWidth: 48 },
   { key: "source", label: "来源", defaultWidth: 56, minWidth: 48 },
-  { key: "at", label: "时间", defaultWidth: 70, minWidth: 56, align: "right" },
+  { key: "at", label: "时间", defaultWidth: 70, minWidth: 56 },
 ];
 
 const VISIBLE_KEY = "pulsecap.columns.v3.visible";

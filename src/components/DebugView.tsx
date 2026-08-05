@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Cloud,
   Eraser,
-  Folder,
   Globe2,
   Lock,
   Pause,
@@ -24,7 +23,7 @@ import {
 import type { ProxyStatus, SessionSummary } from "../types";
 import { loadHostPins, toggleHostPin, PINS_EVENT } from "../lib/hostPins";
 
-const RAIL_WIDTH = 176;
+const RAIL_WIDTH = 148;
 const PANEL_MIN = 150;
 const PANEL_MAX = 400;
 const PANEL_KEY = "pulsecap.panel.width.ivory.v1";
@@ -56,14 +55,10 @@ export function DebugSidePanel(props: {
   onSelectHost: (host: string | null) => void;
   filter: string;
   onFilter: (v: string) => void;
-  bookmarkedIds: Set<string>;
-  onSelectSession: (id: string) => void;
   proto: string;
   onProto: (value: string) => void;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({
-    fav: false,
-    bookmark: true,
     device: false,
     app: true,
     domain: true,
@@ -133,11 +128,6 @@ export function DebugSidePanel(props: {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [props.sessions]);
 
-  const bookmarked = useMemo(
-    () => props.sessions.filter((session) => props.bookmarkedIds.has(session.id)),
-    [props.bookmarkedIds, props.sessions],
-  );
-
   const deviceGroups = useMemo(() => {
     const counts = new Map<string, number>();
     props.sessions.forEach((session) => counts.set(session.source, (counts.get(session.source) ?? 0) + 1));
@@ -186,22 +176,6 @@ export function DebugSidePanel(props: {
       <div className="pc-debug-panel-head">工作台</div>
 
       <div className="pc-debug-tree">
-        <Section k="fav" label="收藏">
-          {bookmarked.length === 0 ? <div className="pc-tree-empty">暂无收藏</div> : bookmarked.map((session) => (
-            <button key={session.id} className="pc-tree-child pc-tree-clickable" title={session.url} onClick={() => props.onSelectSession(session.id)}>
-              <Radio size={13} className="shrink-0 text-ink-faint" />
-              <span className="flex-1 truncate text-left">{session.method} {session.path}</span>
-            </button>
-          ))}
-        </Section>
-        <Section k="bookmark" label="书签">
-          {pins.length === 0 ? <div className="pc-tree-empty">暂无置顶域名</div> : pins.map((host) => (
-            <button key={host} className="pc-tree-child pc-tree-clickable" title={host} onClick={() => props.onSelectHost(host)}>
-              <Folder size={13} className="shrink-0 text-ink-faint" />
-              <span className="flex-1 truncate text-left">{host}</span>
-            </button>
-          ))}
-        </Section>
         <Section k="device" label="设备">
           {deviceGroups.length === 0 ? <div className="pc-tree-empty">暂无设备流量</div> : deviceGroups.map(([source, count]) => (
             <button key={source} className={`pc-tree-child pc-tree-clickable ${props.filter === source ? "pc-tree-child-active" : ""}`} onClick={() => props.onFilter(props.filter === source ? "" : source)}>
@@ -470,7 +444,7 @@ export function DebugSubBar(props: {
         <Plus size={14} />
       </button>
       <div className="w-px h-4 bg-line mx-1.5 self-center" />
-      <div className="flex items-center gap-1 overflow-x-auto pc-proto-scroll">
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto pc-proto-scroll">
         {PROTO_FILTERS.map((p) => (
           <button
             key={p}

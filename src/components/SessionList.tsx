@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Columns3, CheckSquare, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import type { SessionSummary } from "../types";
 import { ContextMenu, type CtxItem } from "./ContextMenu";
 import {
@@ -9,13 +9,11 @@ import {
   loadVisibleColumns,
   resolveWidth,
   saveColumnWidths,
-  saveVisibleColumns,
   type ColumnKey,
 } from "../lib/columns";
 
 const ROW_HEIGHT = 28;
 const OVERSCAN = 14;
-const CHECK_COL = 28;
 
 function statusClass(status?: number | null) {
   if (!status) return "text-ink-faint";
@@ -63,9 +61,9 @@ function timeLabel(ts: number) {
 export function SessionList(props: {
   sessions: SessionSummary[];
   selectedId?: string | null;
-  checkedIds: Set<string>;
   onSelect: (id: string) => void;
-  onCheckedChange: (ids: Set<string>) => void;
+  filter: string;
+  onFilter: (value: string) => void;
   autoScroll?: boolean;
   highlightedIds?: Set<string>;
   onContextAction?: (action: string, session: SessionSummary, ids: string[]) => void;
@@ -74,10 +72,9 @@ export function SessionList(props: {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
   const stickToBottom = useRef(true);
-  const lastClicked = useRef<string | null>(null);
-  const [cols, setCols] = useState<ColumnKey[]>(() => loadVisibleColumns());
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const [cols] = useState<ColumnKey[]>(() => loadVisibleColumns());
   const [widths, setWidths] = useState<Partial<Record<ColumnKey, number>>>(() => loadColumnWidths());
-  const [colMenu, setColMenu] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -91,9 +88,13 @@ export function SessionList(props: {
 
   const visibleCols = cols;
   const template = useMemo(
-    () => `${CHECK_COL}px ${gridTemplate(visibleCols, widths)}`,
+    () => gridTemplate(visibleCols, widths),
     [visibleCols, widths],
   );
+  const sortedSessions = useMemo(() => {
+    const direction = sortDirection === "asc" ? 1 : -1;
+    return [...props.sessions].sort((left, right) => (left.index - right.index) * direction);
+  }, [props.sessions, sortDirection]);
 
   useEffect(() => {
     const el = parentRef.current;
@@ -108,15 +109,10 @@ export function SessionList(props: {
     if (!props.autoScroll) return;
     const el = parentRef.current;
     if (!el) return;
-    if (stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [props.sessions.length, props.autoScroll]);
-
-  useEffect(() => {
-    if (!colMenu) return;
-    const onDoc = () => setColMenu(false);
-    window.addEventListener("click", onDoc);
-    return () => window.removeEventListener("click", onDoc);
-  }, [colMenu]);
+    if (stickToBottom.current) {
+      el.scrollTop = sortDirection === "desc" ? 0 : el.scrollHeight;
+    }
+  }, [props.sessions.length, props.autoScroll, sortDirection]);
 
   useEffect(() => {
     const onMove = (e: globalThis.MouseEvent) => {
@@ -147,36 +143,15 @@ export function SessionList(props: {
     };
   }, []);
 
-  const total = props.sessions.length;
+  const total = sortedSessions.length;
   const HEADER_H = 28;
   const listScrollTop = Math.max(0, scrollTop - HEADER_H);
   const start = Math.max(0, Math.floor(listScrollTop / ROW_HEIGHT) - OVERSCAN);
   const visibleCount = Math.ceil(viewportH / ROW_HEIGHT) + OVERSCAN * 2;
   const end = Math.min(total, start + visibleCount);
-  const slice = useMemo(() => props.sessions.slice(start, end), [props.sessions, start, end]);
+  const slice = useMemo(() => sortedSessions.slice(start, end), [sortedSessions, start, end]);
   const topPad = start * ROW_HEIGHT;
   const bottomPad = Math.max(0, (total - end) * ROW_HEIGHT);
-
-  const allVisibleIds = props.sessions.map((s) => s.id);
-  const allChecked =
-    allVisibleIds.length > 0 && allVisibleIds.every((id) => props.checkedIds.has(id));
-  const someChecked = allVisibleIds.some((id) => props.checkedIds.has(id));
-
-  const toggleAll = () => {
-    if (allChecked) props.onCheckedChange(new Set());
-    else props.onCheckedChange(new Set(allVisibleIds));
-  };
-
-  const toggleCol = (key: ColumnKey) => {
-    const def = ALL_COLUMNS.find((c) => c.key === key);
-    if (def?.mandatory) return;
-    setCols((prev) => {
-      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
-      const ordered = ALL_COLUMNS.map((c) => c.key).filter((k) => next.includes(k));
-      saveVisibleColumns(ordered);
-      return ordered;
-    });
-  };
 
   const beginResize = (e: MouseEvent, key: ColumnKey) => {
     e.preventDefault();
@@ -190,38 +165,20 @@ export function SessionList(props: {
     document.body.style.userSelect = "none";
   };
 
-  const onRowClick = (e: MouseEvent, id: string, indexInList: number) => {
-    if (e.metaKey || e.ctrlKey) {
-      const next = new Set(props.checkedIds);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      props.onCheckedChange(next);
-      props.onSelect(id);
-      lastClicked.current = id;
-      return;
-    }
-    if (e.shiftKey && lastClicked.current) {
-      const ids = props.sessions.map((s) => s.id);
-      const a = ids.indexOf(lastClicked.current);
-      const b = indexInList;
-      if (a >= 0 && b >= 0) {
-        const [lo, hi] = a < b ? [a, b] : [b, a];
-        const next = new Set(props.checkedIds);
-        for (let i = lo; i <= hi; i++) next.add(ids[i]);
-        props.onCheckedChange(next);
-      }
-      props.onSelect(id);
-      return;
-    }
+  const onRowClick = (id: string) => {
     props.onSelect(id);
-    lastClicked.current = id;
+  };
+
+  const toggleSortDirection = () => {
+    stickToBottom.current = true;
+    setSortDirection((current) => current === "asc" ? "desc" : "asc");
   };
 
   const renderCell = (key: ColumnKey, s: SessionSummary) => {
     switch (key) {
       case "index":
         return (
-          <div className="px-1.5 flex items-center justify-end text-2xs text-ink-dim font-mono tabular-nums">
+          <div className="px-1.5 flex items-center text-2xs text-ink-dim font-mono tabular-nums">
             {s.index}
           </div>
         );
@@ -236,7 +193,7 @@ export function SessionList(props: {
       case "status":
         return (
           <div
-            className={`px-1.5 flex items-center justify-end text-micro font-mono tabular-nums font-semibold ${statusClass(
+            className={`px-1.5 flex items-center text-micro font-mono tabular-nums font-semibold ${statusClass(
               s.status,
             )}`}
           >
@@ -277,13 +234,13 @@ export function SessionList(props: {
         );
       case "time":
         return (
-          <div className="px-1.5 flex items-center justify-end text-micro font-mono tabular-nums text-ink-secondary">
+          <div className="px-1.5 flex items-center text-micro font-mono tabular-nums text-ink-secondary">
             {formatMs(s.timings.total_ms)}
           </div>
         );
       case "size":
         return (
-          <div className="px-1.5 flex items-center justify-end text-micro font-mono tabular-nums text-ink-secondary">
+          <div className="px-1.5 flex items-center text-micro font-mono tabular-nums text-ink-secondary">
             {formatSize(s.res_size || s.req_size)}
           </div>
         );
@@ -295,7 +252,7 @@ export function SessionList(props: {
         );
       case "at":
         return (
-          <div className="px-1.5 flex items-center justify-end text-2xs text-ink-faint font-mono tabular-nums">
+          <div className="px-1.5 flex items-center text-2xs text-ink-faint font-mono tabular-nums">
             {timeLabel(s.started_at)}
           </div>
         );
@@ -307,42 +264,23 @@ export function SessionList(props: {
   const openContext = (e: MouseEvent, s: SessionSummary) => {
     e.preventDefault();
     e.stopPropagation();
-    // 右键时确保当前行被选中；若已多选且包含该行，则作用于多选
-    if (!props.checkedIds.has(s.id)) {
-      props.onSelect(s.id);
-    } else {
-      props.onSelect(s.id);
-    }
-    setColMenu(false);
+    props.onSelect(s.id);
     setCtxMenu({ x: e.clientX, y: e.clientY, session: s });
-  };
-
-  const targetIds = (): string[] => {
-    if (!ctxMenu) return [];
-    const s = ctxMenu.session;
-    if (props.checkedIds.has(s.id) && props.checkedIds.size > 1) {
-      return [...props.checkedIds];
-    }
-    return [s.id];
   };
 
   const act = (action: string) => {
     if (!ctxMenu) return;
     const s = ctxMenu.session;
-    const ids = targetIds();
-    props.onContextAction?.(action, s, ids);
+    props.onContextAction?.(action, s, [s.id]);
   };
 
   const ctxItems = (): CtxItem[] => {
     if (!ctxMenu) return [];
-    const s = ctxMenu.session;
-    const multi = props.checkedIds.has(s.id) && props.checkedIds.size > 1;
-    const n = multi ? props.checkedIds.size : 1;
     return [
       {
         type: "item",
         key: "to_workspace",
-        label: n > 1 ? `生成请求集合（${n}）` : "转为工作台请求",
+        label: "转为工作台请求",
         onClick: () => act("to_workspace"),
       },
       {
@@ -355,7 +293,6 @@ export function SessionList(props: {
         type: "item",
         key: "match_api",
         label: "匹配到 Java 接口",
-        disabled: n > 1,
         onClick: () => act("match_api"),
       },
       { type: "sep", key: "sep_workspace" },
@@ -389,22 +326,6 @@ export function SessionList(props: {
       },
       {
         type: "item",
-        key: "select",
-        label: "选择",
-        children: [
-          { type: "item", key: "select_all", label: "全选", shortcut: "⌘A", onClick: () => act("select_all") },
-          { type: "item", key: "select_invert", label: "反选", shortcut: "⇧⌘I", onClick: () => act("select_invert") },
-          { type: "sep", key: "sel_sep" },
-          { type: "item", key: "select_same_host", label: "相同域名", onClick: () => act("select_same_host") },
-          { type: "item", key: "select_same_path", label: "相同路径", onClick: () => act("select_same_path") },
-          { type: "item", key: "select_same_url", label: "相同URL", onClick: () => act("select_same_url") },
-          { type: "sep", key: "sel_sep2" },
-          { type: "item", key: "select_reuse", label: "相同域名与协议", onClick: () => act("select_reuse") },
-          { type: "item", key: "select_partial", label: "包含正文", onClick: () => act("select_partial") },
-        ],
-      },
-      {
-        type: "item",
         key: "view",
         label: "查看",
         children: [
@@ -420,20 +341,11 @@ export function SessionList(props: {
           { type: "item", key: "view_filter_host", label: "过滤该域名", onClick: () => act("view_filter_host") },
         ],
       },
-      {
-        type: "item",
-        key: "diff",
-        label: "对比",
-        children: [
-          { type: "item", key: "diff_req", label: "请求", onClick: () => act("diff_req") },
-          { type: "item", key: "diff_res", label: "响应", onClick: () => act("diff_res") },
-        ],
-      },
       { type: "sep", key: "sep_export" },
       {
         type: "item",
         key: "export",
-        label: n > 1 ? `导出（${n}）` : "导出",
+        label: "导出",
         children: [
           { type: "item", key: "export_req", label: "请求", onClick: () => act("export_req") },
           { type: "item", key: "copy_req_headers", label: "请求头", onClick: () => act("copy_req_headers") },
@@ -498,16 +410,6 @@ export function SessionList(props: {
       { type: "item", key: "highlight", label: "高亮", onClick: () => act("highlight") },
       {
         type: "item",
-        key: "bookmark",
-        label: "书签",
-        children: [
-          { type: "item", key: "pin_host", label: "置顶域名", onClick: () => act("pin_host") },
-          { type: "item", key: "bookmark_add", label: "添加到书签", onClick: () => act("bookmark_add") },
-        ],
-      },
-      { type: "sep", key: "sep_addto" },
-      {
-        type: "item",
         key: "addto",
         label: "添加到",
         children: [
@@ -517,7 +419,7 @@ export function SessionList(props: {
       {
         type: "item",
         key: "delete",
-        label: n > 1 ? `删除（${n}）` : "删除",
+        label: "删除",
         shortcut: "⌫",
         danger: true,
         onClick: () => act("delete"),
@@ -527,61 +429,29 @@ export function SessionList(props: {
 
   return (
     <div className="flex-1 w-full min-h-0 flex flex-col bg-surface-0">
-      <div className="h-7 shrink-0 border-b border-line-soft bg-surface-1 px-2 flex items-center gap-2">
-        <button
-          onClick={toggleAll}
-          className="pc-btn-ghost h-6 px-1 text-ink-muted"
-          title={allChecked ? "取消全选" : "全选当前过滤结果"}
-        >
-          {allChecked ? (
-            <CheckSquare size={13} />
-          ) : someChecked ? (
-            <CheckSquare size={13} className="opacity-60" />
-          ) : (
-            <Square size={13} />
-          )}
-        </button>
-        <span className="text-2xs text-ink-faint tabular-nums">
-          {props.checkedIds.size > 0 ? `已选 ${props.checkedIds.size}` : `${total} 条`}
-        </span>
-        <div className="ml-auto relative">
+      <div className="pc-session-filter-row shrink-0 border-b border-line-soft bg-surface-1 px-2 flex items-center">
+        <div className="relative w-full">
+          <Search
+            size={13}
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
+          />
+          <input
+            value={props.filter}
+            onChange={(event) => props.onFilter(event.target.value)}
+            placeholder="过滤接口，如 /resume/v1"
+            className="pc-input h-7 !pl-8 !pr-8 text-micro font-mono"
+            aria-label="模糊过滤会话接口"
+          />
+          {props.filter ? (
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setColMenu((v) => !v);
-            }}
-            className="pc-btn-ghost h-6 px-2"
-            title="列显示"
+            type="button"
+            className="absolute right-1 top-1/2 -translate-y-1/2 pc-btn-icon !h-5 !w-5"
+            title="清空过滤条件"
+            aria-label="清空过滤条件"
+            onClick={() => props.onFilter("")}
           >
-            <Columns3 size={12} /> 列
+            <X size={12} />
           </button>
-          {colMenu ? (
-            <div
-              className="absolute right-0 top-7 z-30 w-44 rounded-md border border-line bg-surface-2 shadow-float p-1.5"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="px-2 py-1 text-2xs text-ink-faint">显示列</div>
-              {ALL_COLUMNS.map((c) => {
-                const on = cols.includes(c.key);
-                return (
-                  <label
-                    key={c.key}
-                    className={`flex items-center gap-2 px-2 py-1 rounded text-micro cursor-pointer hover:bg-surface-3 ${
-                      c.mandatory ? "opacity-60" : ""
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      disabled={c.mandatory}
-                      onChange={() => toggleCol(c.key)}
-                      className="accent-accent"
-                    />
-                    {c.label}
-                  </label>
-                );
-              })}
-            </div>
           ) : null}
         </div>
       </div>
@@ -591,7 +461,9 @@ export function SessionList(props: {
           onScroll={(e) => {
             const el = e.currentTarget;
             setScrollTop(el.scrollTop);
-            stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            stickToBottom.current = sortDirection === "desc"
+              ? el.scrollTop < 48
+              : el.scrollHeight - el.scrollTop - el.clientHeight < 48;
           }}
         >
           {/* sticky header inside scroll so column resize aligns with body */}
@@ -599,25 +471,27 @@ export function SessionList(props: {
             className="h-7 sticky top-0 z-10 grid gap-0 border-b border-line-soft bg-surface-1 text-2xs font-medium text-ink-faint"
             style={{ gridTemplateColumns: template, minWidth: "max-content", width: "100%" }}
           >
-            <div className="px-1 flex items-center justify-center">
-              <button onClick={toggleAll} className="text-ink-faint hover:text-ink-primary" title="全选">
-                {allChecked ? <CheckSquare size={12} /> : <Square size={12} />}
-              </button>
-            </div>
             {visibleCols.map((key) => {
               const def = ALL_COLUMNS.find((c) => c.key === key)!;
               return (
                 <div
                   key={key}
-                  className={`relative px-1.5 flex items-center select-none ${
-                    def.align === "right"
-                      ? "justify-end"
-                      : def.align === "center"
-                        ? "justify-center"
-                        : ""
-                  }`}
+                  className="pc-session-header-cell relative px-1.5 flex items-center select-none"
                 >
-                  <span className="truncate">{def.label}</span>
+                  {key === "index" ? (
+                    <button
+                      type="button"
+                      className="pc-session-sort-button"
+                      onClick={toggleSortDirection}
+                      title={sortDirection === "asc" ? "切换为倒序" : "切换为正序"}
+                      aria-label={`序号${sortDirection === "asc" ? "正序" : "倒序"}，点击切换`}
+                    >
+                      <span>{def.label}</span>
+                      {sortDirection === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}
+                    </button>
+                  ) : (
+                    <span className="truncate">{def.label}</span>
+                  )}
                   <div
                     className="pc-col-resizer"
                     onMouseDown={(e) => beginResize(e, key)}
@@ -637,23 +511,21 @@ export function SessionList(props: {
               <div className="text-2xs text-ink-dim max-w-[280px] text-center leading-relaxed">
                 点击「开始抓包」，并开启系统代理或连接手机后，流量会出现在这里
                 <br />
-                <span className="text-ink-faint">⌘/Ctrl 多选 · Shift 范围选</span>
+                <span className="text-ink-faint">点击请求可查看完整详情</span>
               </div>
             </div>
           ) : (
             <div style={{ height: total * ROW_HEIGHT, position: "relative", minWidth: "max-content", width: "100%" }}>
               <div style={{ height: topPad }} />
-              {slice.map((s, i) => {
-                const listIndex = start + i;
+              {slice.map((s) => {
                 const active = props.selectedId === s.id;
-                const checked = props.checkedIds.has(s.id);
                 const hi = props.highlightedIds?.has(s.id);
                 return (
                   <div
                     key={s.id}
                     role="button"
                     tabIndex={0}
-                    onClick={(e) => onRowClick(e, s.id, listIndex)}
+                    onClick={() => onRowClick(s.id)}
                     onContextMenu={(e) => openContext(e, s)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
@@ -666,25 +538,8 @@ export function SessionList(props: {
                     } ${hi ? "table-row-highlight" : ""}`}
                     style={{ gridTemplateColumns: template }}
                   >
-                    <div
-                      className="px-1 flex items-center justify-center"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const next = new Set(props.checkedIds);
-                        if (next.has(s.id)) next.delete(s.id);
-                        else next.add(s.id);
-                        props.onCheckedChange(next);
-                        lastClicked.current = s.id;
-                      }}
-                    >
-                      {checked ? (
-                        <CheckSquare size={12} className="text-accent" />
-                      ) : (
-                        <Square size={12} className="text-ink-dim" />
-                      )}
-                    </div>
                     {visibleCols.map((key) => (
-                      <div key={key} className="min-w-0 flex">
+                      <div key={key} className="pc-session-cell pc-session-data-cell min-w-0 flex">
                         {renderCell(key, s)}
                       </div>
                     ))}

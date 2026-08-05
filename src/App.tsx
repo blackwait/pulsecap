@@ -16,7 +16,6 @@ import { RulesPage } from "./components/RulesPage";
 import { WorkspacePage } from "./components/workspace/WorkspacePage";
 import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
-import { pinHost } from "./lib/hostPins";
 import { writeClipboard } from "./lib/clipboard";
 import { defaultRequestOptions, type RequestSpec } from "./workspaceTypes";
 import {
@@ -83,38 +82,11 @@ function capturedRequestSpec(detail: SessionDetail): RequestSpec {
   };
 }
 
-function formatRequest(detail: SessionDetail) {
-  return `${detail.method} ${detail.url}\n${detail.req_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.req_body_text ? `\n\n${detail.req_body_text}` : ""}`;
-}
-
-function formatResponse(detail: SessionDetail) {
-  return `HTTP ${detail.status ?? 0}\n${detail.res_headers.map((header) => `${header.name}: ${header.value}`).join("\n")}${detail.res_body_text ? `\n\n${detail.res_body_text}` : ""}`;
-}
-
-function compareText(leftLabel: string, left: string, rightLabel: string, right: string) {
-  const leftLines = left.split("\n");
-  const rightLines = right.split("\n");
-  const rows = Math.max(leftLines.length, rightLines.length);
-  const output = [`--- ${leftLabel}`, `+++ ${rightLabel}`];
-  for (let index = 0; index < rows; index += 1) {
-    const before = leftLines[index];
-    const after = rightLines[index];
-    if (before === after) {
-      if (before !== undefined) output.push(`  ${before}`);
-      continue;
-    }
-    if (before !== undefined) output.push(`- ${before}`);
-    if (after !== undefined) output.push(`+ ${after}`);
-  }
-  return output.join("\n");
-}
-
 export default function App() {
   const [nav, setNav] = useState<NavKey>("capture");
   const [status, setStatus] = useState<ProxyStatus>(emptyStatus);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
   const [notes, setNotes] = useState<Record<string, string>>(() => {
     try {
@@ -137,13 +109,6 @@ export default function App() {
   const [lan, setLan] = useState<LanInfo>(emptyLan);
   const [toast, setToast] = useState<string | null>(null);
   const [diagText, setDiagText] = useState<string | null>(null);
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem("pulsecap.session.bookmarks.v1") ?? "[]") as string[]);
-    } catch {
-      return new Set();
-    }
-  });
   const [debugTabs, setDebugTabs] = useState<Array<{ id: string; name: string; proto: string; filter: string; host: string | null }>>([
     { id: "default", name: "调试", proto: "全部", filter: "", host: null },
   ]);
@@ -379,38 +344,6 @@ export default function App() {
       );
     });
   }, [sessions, filter, hostFilter, hostQuery, protoFilter]);
-  useEffect(() => {
-    if (nav !== "capture") return;
-    const onKey = (e: KeyboardEvent) => {
-      const meta = e.metaKey || e.ctrlKey;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
-      if (meta && e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        setCheckedIds(new Set(filtered.map((s) => s.id)));
-      } else if ((e.key === "Backspace" || e.key === "Delete") && checkedIds.size > 0) {
-        e.preventDefault();
-        void (async () => {
-          const ids = [...checkedIds];
-          try {
-            const n = await api.removeSessions(ids);
-            setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
-            setCheckedIds(new Set());
-            if (selectedId && ids.includes(selectedId)) {
-              setSelectedId(null);
-              setDetail(null);
-            }
-            showToast(`已删除 ${n} 条`);
-          } catch (err) {
-            showToast(String(err));
-          }
-        })();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [nav, filtered, checkedIds, selectedId, showToast]);
-
   const onStart = async () => {
     try {
       const s = await api.startProxy();
@@ -511,7 +444,6 @@ export default function App() {
       await api.clearSessions();
       setSessions([]);
       setSelectedId(null);
-      setCheckedIds(new Set());
       setDetail(null);
       setHostFilter(null);
       await refreshStatus();
@@ -697,60 +629,6 @@ export default function App() {
           }
           break;
         }
-        case "select_all": {
-          setCheckedIds(new Set(filtered.map((s) => s.id)));
-          break;
-        }
-        case "select_invert": {
-          const next = new Set<string>();
-          for (const s of filtered) {
-            if (!checkedIds.has(s.id)) next.add(s.id);
-          }
-          setCheckedIds(next);
-          break;
-        }
-        case "select_same_host": {
-          const next = new Set(
-            filtered.filter((s) => s.host === session.host).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同域名 ${next.size} 条`);
-          break;
-        }
-        case "select_same_path": {
-          const next = new Set(
-            filtered.filter((s) => s.path === session.path).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同路径 ${next.size} 条`);
-          break;
-        }
-        case "select_same_url": {
-          const next = new Set(
-            filtered.filter((s) => s.url === session.url).map((s) => s.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同 URL ${next.size} 条`);
-          break;
-        }
-        case "select_reuse": {
-          const next = new Set(
-            filtered
-              .filter((item) => item.host === session.host && item.protocol === session.protocol)
-              .map((item) => item.id),
-          );
-          setCheckedIds(next);
-          showToast(`已选相同域名与协议 ${next.size} 条`);
-          break;
-        }
-        case "select_partial": {
-          const matched = filtered
-            .filter((item) => item.req_size > 0 || item.res_size > 0)
-            .map((item) => item.id);
-          setCheckedIds(new Set(matched));
-          showToast(`已选包含正文 ${matched.length} 条`);
-          break;
-        }
         case "view_open_url": {
           window.open(session.url, "_blank", "noopener,noreferrer");
           break;
@@ -786,21 +664,6 @@ export default function App() {
           setHostQuery(session.host);
           showToast(`过滤 ${session.host}`);
           break;
-        case "diff_req":
-        case "diff_res": {
-          if (ids.length < 2) {
-            showToast("请先选择两条会话再进行对比");
-            break;
-          }
-          const [left, right] = await Promise.all(ids.slice(0, 2).map((id) => api.getSession(id)));
-          setDiagText(compareText(
-            `#${left.index}`,
-            action === "diff_req" ? formatRequest(left) : formatResponse(left),
-            `#${right.index}`,
-            action === "diff_req" ? formatRequest(right) : formatResponse(right),
-          ));
-          break;
-        }
         case "export_har": {
           const path = await api.exportHar(ids);
           showToast(`HAR 已导出: ${path}`);
@@ -926,21 +789,6 @@ export default function App() {
           showToast("已暂停后续会话写入，点击继续可恢复");
           break;
         }
-        case "pin_host": {
-          pinHost(session.host);
-          showToast(`已置顶 ${session.host}`);
-          break;
-        }
-        case "bookmark_add": {
-          setBookmarkedIds((current) => {
-            const next = new Set(current);
-            ids.forEach((id) => next.add(id));
-            localStorage.setItem("pulsecap.session.bookmarks.v1", JSON.stringify([...next]));
-            return next;
-          });
-          showToast(`已收藏 ${ids.length} 条会话`);
-          break;
-        }
         case "highlight": {
           setHighlightedIds((prev) => {
             const next = new Set(prev);
@@ -981,11 +829,6 @@ export default function App() {
         case "delete": {
           const n = await api.removeSessions(ids);
           setSessions((prev) => prev.filter((s) => !ids.includes(s.id)));
-          setCheckedIds((prev) => {
-            const next = new Set(prev);
-            ids.forEach((id) => next.delete(id));
-            return next;
-          });
           if (selectedId && ids.includes(selectedId)) {
             setSelectedId(null);
             setDetail(null);
@@ -1017,8 +860,6 @@ export default function App() {
           onSelectHost={setHostFilter}
           filter={filter}
           onFilter={setFilter}
-          bookmarkedIds={bookmarkedIds}
-          onSelectSession={setSelectedId}
           proto={protoFilter}
           onProto={setProtoFilter}
         />
@@ -1074,9 +915,9 @@ export default function App() {
                   <SessionList
                     sessions={filtered}
                     selectedId={selectedId}
-                    checkedIds={checkedIds}
                     onSelect={setSelectedId}
-                    onCheckedChange={setCheckedIds}
+                    filter={filter}
+                    onFilter={setFilter}
                     autoScroll={settings.auto_scroll}
                     highlightedIds={highlightedIds}
                     onContextAction={onListContextAction}
@@ -1246,40 +1087,6 @@ export default function App() {
           />
           </div>
         )}
-        <div className="pc-statusbar">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                status.running ? "bg-run animate-pulse-dot" : "bg-ink-dim"
-              }`}
-            />
-            {status.running
-              ? `Proxying on ${status.lan_ips?.[0] || status.listen_addr}:${status.port}`
-              : "Idle"}
-          </span>
-          <span className="text-ink-dim">·</span>
-          <span>
-            {status.system_proxy
-              ? "系统代理 ON"
-              : status.system_proxy_pending
-                ? "系统代理待启动"
-                : "系统代理 OFF"}
-          </span>
-          <span className="text-ink-dim">·</span>
-          <span className="tabular-nums">
-            共 {filtered.length}/{status.session_count} 项
-            {checkedIds.size > 0 ? `（选择 ${checkedIds.size} 项）` : ""}
-          </span>
-          {hostFilter ? (
-            <>
-              <span className="text-ink-dim">·</span>
-              <span className="font-mono truncate max-w-[220px]" title={hostFilter}>
-                {hostFilter}
-              </span>
-            </>
-          ) : null}
-          <span className="ml-auto text-ink-dim">PulseCap</span>
-        </div>
       </div>
 
       {toast && (
