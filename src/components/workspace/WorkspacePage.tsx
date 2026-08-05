@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cookie as CookieIcon, ChevronDown, Code2, FolderTree, Globe2, History, LibraryBig, Menu, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
+import { ChevronDown, Code2, Globe2, LibraryBig, Pin, PinOff, Plus, RadioTower, ServerCog, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
 import { ResponsePanel } from "./ResponsePanel";
-import { HistoryPanel } from "./HistoryPanel";
 import { CollectionAuthDialog } from "./CollectionAuthDialog";
-import { CookieJarPanel } from "./CookieJarPanel";
 import { RunnerDialog } from "./RunnerDialog";
 import { CodeSnippetDialog } from "./CodeSnippetDialog";
 import { ProtocolDialog } from "./ProtocolDialog";
@@ -40,12 +38,10 @@ import type {
   ApiItem,
   EnvVar,
   Environment,
-  HistoryEntry,
   OpenTab,
   PcasDocument,
   PreRequestOperation,
   RequestSpec,
-  StoredCookie,
   CodeSnippet,
   WorkspaceTree,
 } from "../../workspaceTypes";
@@ -57,7 +53,6 @@ import {
 } from "../../workspaceTypes";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
-type SideTab = "collections" | "env" | "history" | "cookies";
 type TreeNodeKind = RenameKind;
 
 const STUDIO_SIDEBAR_MIN = 220;
@@ -143,7 +138,6 @@ function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
 
 export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
-  const [sideTab, setSideTab] = useState<SideTab>("collections");
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [vars, setVars] = useState<Record<string, string>>({});
@@ -157,15 +151,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     kind: TreeNodeKind;
     id: string;
   } | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [historyQuery, setHistoryQuery] = useState("");
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [authCollectionId, setAuthCollectionId] = useState<string | null>(null);
   const [runnerTarget, setRunnerTarget] = useState<{
     collectionId: string;
     folderId: string | null;
   } | null>(null);
-  const [cookies, setCookies] = useState<StoredCookie[]>([]);
   const [codeSnippets, setCodeSnippets] = useState<CodeSnippet[] | null>(null);
   const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false);
@@ -329,35 +319,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   useEffect(() => {
     void reload();
   }, [reload]);
-
-  const loadHistory = useCallback(async (query: string) => {
-    setHistoryLoading(true);
-    try {
-      setHistory(await api.wsListHistory(query));
-    } catch {
-      setHistory([]);
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (sideTab !== "history") return;
-    const timer = window.setTimeout(() => void loadHistory(historyQuery), 160);
-    return () => window.clearTimeout(timer);
-  }, [sideTab, historyQuery, loadHistory]);
-
-  const loadCookies = useCallback(async () => {
-    try {
-      setCookies(await api.wsListCookies());
-    } catch {
-      setCookies([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (sideTab === "cookies") void loadCookies();
-  }, [sideTab, active?.response, loadCookies]);
 
   // 变量表随集合切换与环境变更刷新，用于未定义变量提示
   useEffect(() => {
@@ -1141,18 +1102,9 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       } else if (matchesShortcut(e, shortcuts.mock_server)) {
         e.preventDefault();
         setMockServerOpen(true);
-      } else if (matchesShortcut(e, shortcuts.show_collections)) {
-        e.preventDefault();
-        setSideTab("collections");
       } else if (matchesShortcut(e, shortcuts.show_environments)) {
         e.preventDefault();
         setEnvironmentOpen(true);
-      } else if (matchesShortcut(e, shortcuts.show_history)) {
-        e.preventDefault();
-        setSideTab("history");
-      } else if (matchesShortcut(e, shortcuts.show_cookies)) {
-        e.preventDefault();
-        setSideTab("cookies");
       } else if (matchesShortcut(e, shortcuts.shortcut_settings)) {
         e.preventDefault();
         setShortcutSettingsOpen(true);
@@ -1171,7 +1123,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       { id: "mock-server", group: "工具", label: "打开 Mock Server", run: () => setMockServerOpen(true) },
       { id: "environment", group: "工具", label: "打开环境管理", run: () => setEnvironmentOpen(true) },
       { id: "search-replace", group: "工具", label: "跨集合搜索替换", run: () => setSearchReplaceOpen(true) },
-      { id: "history", group: "视图", label: "打开请求历史", run: () => setSideTab("history") },
       { id: "shortcuts", group: "设置", label: "配置快捷键", run: () => setShortcutSettingsOpen(true) },
     ];
     commands.push(
@@ -1232,60 +1183,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     setActiveKey(tab.key);
   }, [tree.collections]);
 
-  const openHistoryEntry = useCallback(
-    async (entry: HistoryEntry) => {
-      if (entry.api_id && tree.apis.some((item) => item.id === entry.api_id)) {
-        await openApi(entry.api_id);
-        return;
-      }
-
-      const id = uid();
-      const now = Date.now();
-      const collectionId =
-        tree.collections.find((item) => item.id === entry.collection_id)?.id ??
-        tree.collections[0]?.id ??
-        "";
-      const draft: ApiItem = {
-        id: `history-${id}`,
-        collection_id: collectionId,
-        folder_id: null,
-        name: entry.name || "历史请求",
-        method: entry.request.method,
-        url: entry.request.url,
-        headers: entry.request.headers,
-        query: entry.request.query,
-        body: entry.request.body,
-        auth: entry.request.auth ?? null,
-        options: entry.request.options,
-        description: "从请求历史恢复",
-        pre_request_script: "",
-        pre_request_operations: [],
-        test_script: "",
-        java_ref: null,
-        schema: null,
-        source: null,
-        sync_state: "manual",
-        source_hash: null,
-        sort: 0,
-        created_at: now,
-        updated_at: now,
-      };
-      const tab: OpenTab = {
-        apiId: null,
-        key: `history:${id}`,
-        draft,
-        dirty: false,
-        response: null,
-        error: null,
-        loading: false,
-      };
-      setTabs((current) => [...current, tab]);
-      setActiveKey(tab.key);
-      props.onToast("历史请求已恢复为快捷请求");
-    },
-    [openApi, props, tree.apis, tree.collections],
-  );
-
   return (
     <div
       className="pc-main-body"
@@ -1314,116 +1211,40 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           </div>
 
           <div className="flex-1 min-h-0">
-            {sideTab === "collections" && (
-              <CollectionTree
-                tree={tree}
-                activeApiId={active?.apiId ?? null}
-                onOpenApi={openApi}
-                onCreateProject={onCreateProject}
-                onCreateCollection={onCreateCollection}
-                onImport={(file) => void onImportFile(file)}
-                onImportCurl={() => setCurlImportOpen(true)}
-                onQuickRequest={createQuickRequest}
-                reveal={treeReveal}
-                onCreateFolder={onCreateFolder}
-                onCreateApi={onCreateApi}
-                onRenameApi={(id) => beginRename("api", id)}
-                onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
-                onContext={onContext}
-                onMoveApi={async (id, collectionId, folderId, targetIndex) => {
-                  try {
-                    await api.wsMoveApi(id, collectionId, folderId, targetIndex);
-                    await reload();
-                  } catch (error) {
-                    props.onToast(String(error));
-                    await reload();
-                  }
-                }}
-                onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
-                  try {
-                    await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
-                    await reload();
-                  } catch (error) {
-                    props.onToast(String(error));
-                    await reload();
-                  }
-                }}
-              />
-            )}
-            {sideTab === "env" && (
-              <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#ecfdf5] text-[#0f766e]">
-                  <Globe2 size={28} />
-                </div>
-                <div className="mt-3 text-[16px] font-bold text-[#344054]">环境管理已升级为弹窗</div>
-                <p className="mt-1.5 text-[12px] leading-relaxed text-[#8a94a6]">
-                  打开 PulseCap 原创环境管理面板，统一管理变量、前置 URL 和密钥。
-                </p>
-                <button className="mt-3 h-8 rounded-[9px] bg-[#0f766e] px-4 text-[12px] font-semibold text-white hover:bg-[#0d9488]" onClick={() => setEnvironmentOpen(true)}>
-                  打开环境管理
-                </button>
-              </div>
-            )}
-            {sideTab === "history" && (
-              <HistoryPanel
-                items={history}
-                query={historyQuery}
-                loading={historyLoading}
-                onQueryChange={setHistoryQuery}
-                onRefresh={() => void loadHistory(historyQuery)}
-                onOpen={(entry) => void openHistoryEntry(entry)}
-                onResend={(entry) => {
-                  runTreeAction(async () => {
-                    const response = await api.wsSendRequest(
-                      { ...entry.request, exec_id: uid(), vars: {} },
-                      entry.collection_id,
-                      entry.api_id,
-                    );
-                    props.onToast(`重发完成：${response.status} ${response.status_text}`);
-                    await loadHistory(historyQuery);
-                  });
-                }}
-                onClear={() => {
-                  if (!window.confirm("清空全部请求历史？")) return;
-                  runTreeAction(async () => {
-                    await api.wsClearHistory();
-                    await loadHistory(historyQuery);
-                  });
-                }}
-              />
-            )}
-            {sideTab === "cookies" && (
-              <CookieJarPanel
-                cookies={cookies}
-                onSave={(cookie) => {
-                  runTreeAction(async () => {
-                    await api.wsSaveCookie(cookie);
-                    await loadCookies();
-                    props.onToast("Cookie 已保存");
-                  });
-                }}
-                onDelete={(id) => {
-                  runTreeAction(async () => {
-                    await api.wsDeleteCookie(id);
-                    await loadCookies();
-                  });
-                }}
-                onClear={() => {
-                  if (!window.confirm("清空 Cookie Jar？后续请求将不再携带当前登录态。")) return;
-                  runTreeAction(async () => {
-                    await api.wsClearCookies();
-                    await loadCookies();
-                  });
-                }}
-              />
-            )}
-          </div>
-
-          <div className="pc-studio-switcher">
-            <SideTabBtn active={sideTab === "collections"} onClick={() => setSideTab("collections")} icon={<FolderTree size={14} />} label="接口" />
-            <SideTabBtn active={environmentOpen} onClick={() => setEnvironmentOpen(true)} icon={<Globe2 size={14} />} label="环境" />
-            <SideTabBtn active={sideTab === "history"} onClick={() => setSideTab("history")} icon={<History size={14} />} label="历史" />
-            <SideTabBtn active={sideTab === "cookies"} onClick={() => setSideTab("cookies")} icon={<CookieIcon size={14} />} label="Cookie" />
+            <CollectionTree
+              tree={tree}
+              activeApiId={active?.apiId ?? null}
+              onOpenApi={openApi}
+              onCreateProject={onCreateProject}
+              onCreateCollection={onCreateCollection}
+              onImport={(file) => void onImportFile(file)}
+              onImportCurl={() => setCurlImportOpen(true)}
+              onQuickRequest={createQuickRequest}
+              reveal={treeReveal}
+              onCreateFolder={onCreateFolder}
+              onCreateApi={onCreateApi}
+              onRenameApi={(id) => beginRename("api", id)}
+              onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
+              onContext={onContext}
+              onMoveApi={async (id, collectionId, folderId, targetIndex) => {
+                try {
+                  await api.wsMoveApi(id, collectionId, folderId, targetIndex);
+                  await reload();
+                } catch (error) {
+                  props.onToast(String(error));
+                  await reload();
+                }
+              }}
+              onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
+                try {
+                  await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
+                  await reload();
+                } catch (error) {
+                  props.onToast(String(error));
+                  await reload();
+                }
+              }}
+            />
           </div>
         </aside>
 
@@ -1556,8 +1377,8 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                 <span>{activeEnvName === "无环境" ? "请选择环境" : activeEnvName}</span>
                 <ChevronDown size={18} />
               </button>
-              <button className="pc-icon-tile" onClick={() => setProtocolDialogOpen(true)} title="高级协议">
-                <Menu size={24} />
+              <button className="pc-icon-tile" onClick={() => setEnvironmentOpen(true)} title="环境管理">
+                <Globe2 size={22} />
               </button>
             </div>
           </div>
@@ -1878,7 +1699,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           onChanged={reload}
           onOpenApi={openApi}
           onReveal={(kind, id) => {
-            setSideTab("collections");
             setTreeReveal({ kind, id, version: Date.now() });
           }}
           onToast={props.onToast}
@@ -2077,23 +1897,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         />
       ) : null}
     </div>
-  );
-}
-
-function SideTabBtn(props: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-}) {
-  return (
-    <button
-      onClick={props.onClick}
-      className={`pc-studio-switch-button ${props.active ? "is-active" : ""}`}
-    >
-      {props.icon}
-      {props.label}
-    </button>
   );
 }
 

@@ -21,10 +21,7 @@ const labels: Record<WorkspaceShortcutId, string> = {
   search_replace: "跨集合搜索替换",
   protocols: "打开高级协议",
   mock_server: "打开 Mock Server",
-  show_collections: "显示集合",
-  show_environments: "显示环境",
-  show_history: "显示请求历史",
-  show_cookies: "显示 Cookie Jar",
+  show_environments: "打开环境管理",
   shortcut_settings: "打开快捷键设置",
 };
 

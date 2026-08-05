@@ -10,10 +10,7 @@ export type WorkspaceShortcutId =
   | "search_replace"
   | "protocols"
   | "mock_server"
-  | "show_collections"
   | "show_environments"
-  | "show_history"
-  | "show_cookies"
   | "shortcut_settings";
 
 export type WorkspaceShortcuts = Record<WorkspaceShortcutId, string>;
@@ -30,10 +27,7 @@ export const defaultWorkspaceShortcuts: WorkspaceShortcuts = {
   search_replace: "mod+shift+f",
   protocols: "mod+shift+p",
   mock_server: "",
-  show_collections: "",
   show_environments: "",
-  show_history: "mod+shift+h",
-  show_cookies: "",
   shortcut_settings: "",
 };
 
