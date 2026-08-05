@@ -45,12 +45,7 @@ import type {
   CodeSnippet,
   WorkspaceTree,
 } from "../../workspaceTypes";
-import {
-  METHOD_COLORS,
-  defaultRequestOptions,
-  emptyTree,
-  isDynamicVariable,
-} from "../../workspaceTypes";
+import { defaultRequestOptions, emptyTree, isDynamicVariable } from "../../workspaceTypes";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type TreeNodeKind = RenameKind;
@@ -1315,12 +1310,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                     });
                   }}
                 >
-                  <span
-                    className="text-[11px] font-bold shrink-0"
-                    style={{ color: METHOD_COLORS[t.draft.method] || "#98a2b3" }}
-                  >
-                    {t.draft.method}
-                  </span>
                   <span className="min-w-0 flex-1 truncate text-[12px] font-semibold" title={t.draft.name}>
                     {t.draft.name}
                   </span>

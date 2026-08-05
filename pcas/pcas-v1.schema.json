@@ -22,6 +22,7 @@
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
+        "java_ref": { "$ref": "#/$defs/classRef" },
         "name": { "type": "string", "minLength": 1, "maxLength": 256 },
         "description": { "type": "string", "maxLength": 16384 },
         "variables": {
@@ -102,6 +103,7 @@
         "url": { "type": "string", "minLength": 1, "maxLength": 16384 },
         "description": { "type": "string", "maxLength": 65536 },
         "query": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/query" } },
+        "headers": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/header" } },
         "body": { "type": "object" },
         "schema": { "type": "object" },
         "source": { "$ref": "#/$defs/source" }
@@ -128,6 +130,17 @@
         "value": { "type": "string", "maxLength": 65536 },
         "enabled": { "type": "boolean" },
         "required": { "type": "boolean" }
+      }
+    },
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "value": { "type": "string", "maxLength": 65536 },
+        "value_type": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 16384 }
       }
     },
     "source": {

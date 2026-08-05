@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
 import type { HeaderPair } from "../../types";
 import type {
@@ -11,12 +11,7 @@ import type {
   RequestBody,
   ScriptLibraryItem,
 } from "../../workspaceTypes";
-import {
-  HTTP_METHODS,
-  METHOD_COLORS,
-  defaultRequestOptions,
-  isDynamicVariable,
-} from "../../workspaceTypes";
+import { defaultRequestOptions, isDynamicVariable } from "../../workspaceTypes";
 import {
   wsOAuth2Acquire,
   wsOAuth2Authorize,
@@ -30,7 +25,7 @@ import {
   type InheritedOperationGroup,
 } from "./PreRequestOperationsEditor";
 
-export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "tests" | "settings";
+export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "settings";
 
 export function RequestEditor(props: {
   draft: ApiItem;
@@ -86,30 +81,7 @@ export function RequestEditor(props: {
     <div className="flex flex-col h-full min-h-0">
       {/* URL 行 */}
       <div className="flex shrink-0 items-center gap-2 border-b border-line-soft px-4 py-3">
-        <input
-          className="h-9 w-[clamp(120px,18vw,210px)] shrink-0 rounded-[9px] border border-[#dfe4ee] bg-white px-3 text-[12px] font-semibold text-[#344054] outline-none focus:border-[#0f766e]"
-          value={d.name}
-          maxLength={120}
-          placeholder="接口名称"
-          aria-label="接口名称"
-          onChange={(event) => props.onChange({ name: event.target.value })}
-        />
         <div className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-[9px] border border-[#dfe4ee] bg-[#fafbff]">
-          <select
-            className="w-[72px] shrink-0 border-0 bg-[#fff3eb] px-2 text-[12px] font-bold outline-none cursor-pointer"
-            style={{ color: METHOD_COLORS[d.method] || undefined }}
-            value={d.method}
-            onChange={(e) => props.onChange({ method: e.target.value })}
-          >
-            {HTTP_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <div className="flex w-8 shrink-0 items-center justify-center border-l border-r border-[#e9edf5] text-[#98a2b3]">
-            <span className="text-[13px]">↔</span>
-          </div>
           <input
             className="min-w-0 flex-1 bg-transparent px-3 font-mono text-[12px] text-[#344054] outline-none placeholder:text-[#98a2b3]"
             placeholder="/app/c1_v3/zhiwei/zhiwei/miniProgramQrCode"
@@ -169,7 +141,6 @@ export function RequestEditor(props: {
         <Tab active={tab === "headers"} onClick={() => setTab("headers")} label="Headers" count={counts.headers} />
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
         <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
-        <Tab active={tab === "tests"} onClick={() => setTab("tests")} label="后置操作" dot={!!d.test_script} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
       </div>
 
@@ -200,6 +171,7 @@ export function RequestEditor(props: {
 
         {tab === "body" && (
           <BodyEditor
+            key={d.id}
             body={d.body}
             requestFields={d.schema?.request_fields ?? []}
             onNotify={props.onNotify}
@@ -216,15 +188,6 @@ export function RequestEditor(props: {
             onChange={(pre_request_operations) => props.onChange({ pre_request_operations })}
             onOpenScriptLibrary={() => props.onOpenScriptLibrary?.("pre")}
             onClearLegacy={() => props.onChange({ pre_request_script: "" })}
-          />
-        )}
-
-        {tab === "tests" && (
-          <OperationEditor
-            kind="post"
-            value={d.test_script}
-            onChange={(test_script) => props.onChange({ test_script })}
-            onOpenScriptLibrary={props.onOpenScriptLibrary}
           />
         )}
 
@@ -1224,8 +1187,19 @@ function BodyEditor(props: {
   onNotify?: (message: string) => void;
 }) {
   const b = props.body;
+  const rawDraftRef = useRef({
+    contentType: b.mode === "raw" ? b.content_type : "application/json",
+    text: b.mode === "raw" ? b.text : "",
+  });
+
+  useEffect(() => {
+    if (b.mode === "raw") {
+      rawDraftRef.current = { contentType: b.content_type, text: b.text };
+    }
+  }, [b]);
+
   const setRaw = (contentType: string) => {
-    const prevText = b.mode === "raw" ? b.text : "";
+    const prevText = b.mode === "raw" ? b.text : rawDraftRef.current.text;
     const text =
       isJsonContentType(contentType) ? formatJsonBodyText(prevText, contentType) ?? prevText : prevText;
     props.onChange({
@@ -1260,12 +1234,9 @@ function BodyEditor(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [b.mode, rawContentType, rawText]);
   const bodyChoices = [
-    { key: "none", label: "none", active: b.mode === "none", run: () => props.onChange({ mode: "none" as const }) },
     { key: "multipart", label: "form-data", active: b.mode === "multipart", run: () => props.onChange({ mode: "multipart" as const, fields: [] }) },
     { key: "url", label: "x-www-form-urlencoded", active: b.mode === "url_encoded", run: () => props.onChange({ mode: "url_encoded" as const, fields: [] }) },
     { key: "json", label: "JSON", active: b.mode === "raw" && b.content_type === "application/json", run: () => setRaw("application/json") },
-    { key: "xml", label: "XML", active: b.mode === "raw" && b.content_type === "application/xml", run: () => setRaw("application/xml") },
-    { key: "text", label: "Text", active: b.mode === "raw" && b.content_type === "text/plain", run: () => setRaw("text/plain") },
     { key: "binary", label: "Binary", active: b.mode === "binary", run: () => props.onChange({ mode: "binary" as const, path: "", content_type: null }) },
   ];
   return (

@@ -83,6 +83,7 @@ export function CodeTextEditor(props: {
   ariaLabel: string;
   onBlur?: () => void;
   readOnly?: boolean;
+  lineNumbers?: boolean;
 }) {
   const extensions = props.language === "json"
     ? props.readOnly
@@ -102,6 +103,7 @@ export function CodeTextEditor(props: {
       aria-label={props.ariaLabel}
       spellCheck={false}
       basicSetup={{
+        lineNumbers: props.lineNumbers ?? true,
         foldGutter: false,
         autocompletion: false,
         rectangularSelection: false,

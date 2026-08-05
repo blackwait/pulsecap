@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  FileCheck2,
   FilePlus2,
   Filter,
   FolderKanban,
@@ -14,7 +15,6 @@ import {
   Search,
   TerminalSquare,
   Trash2,
-  Upload,
 } from "lucide-react";
 import type {
   ApiSummary,
@@ -23,7 +23,6 @@ import type {
   SyncState,
   WorkspaceTree,
 } from "../../workspaceTypes";
-import { METHOD_COLORS } from "../../workspaceTypes";
 
 /** 同步状态的视觉标记：让源码已变动/已删除的接口一眼可见 */
 const SYNC_BADGE: Record<SyncState, { dot: string; title: string } | null> = {
@@ -103,7 +102,6 @@ export function CollectionTree(props: {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<DragNode | null>(null);
   const [hint, setHint] = useState<string | null>(null);
-  const importInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!props.reveal) return;
@@ -148,7 +146,8 @@ export function CollectionTree(props: {
               !q ||
               a.name.toLowerCase().includes(q) ||
               a.url.toLowerCase().includes(q) ||
-              a.method.toLowerCase().includes(q);
+              a.method.toLowerCase().includes(q) ||
+              (a.cases ?? []).some((item) => item.name.toLowerCase().includes(q));
             return keywordMatched &&
               (methodFilter === "ALL" || a.method === methodFilter) &&
               (syncFilter === "all" || a.sync_state === syncFilter);
@@ -291,15 +290,6 @@ export function CollectionTree(props: {
           >
             <Filter size={16} strokeWidth={1.8} />
           </button>
-          <button
-            type="button"
-            className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-none border border-[#0f766e] bg-[#0f766e] px-2.5 text-[12px] font-medium leading-none text-white hover:bg-[#0d9488]"
-            onClick={props.onCreateProject}
-            title="新建项目"
-          >
-            <Plus size={14} strokeWidth={2.2} className="shrink-0" />
-            <span className="whitespace-nowrap">新建项目</span>
-          </button>
         </div>
         {showFilters ? (
           <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -328,42 +318,25 @@ export function CollectionTree(props: {
             </select>
           </div>
         ) : null}
-        <div className="mt-2 grid grid-cols-3 gap-1">
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            className="inline-flex h-7 min-w-0 items-center justify-center rounded-none border border-[#d8dded] bg-white px-1 text-[11px] font-medium leading-none tracking-tight text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e]"
-            onClick={() => props.onCreateCollection(null)}
-            title="新建集合"
+            className="inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-none border border-[#0f766e] bg-[#0f766e] px-2 text-[11px] font-semibold leading-none text-white hover:bg-[#0d9488]"
+            onClick={props.onCreateProject}
+            title="新建项目"
           >
-            <span className="whitespace-nowrap">新建集合</span>
+            <Plus size={14} strokeWidth={2.2} className="shrink-0" />
+            <span className="whitespace-nowrap">新建项目</span>
           </button>
           <button
             type="button"
-            className="inline-flex h-7 min-w-0 items-center justify-center rounded-none border border-[#d8dded] bg-white px-1 text-[11px] font-medium leading-none tracking-tight text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e]"
-            onClick={() => importInput.current?.click()}
-            title="导入"
-          >
-            <span className="whitespace-nowrap">导入</span>
-          </button>
-          <button
-            type="button"
-            className="inline-flex h-7 min-w-0 items-center justify-center rounded-none border border-[#d8dded] bg-white px-1 text-[11px] font-medium leading-none tracking-tight text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+            className="inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-none border border-[#d8dded] bg-white px-2 text-[11px] font-semibold leading-none text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e]"
             onClick={props.onImportCurl}
             title="导入 cURL"
           >
-            <span className="whitespace-nowrap">导入cURL</span>
+            <TerminalSquare size={14} strokeWidth={2} className="shrink-0" />
+            <span className="whitespace-nowrap">导入 cURL</span>
           </button>
-          <input
-            ref={importInput}
-            className="hidden"
-            type="file"
-            accept=".json,.yaml,.yml,.har,.txt,.curl,application/json,text/yaml,text/plain"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) props.onImport(file);
-            }}
-          />
         </div>
       </div>
 
@@ -526,8 +499,6 @@ function CollectionNode(props: {
     .filter((a) => a.collection_id === c.id && !a.folder_id)
     .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
 
-  const total = props.tree.apis.filter((a) => a.collection_id === c.id).length;
-
   return (
     <div>
       <div
@@ -544,7 +515,6 @@ function CollectionNode(props: {
         <span className="text-[13px] font-medium truncate flex-1 text-[#4f5b6f]" title={c.name}>
           {c.name}
         </span>
-        <span className="text-[11px] text-ink-faint tabular-nums shrink-0">{total}</span>
         <NodeActions
           onFolder={(e) => {
             e.stopPropagation();
@@ -591,6 +561,9 @@ function CollectionNode(props: {
                 api={a}
                 depth={1}
                 active={props.activeApiId === a.id}
+                collapsed={props.collapsed}
+                forceExpand={props.forceExpand}
+                onToggle={props.onToggle}
                 onOpen={props.onOpenApi}
                 onCreate={() => props.onCreateApi(c.id, null)}
                 onRename={props.onRenameApi}
@@ -705,6 +678,9 @@ function FolderNode(props: {
               api={a}
               depth={props.depth + 1}
               active={props.activeApiId === a.id}
+              collapsed={props.collapsed}
+              forceExpand={props.forceExpand}
+              onToggle={props.onToggle}
               onOpen={props.onOpenApi}
               onCreate={() => props.onCreateApi(f.collection_id, f.id)}
               onRename={props.onRenameApi}
@@ -723,6 +699,9 @@ function ApiNode(props: {
   api: ApiSummary;
   depth: number;
   active: boolean;
+  collapsed: Set<string>;
+  forceExpand: boolean;
+  onToggle: (id: string) => void;
   onOpen: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string) => void;
@@ -732,81 +711,73 @@ function ApiNode(props: {
 }) {
   const a = props.api;
   const badge = SYNC_BADGE[a.sync_state];
+  const cases = a.cases ?? [];
+  const casesOpen = props.forceExpand || !props.collapsed.has(`api:${a.id}`);
   return (
-    <div
-      className={`group flex h-[30px] items-center gap-1.5 cursor-pointer select-none ${dropClass(
-        props.dnd.hint,
-        `api:${a.id}`,
-      )} ${
-        props.active ? "bg-[#ccfbf1] text-[#0f766e]" : "hover:bg-[#f0fdfa]"
-      }`}
-      style={{ paddingLeft: 16 + props.depth * 16 + 18, paddingRight: 16 }}
-      onClick={() => props.onOpen(a.id)}
-      onContextMenu={(e) => props.onContext("api", a.id, e)}
-      draggable
-      onDragStart={(e) => props.dnd.start({ kind: "api", id: a.id }, e)}
-      onDragEnd={props.dnd.end}
-      onDragOver={(e) => props.dnd.overApi(a, e)}
-      onDrop={(e) => props.dnd.dropApi(a, e)}
-      title={a.url}
-    >
-      <span
-        className="w-[44px] shrink-0 text-right text-[12px] font-bold tabular-nums"
-        style={{ color: METHOD_COLORS[a.method] || "#a0a0a0" }}
+    <div>
+      <div
+        className={`group flex h-[30px] items-center gap-1.5 cursor-pointer select-none ${dropClass(
+          props.dnd.hint,
+          `api:${a.id}`,
+        )} ${
+          props.active ? "bg-[#ccfbf1] text-[#0f766e]" : "hover:bg-[#f0fdfa]"
+        }`}
+        style={{ paddingLeft: 16 + props.depth * 16, paddingRight: 16 }}
+        onClick={() => props.onOpen(a.id)}
+        onContextMenu={(e) => props.onContext("api", a.id, e)}
+        draggable
+        onDragStart={(e) => props.dnd.start({ kind: "api", id: a.id }, e)}
+        onDragEnd={props.dnd.end}
+        onDragOver={(e) => props.dnd.overApi(a, e)}
+        onDrop={(e) => props.dnd.dropApi(a, e)}
+        title={a.url}
       >
-        {a.method}
-      </span>
-      <span className="flex-1 truncate text-[13px]">{a.name}</span>
-      {badge && (
         <span
-          className="w-1.5 h-1.5 rounded-full shrink-0"
-          style={{ background: badge.dot }}
-          title={badge.title}
-        />
-      )}
-      {a.has_java_ref && !badge && (
-        <span
-          className="text-[8px] text-ink-dim shrink-0 font-mono"
-          title="由 IDEA 插件同步"
+          className={`flex h-5 w-3 shrink-0 items-center justify-center text-ink-faint ${cases.length ? "" : "invisible"}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onToggle(`api:${a.id}`);
+          }}
         >
-          J
+          {casesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </span>
-      )}
-      <span className="hidden shrink-0 items-center gap-1.5 group-hover:flex">
+        <span className="flex-1 truncate text-[13px]">{a.name}</span>
+        {badge && (
+          <span
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ background: badge.dot }}
+            title={badge.title}
+          />
+        )}
+        {a.has_java_ref && !badge && (
+          <span className="text-[8px] text-ink-dim shrink-0 font-mono" title="由 IDEA 插件同步">J</span>
+        )}
+        <span className="hidden shrink-0 items-center gap-1.5 group-hover:flex">
+          <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e]" title="新建同级接口" onClick={(event) => { event.stopPropagation(); props.onCreate(); }}>
+            <FilePlus2 size={14} strokeWidth={1.9} />
+          </button>
+          <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e]" title="重命名接口" onClick={(event) => { event.stopPropagation(); props.onRename(a.id); }}>
+            <Pencil size={14} strokeWidth={1.9} />
+          </button>
+          <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-rose-50 hover:text-rose-500" title="删除接口" onClick={(event) => { event.stopPropagation(); props.onDelete(a.id); }}>
+            <Trash2 size={14} strokeWidth={1.9} />
+          </button>
+        </span>
+      </div>
+      {casesOpen && cases.map((item) => (
         <button
+          key={item.id}
           type="button"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e]"
-          title="新建同级接口"
-          onClick={(event) => {
-            event.stopPropagation();
-            props.onCreate();
-          }}
+          className="flex h-7 w-full items-center gap-2 text-left text-[12px] text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+          style={{ paddingLeft: 16 + props.depth * 16 + 28, paddingRight: 16 }}
+          onClick={() => props.onOpen(a.id)}
+          title={`用例：${item.name}`}
         >
-          <FilePlus2 size={14} strokeWidth={1.9} />
+          <FileCheck2 size={13} className="shrink-0 text-[#0f766e]" />
+          <span className="min-w-0 flex-1 truncate">{item.name}</span>
+          <span className="shrink-0 font-mono text-[10px] text-[#98a2b3]">{item.status}</span>
         </button>
-        <button
-          type="button"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-[#e6fffa] hover:text-[#0f766e]"
-          title="重命名接口"
-          onClick={(event) => {
-            event.stopPropagation();
-            props.onRename(a.id);
-          }}
-        >
-          <Pencil size={14} strokeWidth={1.9} />
-        </button>
-        <button
-          type="button"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-none text-[#8a94a6] hover:bg-rose-50 hover:text-rose-500"
-          title="删除接口"
-          onClick={(event) => {
-            event.stopPropagation();
-            props.onDelete(a.id);
-          }}
-        >
-          <Trash2 size={14} strokeWidth={1.9} />
-        </button>
-      </span>
+      ))}
     </div>
   );
 }

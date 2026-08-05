@@ -2,6 +2,8 @@ package com.pulsecap.intellij.parser
 
 import com.intellij.psi.*
 import com.intellij.psi.util.TypeConversionUtil
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 internal object PsiSupport {
     fun PsiModifierListOwner.annotation(vararg qualifiedNames: String): PsiAnnotation? =
@@ -51,6 +53,15 @@ internal object PsiSupport {
         return "$owner#${method.name}($parameters)"
     }
 
+    fun routeJavaRef(method: PsiMethod, httpMethod: String, path: String): String {
+        val base = javaRef(method)
+        val marker = MessageDigest.getInstance("SHA-256")
+            .digest("$httpMethod $path".toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) }
+            .take(12)
+        return base.replace("#${method.name}(", "#${method.name}\$$marker(")
+    }
+
     fun docText(owner: PsiDocCommentOwner): String {
         val elements = owner.docComment?.descriptionElements ?: return ""
         return elements.joinToString(" ") { it.text }
@@ -60,9 +71,8 @@ internal object PsiSupport {
     }
 
     fun docFirstLine(owner: PsiDocCommentOwner): String = docText(owner)
-        .lineSequence()
+        .split(Regex("[。.!！？?]"), limit = 2)
         .firstOrNull()
-        ?.substringBefore('.')
         ?.trim()
         .orEmpty()
 

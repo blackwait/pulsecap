@@ -344,7 +344,7 @@ function sniffImageMimeFromB64(b64?: string | null): string | null {
 
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
-  const [mode, setMode] = useState<"json" | "raw" | "preview" | "visualize">("json");
+  const [mode, setMode] = useState<"json" | "raw">("json");
 
   const contentType =
     r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
@@ -364,9 +364,9 @@ function BodyView(props: { response: ResponseResult }) {
   const [editorText, setEditorText] = useState(() => prettyText);
 
   useEffect(() => {
-    setMode(isImage ? "preview" : "json");
+    setMode("json");
     setEditorText(prettyText);
-  }, [r.exec_id, prettyText, isImage]);
+  }, [r.exec_id, prettyText]);
 
   const imgSrc = isImage && r.body_b64 && imageMime
     ? `data:${imageMime};base64,${r.body_b64}`
@@ -497,28 +497,21 @@ function BodyView(props: { response: ResponseResult }) {
         >
           Raw
         </button>
-        <button className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "preview" ? "bg-[#f3f5f9] text-[#344054]" : "text-[#667085] hover:bg-[#f3f5f9]"}`} onClick={() => setMode("preview")}>Preview</button>
-        <button className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "visualize" ? "bg-[#f3f5f9] text-[#344054]" : "text-[#667085] hover:bg-[#f3f5f9]"}`} onClick={() => setMode("visualize")}>Visualize</button>
-        <span className="ml-2 text-[12px] font-semibold text-[#667085]">{isJson ? "JSON" : contentType || "Text"}</span>
-        <span className="text-[12px] font-semibold text-[#98a2b3]">UTF-8</span>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden font-mono text-[12px] leading-relaxed">
-        {mode === "preview" && contentType.includes("html") ? <iframe title="响应预览" className="h-full min-h-[240px] w-full border-0 bg-white" sandbox="" srcDoc={editorText} /> : null}
-        {mode === "visualize" && isJson ? <JsonVisualize text={editorText} /> : null}
-        {(mode !== "visualize" || !isJson) && (mode !== "preview" || !contentType.includes("html")) ? (
-          <CodeTextEditor
-            ariaLabel="响应正文编辑器"
-            language={isJson ? "json" : "text"}
-            value={editorText}
-            onChange={setEditorText}
-            readOnly
-            onBlur={() => {
-              if (!isJson) return;
-              const formatted = tryFormatJson(editorText);
-              if (formatted && formatted !== editorText) setEditorText(formatted);
-            }}
-          />
-        ) : null}
+        <CodeTextEditor
+          ariaLabel="响应正文编辑器"
+          language={isJson ? "json" : "text"}
+          value={editorText}
+          onChange={setEditorText}
+          readOnly
+          lineNumbers={false}
+          onBlur={() => {
+            if (!isJson) return;
+            const formatted = tryFormatJson(editorText);
+            if (formatted && formatted !== editorText) setEditorText(formatted);
+          }}
+        />
       </div>
     </div>
   );

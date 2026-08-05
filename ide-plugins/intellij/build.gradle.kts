@@ -15,7 +15,12 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        intellijIdeaCommunity("2024.3.5")
+        val localIdeaPath = providers.gradleProperty("localIdeaPath").orNull
+        if (localIdeaPath.isNullOrBlank()) {
+            intellijIdeaCommunity("2024.3.5")
+        } else {
+            local(localIdeaPath)
+        }
         bundledPlugin("com.intellij.java")
     }
 }
@@ -32,6 +37,7 @@ intellijPlatform {
 
         ideaVersion {
             sinceBuild = "243"
+            untilBuild = "999.*"
         }
     }
 }

@@ -79,6 +79,134 @@ CREATE INDEX IF NOT EXISTS idx_workspace_cookies_domain
     ON workspace_cookies(domain, path, name);
 "#;
 
+const DEFAULT_ENVIRONMENTS_SEED_KEY: &str = "default_environments_v1_seeded";
+const DEFAULT_GLOBAL_PARAMETERS_SEED_KEY: &str = "default_global_parameters_v1_seeded";
+const DEFAULT_SIGNATURE_SCRIPT_SEED_KEY: &str = "default_signature_script_v1_seeded";
+const DEFAULT_SIGNATURE_SCRIPT_NAME: &str = "签名计算";
+const DEFAULT_ENVIRONMENTS: &[(&str, &str, &str)] = &[
+    (
+        "builtin-env-c-external-dev",
+        "C端-外网-DEV",
+        "https://yupao-develop.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-fat",
+        "C端-内网-FAT",
+        "http://yupao-test-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-fat",
+        "C端-外网-FAT",
+        "https://yupao-test.yupaowang.com",
+    ),
+    ("builtin-env-local", "本地", "127.0.0.1:8080"),
+    (
+        "builtin-env-c-internal-dev",
+        "C端-内网-DEV",
+        "http://yupao-develop-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-uat",
+        "C端-外网-UAT",
+        "https://yupao-master.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-prod",
+        "C端-内网-PROD",
+        "http://yupao-prod-intranet.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-external-prod",
+        "C端-外网-PROD",
+        "https://yupao-prod.yupaowang.com",
+    ),
+    (
+        "builtin-env-c-internal-uat",
+        "C端-内网-UAT",
+        "http://yupao-master-intranet.yupaowang.com",
+    ),
+];
+const DEFAULT_GLOBAL_PARAMETERS: &[(&str, &str, bool, bool)] = &[
+    ("packagename", "io.dcloud.H576E6CC7", true, false),
+    ("runtime", "ANDROID", true, false),
+    ("packageversion", "9.34.0", true, false),
+    ("business", "YPZP", true, false),
+    ("Content-Type", "application/json", true, false),
+    ("Cookie", "", true, false),
+    (
+        "token",
+        "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjE4OTczODYsImV4cCI6MTc3MjI2NTM4NiwiZGF0YSI6eyJzaW5nbGUiOiJNTVFaNDZWU1JNTTVSWFRQIiwidWlkIjoyNTQyOTMyNSwiYnVzaW5lc3MiOiIxIiwic3lzdGVtX3R5cGUiOiJhbmRyb2lkIiwibWluaV90b2tlbiI6Ik1NUVo0NlZTUk1NNVJYVFAiLCJpZCI6MjU0MjkzMjUsInV1aWQiOjI1NDI5MzI1fSwidG9rZW4iOnsicmVnUnQiOiJhbmRyb2lkIiwidGVuYW50S2V5IjoiWVBaUCIsInRlbmFudElkIjoyNTQyOTMyNSwicGFja2FnZU5hbWUiOiJpby5kY2xvdWQuSDU3NkU2Q0M3IiwidXNlcklkIjoyNTQyOTMyNSwidG9rZW4iOiJNTVFaNDZWU1JNTTVSWFRQIn19.aeYWTVnBlCgyuF0QFsIxTvu-tPAm3iHQD10cTrjK0AM",
+        true,
+        true,
+    ),
+];
+const DEFAULT_SIGNATURE_SCRIPT: &str = r#"const CryptoJS = require("crypto-js");
+
+function stringifyObj(value) {
+    if (value === null) return value;
+    if (Array.isArray(value)) {
+        const list = [...value].sort().reduce((result, item) => {
+            result.push(typeof item === "object" ? sortObj(item) : item);
+            return result;
+        }, []);
+        return JSON.stringify(list);
+    }
+    if (typeof value === "object") {
+        return Object.keys(value)
+            .sort()
+            .reduce((result, key) => {
+                const item = value[key];
+                return result + (typeof item === "object"
+                    ? `${key}=${JSON.stringify(sortObj(item))}&`
+                    : `${key}=${item}&`);
+            }, "");
+    }
+    return String(value);
+}
+
+function sortObj(value) {
+    if (value === null) return value;
+    if (Array.isArray(value)) {
+        return [...value].sort().map(item => typeof item === "object" ? sortObj(item) : item);
+    }
+    if (typeof value === "object") {
+        return Object.keys(value)
+            .sort()
+            .reduce((result, key) => {
+                result[key] = typeof value[key] === "object" ? sortObj(value[key]) : value[key];
+                return result;
+            }, {});
+    }
+    return value;
+}
+
+function getParameter() {
+    if (pm.request.method === "GET") {
+        return pm.request.url.query.reduce((result, item) => {
+            result[item.key] = item.value;
+            return result;
+        }, {});
+    }
+    if (pm.request.method === "POST") {
+        return JSON.parse(pm.request.body.raw || "{}");
+    }
+    return null;
+}
+
+const SECRET = "8k&^$Hsk1?kkcj12^99K1ia";
+const timestamp = Date.now();
+const nonce = Math.round(Math.random() * 1000);
+const parameter = getParameter();
+const signSource = parameter && Object.keys(parameter).length > 0
+    ? { ...parameter, timestamp, nonce }
+    : { timestamp, nonce };
+const sign = CryptoJS.SHA256(stringifyObj(signSource) + SECRET).toString();
+
+pm.request.headers.upsert({ key: "timestamp", value: String(timestamp) });
+pm.request.headers.upsert({ key: "sign", value: sign });
+pm.request.headers.upsert({ key: "nonce", value: String(nonce) });
+"#;
+
 pub struct WorkspaceStore {
     inner: RwLock<WorkspaceData>,
     db: Mutex<Connection>,
@@ -108,6 +236,10 @@ impl WorkspaceStore {
             }
             backup_legacy_json(&legacy_json_path)?;
         }
+
+        seed_default_environments(&mut conn)?;
+        seed_default_global_parameters(&mut conn)?;
+        seed_default_signature_scripts(&mut conn)?;
 
         let data = load_snapshot(&conn)?;
         Ok(Self {
@@ -412,7 +544,18 @@ impl WorkspaceStore {
         }
         let project = WorkspaceProject::new(name.to_string());
         g.projects.push(project.clone());
-        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        let sort = g
+            .scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == Some(project.id.as_str()))
+            .count() as i32;
+        g.scripts
+            .push(default_signature_script(project.id.clone(), sort));
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        set_meta(&tx, "projects", &g.projects)?;
+        set_meta(&tx, "scripts", &g.scripts)?;
+        tx.commit()?;
         Ok(project)
     }
 
@@ -1352,11 +1495,14 @@ impl WorkspaceStore {
             .collect();
 
         let (collection_id, applied, open_api_id) = self.with_data_mut(|data| {
-            let collection_index = data.collections.iter().position(|collection| {
-                same_project_root(collection.project_root.as_deref(), &document.project.root)
-            });
+            let collection_index = data
+                .collections
+                .iter()
+                .position(|collection| collection_matches_document(collection, document));
             let collection_id = if let Some(index) = collection_index {
                 let collection = &mut data.collections[index];
+                collection.name = document.collection.name.clone();
+                collection.java_ref = document.collection.java_ref.clone();
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.description = document.collection.description.clone();
@@ -1371,6 +1517,7 @@ impl WorkspaceStore {
             } else {
                 let mut collection = Collection::new(document.collection.name.clone());
                 collection.description = document.collection.description.clone();
+                collection.java_ref = document.collection.java_ref.clone();
                 collection.project_root = Some(document.project.root.clone());
                 collection.vcs_branch = document.project.vcs_branch.clone();
                 collection.variables = document.collection.variables.clone();
@@ -1513,7 +1660,7 @@ impl WorkspaceStore {
                         name: source.name.clone(),
                         method: source.method.clone(),
                         url: source.url.clone(),
-                        headers: Vec::new(),
+                        headers: source.headers.clone(),
                         query,
                         body: source.body.clone(),
                         auth: None,
@@ -1583,10 +1730,117 @@ impl WorkspaceStore {
     }
 }
 
+fn seed_default_environments(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_ENVIRONMENTS_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let existing: Vec<Environment> = load_payloads(
+        conn,
+        "SELECT payload FROM workspace_environments ORDER BY rowid",
+    )?;
+    let existing_names: HashSet<&str> = existing.iter().map(|env| env.name.as_str()).collect();
+    let tx = conn.transaction()?;
+    for (id, name, base_url) in DEFAULT_ENVIRONMENTS {
+        if existing_names.contains(name) {
+            continue;
+        }
+        let environment = Environment {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            variables: vec![EnvVar {
+                name: "baseUrl".into(),
+                value: (*base_url).to_string(),
+                ..EnvVar::default()
+            }],
+            collection_id: None,
+        };
+        upsert_environment(&tx, &environment)?;
+    }
+    set_meta(&tx, DEFAULT_ENVIRONMENTS_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn seed_default_global_parameters(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_GLOBAL_PARAMETERS_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let mut globals: Vec<EnvVar> = load_meta(conn, "globals")?.unwrap_or_default();
+    for (name, value, enabled, secret) in DEFAULT_GLOBAL_PARAMETERS {
+        if globals
+            .iter()
+            .any(|item| item.kind == "header" && item.name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        globals.push(EnvVar {
+            name: (*name).to_string(),
+            value: (*value).to_string(),
+            enabled: *enabled,
+            secret: *secret,
+            kind: "header".into(),
+            ..EnvVar::default()
+        });
+    }
+
+    let tx = conn.transaction()?;
+    set_meta(&tx, "globals", &globals)?;
+    set_meta(&tx, DEFAULT_GLOBAL_PARAMETERS_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn seed_default_signature_scripts(conn: &mut Connection) -> anyhow::Result<()> {
+    if load_meta(conn, DEFAULT_SIGNATURE_SCRIPT_SEED_KEY)?.unwrap_or(false) {
+        return Ok(());
+    }
+
+    let projects: Vec<WorkspaceProject> = load_meta(conn, "projects")?.unwrap_or_default();
+    let mut scripts: Vec<ScriptLibraryItem> = load_meta(conn, "scripts")?.unwrap_or_default();
+    for project in projects {
+        if scripts.iter().any(|item| {
+            item.project_id.as_deref() == Some(project.id.as_str())
+                && item.name == DEFAULT_SIGNATURE_SCRIPT_NAME
+        }) {
+            continue;
+        }
+        let sort = scripts
+            .iter()
+            .filter(|item| item.project_id.as_deref() == Some(project.id.as_str()))
+            .count() as i32;
+        scripts.push(default_signature_script(project.id, sort));
+    }
+
+    let tx = conn.transaction()?;
+    set_meta(&tx, "scripts", &scripts)?;
+    set_meta(&tx, DEFAULT_SIGNATURE_SCRIPT_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn default_signature_script(project_id: String, sort: i32) -> ScriptLibraryItem {
+    let timestamp = now_ms();
+    ScriptLibraryItem {
+        id: uid(),
+        project_id: Some(project_id),
+        name: DEFAULT_SIGNATURE_SCRIPT_NAME.into(),
+        description: "按请求参数、时间戳和随机数计算 SHA-256 签名".into(),
+        kind: "pre".into(),
+        code: DEFAULT_SIGNATURE_SCRIPT.into(),
+        enabled: true,
+        sort,
+        created_at: timestamp,
+        updated_at: timestamp,
+    }
+}
+
 fn preview_pcas_data(data: &WorkspaceData, document: &PcasDocument) -> PcasDiffSummary {
-    let collection = data.collections.iter().find(|collection| {
-        same_project_root(collection.project_root.as_deref(), &document.project.root)
-    });
+    let collection = data
+        .collections
+        .iter()
+        .find(|collection| collection_matches_document(collection, document));
     let mut summary = PcasDiffSummary {
         collection_id: collection.map(|collection| collection.id.clone()),
         ..PcasDiffSummary::default()
@@ -1660,6 +1914,7 @@ fn merge_pcas_api(api: &mut ApiItem, source: &PcasApi, folder_id: Option<String>
     api.url = source.url.clone();
     api.folder_id = folder_id;
     api.description = source.description.clone();
+    api.headers = merge_headers(&api.headers, &source.headers);
     api.query = merge_query_params(&api.query, &source.query);
     api.body = merge_request_body(&api.body, &source.body);
     api.schema = Some(merge_api_schema(api.schema.as_ref(), &source.schema));
@@ -1696,6 +1951,35 @@ fn merge_query_params(
         item.sync_state = Some(SourceFieldState::Removed);
         merged.push(item);
     }
+    merged
+}
+
+fn merge_headers(
+    existing: &[crate::store::HeaderPair],
+    incoming: &[crate::store::HeaderPair],
+) -> Vec<crate::store::HeaderPair> {
+    let incoming_names: HashSet<&str> = incoming.iter().map(|item| item.name.as_str()).collect();
+    let mut merged = Vec::with_capacity(existing.len().max(incoming.len()));
+    for source in incoming {
+        let mut item = source.clone();
+        if let Some(current) = existing
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(&source.name))
+        {
+            item.value = current.value.clone();
+        }
+        merged.push(item);
+    }
+    merged.extend(
+        existing
+            .iter()
+            .filter(|item| {
+                !incoming_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(item.name.as_str()))
+            })
+            .cloned(),
+    );
     merged
 }
 
@@ -1844,6 +2128,11 @@ fn same_project_root(existing: Option<&str>, incoming: &str) -> bool {
     existing.is_some_and(|existing| {
         normalize_project_root(existing) == normalize_project_root(incoming)
     })
+}
+
+fn collection_matches_document(collection: &Collection, document: &PcasDocument) -> bool {
+    same_project_root(collection.project_root.as_deref(), &document.project.root)
+        && collection.java_ref.as_deref() == document.collection.java_ref.as_deref()
 }
 
 fn normalize_project_root(value: &str) -> String {

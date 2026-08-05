@@ -274,7 +274,14 @@ export interface ApiSummary {
   url: string;
   sync_state: SyncState;
   has_java_ref: boolean;
+  cases: ApiCaseSummary[];
   sort: number;
+}
+
+export interface ApiCaseSummary {
+  id: string;
+  name: string;
+  status: number;
 }
 
 export interface ProtocolMessage {
@@ -408,6 +415,7 @@ export interface Collection {
   project_id?: string | null;
   name: string;
   description: string;
+  java_ref?: string | null;
   project_root?: string | null;
   vcs_branch?: string | null;
   auth?: AuthSpec | null;
@@ -591,6 +599,7 @@ export interface PcasDocument {
   pcas_version: "1.0";
   project: { name: string; root: string; vcs_branch?: string | null };
   collection: {
+    java_ref?: string | null;
     name: string;
     description?: string;
     variables?: Record<string, string>;
@@ -618,6 +627,7 @@ export interface PcasDocument {
     url: string;
     description?: string;
     query: QueryParam[];
+    headers?: HeaderPair[];
     body: RequestBody;
     schema: ApiSchema;
     source: SourceRef;
