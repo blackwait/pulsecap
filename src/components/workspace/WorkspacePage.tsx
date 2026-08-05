@@ -176,7 +176,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [curlImportBusy, setCurlImportBusy] = useState(false);
   const [studioMode, setStudioMode] = useState<"编排" | "发送" | "校验" | "Mock Lab">("发送");
   const [editorFocus, setEditorFocus] = useState<{ tab: EditorTab; version: number } | null>(null);
-  const [runValidation, setRunValidation] = useState(true);
   const [scriptLibraryOpen, setScriptLibraryOpen] = useState(false);
   const [scriptApplyContext, setScriptApplyContext] = useState<{
     scope: "draft" | "scope_editor";
@@ -1019,7 +1018,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           spec,
           d.collection_id || null,
           tab.apiId,
-          runValidation,
+          true,
           d.pre_request_script,
           d.test_script,
           d.pre_request_operations,
@@ -1040,7 +1039,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         });
       }
     },
-    [patchTab, runValidation, vars],
+    [patchTab, vars],
   );
 
   const onCancel = useCallback(
@@ -1444,11 +1443,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   dirty={active.dirty}
                   loading={!!active.loading}
                   vars={vars}
-                  collectionAuth={
-                    tree.collections.find(
-                      (collection) => collection.id === active.draft.collection_id,
-                    )?.auth ?? null
-                  }
                   onChange={(patch) =>
                     patchTab(active.key, {
                       draft: { ...active.draft, ...patch },
@@ -1530,19 +1524,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                 className="pc-response-dock"
                 style={{ flexGrow: responseRatio, flexBasis: 0 }}
               >
-                <div className="pc-response-head">
-                  <span>响应控制台</span>
-                  <div className="pc-response-meta">
-                    <span>校验</span>
-                    <button
-                      className={`relative inline-flex h-7 w-12 items-center rounded-full ${runValidation ? "bg-[#0f766e]" : "bg-[#98a2b3]"}`}
-                      aria-pressed={runValidation}
-                      title={runValidation ? "发送时执行后置校验" : "发送时跳过后置校验"}
-                      onClick={() => setRunValidation((value) => !value)}
-                    ><span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${runValidation ? "translate-x-6" : "translate-x-1"}`} /></button>
-                    <span>{active.response ? `HTTP ${active.response.status}` : "Standby"}</span>
-                  </div>
-                </div>
                 <div className="min-h-0 flex-1">
                   <ResponsePanel
                     response={active.response ?? null}

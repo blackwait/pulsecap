@@ -3,7 +3,6 @@ import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, 
 import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
-  ApiExample,
   AuthSpec,
   BodyMode,
   FormField,
@@ -32,7 +31,7 @@ import {
   type InheritedOperationGroup,
 } from "./PreRequestOperationsEditor";
 
-export type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
+export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "tests" | "settings";
 
 const RAW_TYPES: { label: string; ct: string }[] = [
   { label: "JSON", ct: "application/json" },
@@ -57,7 +56,6 @@ export function RequestEditor(props: {
   loading: boolean;
   /** 当前生效变量表，用于提示未定义的 {{var}} */
   vars: Record<string, string>;
-  collectionAuth: AuthSpec | null;
   onChange: (patch: Partial<ApiItem>) => void;
   onSend: () => void;
   onCancel: () => void;
@@ -188,8 +186,6 @@ export function RequestEditor(props: {
         <Tab active={tab === "body"} onClick={() => setTab("body")} label="Body" dot={counts.body > 0} />
         <Tab active={tab === "headers"} onClick={() => setTab("headers")} label="Headers" count={counts.headers} />
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
-        <Tab active={tab === "auth"} onClick={() => setTab("auth")} label="Auth" dot={!!d.auth && d.auth.type !== "none"} />
-        <Tab active={tab === "examples"} onClick={() => setTab("examples")} label="Examples" count={d.schema?.examples?.length ?? 0} />
         <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
         <Tab active={tab === "tests"} onClick={() => setTab("tests")} label="后置操作" dot={!!d.test_script} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
@@ -220,15 +216,6 @@ export function RequestEditor(props: {
           />
         )}
 
-        {tab === "auth" && (
-          <AuthEditor
-            auth={d.auth ?? null}
-            allowInherit
-            inheritedAuth={props.collectionAuth}
-            onChange={(auth) => props.onChange({ auth })}
-          />
-        )}
-
         {tab === "body" && (
           <BodyEditor
             body={d.body}
@@ -244,24 +231,6 @@ export function RequestEditor(props: {
                   request_example: d.body.mode === "raw" ? d.body.text : null,
                   response_example: d.schema?.response_example ?? null,
                   examples: d.schema?.examples ?? [],
-                },
-              })
-            }
-          />
-        )}
-
-        {tab === "examples" && (
-          <ExampleEditor
-            examples={d.schema?.examples ?? []}
-            fallbackBody={d.schema?.response_example ?? ""}
-            onChange={(examples) =>
-              props.onChange({
-                schema: {
-                  request_fields: d.schema?.request_fields ?? [],
-                  response_fields: d.schema?.response_fields ?? [],
-                  request_example: d.schema?.request_example ?? null,
-                  response_example: d.schema?.response_example ?? null,
-                  examples,
                 },
               })
             }
@@ -1919,47 +1888,6 @@ function SettingsEditor(props: {
           onChange={(e) => props.onChange({ description: e.target.value })}
         />
       </Field>
-    </div>
-  );
-}
-
-function ExampleEditor(props: {
-  examples: ApiExample[];
-  fallbackBody: string;
-  onChange: (examples: ApiExample[]) => void;
-}) {
-  const update = (index: number, patch: Partial<ApiExample>) =>
-    props.onChange(props.examples.map((example, itemIndex) => itemIndex === index ? { ...example, ...patch } : example));
-  return (
-    <div className="p-2.5 space-y-2">
-      {props.examples.map((example, index) => (
-        <div key={example.id} className="border border-line-soft bg-black/[0.04] p-2">
-          <div className="grid grid-cols-[22px_1fr_90px_26px] items-center gap-2">
-            <input type="checkbox" checked={example.enabled} onChange={(event) => update(index, { enabled: event.target.checked })} />
-            <input className="pc-input !h-7 !text-[11px]" value={example.name} onChange={(event) => update(index, { name: event.target.value })} placeholder="Example 名称" />
-            <input className="pc-input !h-7 !text-[11px]" type="number" min={100} max={599} value={example.status} onChange={(event) => update(index, { status: Number(event.target.value) || 200 })} />
-            <button className="pc-btn-icon !h-6 !w-6" title="删除 Example" onClick={() => props.onChange(props.examples.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={11} /></button>
-          </div>
-          <div className="mt-2 space-y-1">
-            <div className="text-[10px] text-ink-faint">响应 Headers</div>
-            {example.headers.map((header, headerIndex) => (
-              <div key={headerIndex} className="grid grid-cols-[1fr_1.4fr_26px] gap-2">
-                <input className="pc-input !h-7 !text-[10px] font-mono" value={header.name} onChange={(event) => update(index, { headers: example.headers.map((item, itemIndex) => itemIndex === headerIndex ? { ...item, name: event.target.value } : item) })} placeholder="Header" />
-                <input className="pc-input !h-7 !text-[10px] font-mono" value={header.value} onChange={(event) => update(index, { headers: example.headers.map((item, itemIndex) => itemIndex === headerIndex ? { ...item, value: event.target.value } : item) })} placeholder="Value" />
-                <button className="pc-btn-icon !h-6 !w-6" title="删除 Header" onClick={() => update(index, { headers: example.headers.filter((_, itemIndex) => itemIndex !== headerIndex) })}><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="pc-btn-secondary !h-6 !text-[10px]" onClick={() => update(index, { headers: [...example.headers, { name: "", value: "" }] })}><Plus size={10} /> 添加 Header</button>
-          </div>
-          <textarea className="mt-2 h-28 w-full resize-y border border-line-soft bg-surface-0 p-2 font-mono text-[10px] outline-none focus:border-accent" value={example.body} onChange={(event) => update(index, { body: event.target.value })} placeholder="响应正文" />
-        </div>
-      ))}
-      <button
-        className="pc-btn-secondary !h-7"
-        onClick={() => props.onChange([...props.examples, { id: crypto.randomUUID(), name: `Example ${props.examples.length + 1}`, status: 200, headers: [{ name: "Content-Type", value: "application/json" }], body: props.fallbackBody, enabled: true }])}
-      >
-        <Plus size={11} /> 添加 Example
-      </button>
     </div>
   );
 }
