@@ -3827,6 +3827,16 @@ textarea:focus {
   overflow: hidden;
 }
 
+.pc-api-tree-scroll {
+  overscroll-behavior: contain;
+  contain: layout paint;
+}
+
+.pc-api-tree-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
+}
+
 .pc-workspace-request {
   min-width: 0;
   min-height: 0;

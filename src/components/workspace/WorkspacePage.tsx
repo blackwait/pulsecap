@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Braces, ChevronDown, Clock3, Globe2, Pin, PinOff, Plus, X } from "lucide-react";
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
@@ -134,7 +134,7 @@ function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
   return api;
 }
 
-export function WorkspacePage(props: { onToast: (msg: string) => void }) {
+export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
   const [sidebarView, setSidebarView] = useState<"tree" | "history">("tree");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -1999,6 +1999,6 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       ) : null}
     </div>
   );
-}
+});
 
 export type { ApiItem };

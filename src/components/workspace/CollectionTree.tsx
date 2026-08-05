@@ -108,10 +108,10 @@ export function CollectionTree(props: {
   const [hint, setHint] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!props.reveal) return;
+    const reveal = props.reveal;
+    if (!reveal) return;
     setCollapsed((current) => {
       const next = new Set(current);
-      const reveal = props.reveal;
       let collectionId: string | undefined;
       const expandFolder = (folderId: string | null | undefined) => {
         let folder = props.tree.folders.find((item) => item.id === folderId);
@@ -390,7 +390,7 @@ export function CollectionTree(props: {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-auto py-1">
+      <div className="pc-api-tree-scroll flex-1 min-h-0 overflow-auto py-1">
         {props.tree.projects.length === 0 && props.tree.collections.length === 0 && (
           <div className="px-3 py-6 text-[11px] text-ink-faint leading-relaxed">
             还没有项目和集合。
@@ -850,7 +850,7 @@ function ApiNode(props: {
   return (
     <div>
       <div
-        className={`group flex h-[30px] items-center gap-1.5 cursor-pointer select-none ${dropClass(
+        className={`pc-api-tree-row group flex h-[30px] items-center gap-1.5 cursor-pointer select-none ${dropClass(
           props.dnd.hint,
           `api:${a.id}`,
         )} ${
