@@ -652,8 +652,28 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
   const deleteNode = async (kind: TreeNodeKind, id: string) => {
     if (kind === "project") {
       const project = tree.projects.find((item) => item.id === id);
-      if (!project || !window.confirm(`删除项目「${project.name}」？项目中的集合将移到未分组区域。`)) return;
+      if (!project) return;
+      const projectCollections = tree.collections.filter((item) => item.project_id === id);
+      const collectionIds = new Set(projectCollections.map((item) => item.id));
+      const projectApis = tree.apis.filter((item) => collectionIds.has(item.collection_id));
+      const confirmText =
+        projectCollections.length > 0 || projectApis.length > 0
+          ? `删除项目「${project.name}」？\n将同时删除其下 ${projectCollections.length} 个集合、${projectApis.length} 个接口，该操作不可撤销。`
+          : `删除项目「${project.name}」？该操作不可撤销。`;
+      if (!window.confirm(confirmText)) return;
       await api.wsDeleteProject(id);
+      const doomedApiIds = new Set(projectApis.map((item) => item.id));
+      setTabs((prev) => {
+        const next = prev.filter(
+          (tab) =>
+            !(tab.draft.collection_id && collectionIds.has(tab.draft.collection_id)) &&
+            !(tab.apiId && doomedApiIds.has(tab.apiId)),
+        );
+        if (activeKey && !next.some((tab) => tab.key === activeKey)) {
+          setActiveKey(next.length ? next[next.length - 1].key : null);
+        }
+        return next;
+      });
     } else if (kind === "collection") {
       const collection = tree.collections.find((item) => item.id === id);
       if (!collection) return;
@@ -1637,7 +1657,6 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
                     previousResponse={active.previousResponse ?? null}
                     error={active.error ?? null}
                     loading={!!active.loading}
-                    schema={active.draft.schema ?? null}
                   />
                 </div>
               </div>

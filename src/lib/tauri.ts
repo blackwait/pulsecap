@@ -11,6 +11,8 @@ import type {
   SessionDetail,
   SessionSummary,
   TokenGenerationResult,
+  TokenRedisConfigInput,
+  TokenRedisSettings,
 } from "../types";
 
 const isTauri = () =>
@@ -329,6 +331,22 @@ export async function saveRules(rules: RuleSet): Promise<RuleSet> {
 
 export async function generateUserTokens(uid: string): Promise<TokenGenerationResult> {
   return call("generate_user_tokens", { uid });
+}
+
+export async function getTokenRedisSettings(): Promise<TokenRedisSettings> {
+  return call("token_get_redis_settings");
+}
+
+export async function saveTokenRedisConfig(
+  config: TokenRedisConfigInput,
+): Promise<TokenRedisSettings> {
+  return call("token_save_redis_config", { config });
+}
+
+export async function connectTokenRedis(
+  config: TokenRedisConfigInput,
+): Promise<TokenRedisSettings> {
+  return call("token_connect_redis", { config });
 }
 
 export async function exportHar(ids?: string[]): Promise<string> {

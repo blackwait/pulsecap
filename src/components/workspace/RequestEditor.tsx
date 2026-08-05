@@ -26,8 +26,9 @@ import {
   PreRequestOperationsEditor,
   type InheritedOperationGroup,
 } from "./PreRequestOperationsEditor";
+import { SchemaView, schemaFieldCount } from "./SchemaView";
 
-export type EditorTab = "params" | "body" | "headers" | "cookies" | "pre" | "settings";
+export type EditorTab = "params" | "body" | "headers" | "cookies" | "schema" | "pre" | "settings";
 
 export function RequestEditor(props: {
   draft: ApiItem;
@@ -148,11 +149,17 @@ export function RequestEditor(props: {
         <Tab active={tab === "body"} onClick={() => setTab("body")} label="Body" dot={counts.body > 0} />
         <Tab active={tab === "headers"} onClick={() => setTab("headers")} label="Headers" count={counts.headers} />
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
+        <Tab
+          active={tab === "schema"}
+          onClick={() => setTab("schema")}
+          label="Schema"
+          count={schemaFieldCount(d.schema) || undefined}
+        />
         <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
       </div>
 
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div className={`flex-1 min-h-0 ${tab === "schema" ? "overflow-hidden" : "overflow-auto"}`}>
         {tab === "params" && (
           <KeyValueTable
             rows={d.query}
@@ -187,6 +194,21 @@ export function RequestEditor(props: {
             onNotify={props.onNotify}
             onChange={(body) => props.onChange({ body })}
           />
+        )}
+
+        {tab === "schema" && (
+          d.schema && schemaFieldCount(d.schema) > 0 ? (
+            <div className="h-full min-h-[220px]">
+              <SchemaView schema={d.schema} />
+            </div>
+          ) : (
+            <div className="pc-empty flex h-full min-h-[180px] flex-col gap-1 text-[12px]">
+              <span className="text-[#667085]">暂无 Schema 字段信息</span>
+              <span className="text-[11px] text-ink-faint">
+                从 IDEA 导出 Controller，或导入 OpenAPI 后会显示字段与字段名称
+              </span>
+            </div>
+          )
         )}
 
         {tab === "pre" && (

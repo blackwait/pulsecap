@@ -1,16 +1,66 @@
+use crate::state::AppState;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use redis::AsyncCommands;
+use redis::{
+    AsyncCommands, AsyncConnectionConfig, Client, ConnectionAddr, ConnectionInfo,
+    RedisConnectionInfo,
+};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::State;
 
-const REDIS_URL: &str = "redis://:redis@127.0.0.1:16379/13";
+/// 默认 FAT Redis（本机隧道）
+const DEFAULT_HOST: &str = "127.0.0.1";
+const DEFAULT_PORT: u16 = 16379;
+const DEFAULT_PASSWORD: &str = "redis";
+const DEFAULT_DB: i64 = 13;
+const CONFIG_FILE: &str = "token-redis.json";
+const LEGACY_CONFIG_FILE: &str = "token-redis-url";
 const JWT_SECRET: &str = "Yupao*666";
 const TOKEN_LIFETIME_SECS: u64 = 10_368_000;
 const TOKEN_SOURCES: [&str; 2] = ["app", "pc"];
+const REDIS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REDIS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenRedisConfig {
+    /// 主机地址，不含端口
+    pub host: String,
+    pub port: u16,
+    /// 账号，可为空
+    pub username: String,
+    pub password: String,
+    pub db: i64,
+}
+
+impl Default for TokenRedisConfig {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_HOST.into(),
+            port: DEFAULT_PORT,
+            username: String::new(),
+            password: DEFAULT_PASSWORD.into(),
+            db: DEFAULT_DB,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenRedisSettings {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub db: i64,
+    /// 展示用地址：host:port
+    pub address: String,
+    pub is_default: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GeneratedToken {
@@ -70,7 +120,58 @@ struct JwtPayload {
     token: JwtTokenField,
 }
 
-pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
+#[derive(Debug, Deserialize)]
+pub struct TokenRedisConfigInput {
+    /// 主机地址（不含端口；若误填 `host:port` 会剥掉端口部分）
+    pub host: String,
+    /// 独立端口字段
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    pub db: i64,
+}
+
+#[tauri::command]
+pub fn token_get_redis_settings(state: State<Arc<AppState>>) -> TokenRedisSettings {
+    to_settings(load_config(&state.app_dir))
+}
+
+/// 保存 Redis 配置（不测连）
+#[tauri::command]
+pub fn token_save_redis_config(
+    state: State<Arc<AppState>>,
+    config: TokenRedisConfigInput,
+) -> Result<TokenRedisSettings, String> {
+    let normalized = normalize_config(config)?;
+    save_config(&state.app_dir, &normalized)?;
+    Ok(to_settings(normalized))
+}
+
+/// 测试连接并保存配置
+#[tauri::command]
+pub async fn token_connect_redis(
+    state: State<'_, Arc<AppState>>,
+    config: TokenRedisConfigInput,
+) -> Result<TokenRedisSettings, String> {
+    let normalized = normalize_config(config)?;
+    let mut connection = open_connection(&normalized).await?;
+    let pong: String = redis::cmd("PING")
+        .query_async(&mut connection)
+        .await
+        .map_err(|error| format!("Redis PING 失败: {error}"))?;
+    if !pong.eq_ignore_ascii_case("PONG") {
+        return Err(format!("Redis 响应异常: {pong}"));
+    }
+    save_config(&state.app_dir, &normalized)?;
+    Ok(to_settings(normalized))
+}
+
+pub async fn generate(
+    state: &AppState,
+    uid: &str,
+) -> Result<TokenGenerationResult, String> {
     let uid = uid.trim();
     if uid.is_empty() {
         return Err("请输入 UID".into());
@@ -79,14 +180,8 @@ pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
         .parse::<u64>()
         .map_err(|_| "UID 必须是数字".to_string())?;
 
-    let client =
-        redis::Client::open(REDIS_URL).map_err(|error| format!("Redis 连接创建失败: {error}"))?;
-    let mut connection = client
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(|error| {
-            format!("Redis 连接失败: {error}。请确认 FAT 隧道已启动 (127.0.0.1:16379)")
-        })?;
+    let config = load_config(&state.app_dir);
+    let mut connection = open_connection(&config).await?;
     let keys: Vec<String> = redis::cmd("KEYS")
         .arg(format!("token:{uid}:*"))
         .query_async(&mut connection)
@@ -143,6 +238,179 @@ pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
     Ok(TokenGenerationResult {
         uid: uid_num,
         tokens,
+    })
+}
+
+fn to_settings(config: TokenRedisConfig) -> TokenRedisSettings {
+    let is_default = config == TokenRedisConfig::default();
+    TokenRedisSettings {
+        address: format!("{}:{}", config.host, config.port),
+        host: config.host,
+        port: config.port,
+        username: config.username,
+        password: config.password,
+        db: config.db,
+        is_default,
+    }
+}
+
+fn normalize_config(input: TokenRedisConfigInput) -> Result<TokenRedisConfig, String> {
+    let host_raw = input.host.trim();
+    if host_raw.is_empty() {
+        return Err("请填写 Redis 地址".into());
+    }
+    if host_raw.len() > 256 {
+        return Err("Redis 地址过长".into());
+    }
+    if input.port == 0 {
+        return Err("端口不能为 0".into());
+    }
+    // 地址若误带 :port，只取主机名；端口一律用独立字段
+    let (host, _) = split_host_port(host_raw)?;
+    let port = input.port;
+    if !(0..=255).contains(&input.db) {
+        return Err("库号需在 0~255".into());
+    }
+    Ok(TokenRedisConfig {
+        host,
+        port,
+        username: input.username.trim().to_string(),
+        password: input.password,
+        db: input.db,
+    })
+}
+
+/// 解析主机；若包含 `:port` 则一并拆出端口
+fn split_host_port(raw: &str) -> Result<(String, Option<u16>), String> {
+    let value = raw
+        .trim()
+        .trim_start_matches("redis://")
+        .trim_start_matches("rediss://");
+    let hostport = value.rsplit('@').next().unwrap_or(value);
+    let hostport = hostport.split('/').next().unwrap_or(hostport).trim();
+    if hostport.is_empty() {
+        return Err("地址格式无效".into());
+    }
+    // IPv6 形如 [::1]:6379 暂不特殊处理；常见是 hostname / IPv4
+    if let Some((host, port_text)) = hostport.rsplit_once(':') {
+        if !host.is_empty() && port_text.chars().all(|c| c.is_ascii_digit()) {
+            let port: u16 = port_text
+                .parse()
+                .map_err(|_| "端口必须是 1~65535 的数字".to_string())?;
+            if port == 0 {
+                return Err("端口不能为 0".into());
+            }
+            return Ok((host.to_string(), Some(port)));
+        }
+    }
+    Ok((hostport.to_string(), None))
+}
+
+fn build_client(config: &TokenRedisConfig) -> Result<Client, String> {
+    let info = ConnectionInfo {
+        addr: ConnectionAddr::Tcp(config.host.clone(), config.port),
+        redis: RedisConnectionInfo {
+            db: config.db,
+            username: if config.username.is_empty() {
+                None
+            } else {
+                Some(config.username.clone())
+            },
+            password: if config.password.is_empty() {
+                None
+            } else {
+                Some(config.password.clone())
+            },
+            ..Default::default()
+        },
+    };
+    Client::open(info).map_err(|error| format!("Redis 连接创建失败: {error}"))
+}
+
+async fn open_connection(
+    config: &TokenRedisConfig,
+) -> Result<redis::aio::MultiplexedConnection, String> {
+    let client = build_client(config)?;
+    let cfg = AsyncConnectionConfig::new()
+        .set_connection_timeout(REDIS_CONNECT_TIMEOUT)
+        .set_response_timeout(REDIS_RESPONSE_TIMEOUT);
+    client
+        .get_multiplexed_async_connection_with_config(&cfg)
+        .await
+        .map_err(|error| {
+            format!(
+                "Redis 连接失败: {error}。目标 {}:{}。\
+若长时间超时，多半是本机访问不到该端口（需公司 VPN / 内网 / SSH 隧道），不是账号密码问题",
+                config.host, config.port
+            )
+        })
+}
+
+fn config_path(app_dir: &PathBuf) -> PathBuf {
+    app_dir.join(CONFIG_FILE)
+}
+
+fn legacy_config_path(app_dir: &PathBuf) -> PathBuf {
+    app_dir.join(LEGACY_CONFIG_FILE)
+}
+
+fn load_config(app_dir: &PathBuf) -> TokenRedisConfig {
+    let path = config_path(app_dir);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(config) = serde_json::from_str::<TokenRedisConfig>(&text) {
+            if !config.host.trim().is_empty() && config.port > 0 {
+                return config;
+            }
+        }
+    }
+    // 兼容旧版纯 URL 文件
+    let legacy = legacy_config_path(app_dir);
+    if let Ok(text) = std::fs::read_to_string(&legacy) {
+        if let Some(config) = parse_legacy_url(text.trim()) {
+            let _ = save_config(app_dir, &config);
+            let _ = std::fs::remove_file(&legacy);
+            return config;
+        }
+    }
+    TokenRedisConfig::default()
+}
+
+fn save_config(app_dir: &PathBuf, config: &TokenRedisConfig) -> Result<(), String> {
+    let path = config_path(app_dir);
+    let text = serde_json::to_string_pretty(config).map_err(|error| error.to_string())?;
+    std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    // 清理旧文件
+    let legacy = legacy_config_path(app_dir);
+    if legacy.exists() {
+        let _ = std::fs::remove_file(legacy);
+    }
+    Ok(())
+}
+
+fn parse_legacy_url(url: &str) -> Option<TokenRedisConfig> {
+    if url.is_empty() {
+        return None;
+    }
+    let client = Client::open(url).ok()?;
+    let info = client.get_connection_info();
+    let (host, port) = match &info.addr {
+        ConnectionAddr::Tcp(host, port) | ConnectionAddr::TcpTls { host, port, .. } => {
+            (host.clone(), *port)
+        }
+        _ => return None,
+    };
+    Some(TokenRedisConfig {
+        host,
+        port,
+        username: info.redis.username.clone().unwrap_or_default(),
+        password: info.redis.password.clone().unwrap_or_default(),
+        db: info.redis.db,
     })
 }
 

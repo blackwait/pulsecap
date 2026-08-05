@@ -88,6 +88,9 @@ pub fn run() {
             commands::export_session_content,
             commands::diagnose_capture,
             generate_user_tokens,
+            token_generator::token_get_redis_settings,
+            token_generator::token_save_redis_config,
+            token_generator::token_connect_redis,
             deepseek::deepseek_get_settings,
             deepseek::deepseek_save_api_key,
             deepseek::deepseek_generate_json_mock,
@@ -208,9 +211,10 @@ pub fn run() {
 
 #[tauri::command]
 async fn generate_user_tokens(
+    state: tauri::State<'_, Arc<state::AppState>>,
     uid: String,
 ) -> Result<token_generator::TokenGenerationResult, String> {
-    token_generator::generate(&uid).await
+    token_generator::generate(state.inner().as_ref(), &uid).await
 }
 
 /// 无 UI 的 Collection Runner 入口，供 `pulsecap-runner` 二进制调用。

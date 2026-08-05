@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
-import type { ApiSchema, FieldDoc, ResponseResult } from "../../workspaceTypes";
+import { AlertCircle, CheckCircle2, Loader2, Terminal, XCircle } from "lucide-react";
+import type { ResponseResult } from "../../workspaceTypes";
 import { CodeTextEditor } from "./CodeTextEditor";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
-type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "schema" | "diff";
+type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "diff";
 
 export function ResponsePanel(props: {
   response: ResponseResult | null;
   error: string | null;
   loading: boolean;
-  schema: ApiSchema | null;
   previousResponse?: ResponseResult | null;
 }) {
   const [tab, setTab] = useState<PanelTab>("body");
@@ -18,7 +17,7 @@ export function ResponsePanel(props: {
   if (props.loading) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
+        <ResponseTabs active={tab} onChange={setTab} hasDiff={!!props.previousResponse} />
         <div className="pc-empty flex-1 flex-col gap-2">
           <Loader2 size={22} className="animate-spin text-accent" />
           <span className="text-[12px] text-[#667085]">请求中…</span>
@@ -30,7 +29,7 @@ export function ResponsePanel(props: {
   if (props.error) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
+        <ResponseTabs active={tab} onChange={setTab} hasDiff={!!props.previousResponse} />
         <div className="flex items-center gap-2 border-b border-line-soft px-4 py-2 text-[12px] font-semibold text-rose-500">
           <AlertCircle size={14} /> 请求失败
         </div>
@@ -46,7 +45,7 @@ export function ResponsePanel(props: {
   if (!props.response) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
-        <ResponseTabs active={tab} onChange={setTab} hasSchema={!!props.schema} hasDiff={!!props.previousResponse} />
+        <ResponseTabs active={tab} onChange={setTab} hasDiff={!!props.previousResponse} />
         <div className="pc-empty flex-1 flex-col gap-2">
           <span className="text-[12px] text-[#667085]">发送请求后在这里查看响应</span>
           <span className="text-[11px] text-ink-faint">支持 Body、Cookie、Header、控制台和实际请求</span>
@@ -73,7 +72,6 @@ export function ResponsePanel(props: {
         headerCount={r.headers.length}
         cookieCount={r.cookies.length}
         testsCount={r.tests.length + (r.script_error ? 1 : 0)}
-        hasSchema={!!props.schema}
         hasDiff={!!props.previousResponse}
         right={
           <div className="ml-auto flex items-center gap-2 text-[12px] font-semibold text-[#667085]">
@@ -98,7 +96,6 @@ export function ResponsePanel(props: {
         {tab === "cookies" && <CookieList response={r} />}
         {tab === "tests" && <TestResultsView response={r} />}
         {tab === "sent" && <SentView response={r} />}
-        {tab === "schema" && props.schema && <SchemaView schema={props.schema} />}
         {tab === "diff" && props.previousResponse ? (
           <ResponseDiff previous={props.previousResponse} current={r} />
         ) : null}
@@ -114,7 +111,6 @@ function ResponseTabs(props: {
   cookieCount?: number;
   testsCount?: number;
   right?: ReactNode;
-  hasSchema?: boolean;
   hasDiff?: boolean;
 }) {
   return (
@@ -124,7 +120,6 @@ function ResponseTabs(props: {
       <Tab active={props.active === "headers"} onClick={() => props.onChange("headers")} label="Header" count={props.headerCount} />
       <Tab active={props.active === "tests"} onClick={() => props.onChange("tests")} label="控制台" count={props.testsCount} />
       <Tab active={props.active === "sent"} onClick={() => props.onChange("sent")} label="实际请求" />
-      {props.hasSchema ? <Tab active={props.active === "schema"} onClick={() => props.onChange("schema")} label="Schema" /> : null}
       {props.hasDiff ? <Tab active={props.active === "diff"} onClick={() => props.onChange("diff")} label="Diff" /> : null}
       {props.right}
     </div>
@@ -600,128 +595,6 @@ function CookieList(props: { response: ResponseResult }) {
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-/** Java 字段说明表：来自 Javadoc + 校验注解 + 枚举，Postman 没有这层信息 */
-function SchemaView(props: { schema: ApiSchema }) {
-  const [side, setSide] = useState<"request" | "response">("request");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "required" | "changed">("all");
-  const fields =
-    side === "request" ? props.schema.request_fields : props.schema.response_fields;
-  const visibleFields = useMemo(() => {
-    const keyword = query.trim().toLocaleLowerCase();
-    return fields.filter((field) => {
-      if (filter === "required" && !field.required) return false;
-      if (filter === "changed" && !["added", "removed"].includes(field.sync_state ?? "")) {
-        return false;
-      }
-      if (!keyword) return true;
-      return [field.path, field.name, field.java_type, field.doc, ...field.constraints]
-        .join(" ")
-        .toLocaleLowerCase()
-        .includes(keyword);
-    });
-  }, [fields, filter, query]);
-
-  return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center gap-1.5 px-2 py-1 border-b border-line-soft shrink-0">
-        <button
-          className={`pc-proto-chip ${side === "request" ? "pc-proto-chip-active" : ""}`}
-          onClick={() => setSide("request")}
-        >
-          请求 {props.schema.request_fields.length}
-        </button>
-        <button
-          className={`pc-proto-chip ${side === "response" ? "pc-proto-chip-active" : ""}`}
-          onClick={() => setSide("response")}
-        >
-          响应 {props.schema.response_fields.length}
-        </button>
-        <div className="relative ml-auto min-w-0 w-[150px]">
-          <Search
-            size={11}
-            className="absolute left-1.5 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
-          />
-          <input
-            className="pc-input !h-6 !pl-5.5 !text-[10px] w-full"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索字段"
-          />
-        </div>
-        <select
-          className="pc-select !h-6 !text-[10px] !w-[72px]"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value as typeof filter)}
-        >
-          <option value="all">全部</option>
-          <option value="required">必填</option>
-          <option value="changed">有变更</option>
-        </select>
-      </div>
-
-      {visibleFields.length === 0 ? (
-        <div className="pc-empty !min-h-[100px] text-[11px]">
-          {fields.length === 0 ? "该侧没有字段信息。" : "没有匹配的字段。"}
-        </div>
-      ) : (
-        <div className="flex-1 overflow-auto">
-          {visibleFields.map((f) => (
-            <FieldRow key={f.path} field={f} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FieldRow(props: { field: FieldDoc }) {
-  const f = props.field;
-  const depth = f.path.split(".").length - 1;
-  return (
-    <div
-      className={`px-2.5 py-1.5 border-b border-line-soft/50 hover:bg-white/[0.03] ${
-        f.sync_state === "added"
-          ? "bg-emerald-500/[0.07]"
-          : f.sync_state === "removed"
-            ? "opacity-55 bg-white/[0.02]"
-            : ""
-      }`}
-      style={{ paddingLeft: 10 + depth * 14 }}
-    >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span
-          className={`text-[11px] font-mono ${
-            f.deprecated ? "line-through text-ink-faint" : "text-accent/90"
-          }`}
-        >
-          {f.name}
-        </span>
-        <span className="text-[10px] text-ink-faint font-mono">{f.java_type}</span>
-        {f.required && <Badge text="必填" tone="warn" />}
-        {f.sync_state === "added" && <Badge text="新增" />}
-        {f.sync_state === "removed" && <Badge text="源码已删" tone="danger" />}
-        {f.deprecated && <Badge text="已废弃" tone="danger" />}
-        {f.constraints.map((c, i) => (
-          <Badge key={i} text={c} />
-        ))}
-      </div>
-      {f.doc && (
-        <div className="text-[10px] text-ink-secondary mt-0.5 leading-relaxed">{f.doc}</div>
-      )}
-      {f.enum_values.length > 0 && (
-        <div className="text-[10px] text-ink-faint mt-0.5 font-mono flex flex-wrap gap-1.5">
-          {f.enum_values.map((e) => (
-            <span key={e.code} title={e.doc}>
-              {e.code}={e.name}
-            </span>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

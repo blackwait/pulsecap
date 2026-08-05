@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -106,6 +106,35 @@ export function CollectionTree(props: {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<DragNode | null>(null);
   const [hint, setHint] = useState<string | null>(null);
+  /** 已见过的分组 id：新导入/首次加载的分组默认折叠，已展开过的保持用户状态 */
+  const knownGroupIds = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const groupIds = [
+      ...props.tree.projects.map((project) => `project:${project.id}`),
+      ...props.tree.collections.map((collection) => collection.id),
+      ...props.tree.folders.map((folder) => folder.id),
+    ];
+    const known = knownGroupIds.current;
+    const fresh: string[] = [];
+    for (const id of groupIds) {
+      if (!known.has(id)) {
+        known.add(id);
+        fresh.push(id);
+      }
+    }
+    // 清理已删除节点，避免集合反复增删后 known 无限膨胀
+    const alive = new Set(groupIds);
+    for (const id of [...known]) {
+      if (!alive.has(id)) known.delete(id);
+    }
+    if (fresh.length === 0) return;
+    setCollapsed((current) => {
+      const next = new Set(current);
+      for (const id of fresh) next.add(id);
+      return next;
+    });
+  }, [props.tree.projects, props.tree.collections, props.tree.folders]);
 
   useEffect(() => {
     const reveal = props.reveal;
@@ -818,7 +847,7 @@ function FolderNode(props: {
   );
 }
 
-function ApiNode(props: {
+type ApiNodeProps = {
   api: ApiSummary;
   depth: number;
   active: boolean;
@@ -840,7 +869,39 @@ function ApiNode(props: {
   moveIndex: number;
   moveCount: number;
   folderId: string | null;
-}) {
+};
+
+function apiDropHint(hint: string | null, id: string) {
+  if (!hint?.startsWith(`api:${id}:`)) return null;
+  return hint;
+}
+
+function apiNodePropsEqual(prev: ApiNodeProps, next: ApiNodeProps) {
+  const prevApi = prev.api;
+  const nextApi = next.api;
+  if (prevApi.id !== nextApi.id) return false;
+  if (prevApi.name !== nextApi.name) return false;
+  if (prevApi.url !== nextApi.url) return false;
+  if (prevApi.sync_state !== nextApi.sync_state) return false;
+  if (prevApi.has_java_ref !== nextApi.has_java_ref) return false;
+  if ((prevApi.cases?.length ?? 0) !== (nextApi.cases?.length ?? 0)) return false;
+  if (prev.active !== next.active) return false;
+  if (prev.depth !== next.depth) return false;
+  if (prev.moveIndex !== next.moveIndex) return false;
+  if (prev.moveCount !== next.moveCount) return false;
+  if (prev.folderId !== next.folderId) return false;
+  if (prev.forceExpand !== next.forceExpand) return false;
+  const apiKey = `api:${prevApi.id}`;
+  if (prev.collapsed.has(apiKey) !== next.collapsed.has(apiKey)) return false;
+  if (apiDropHint(prev.dnd.hint, prevApi.id) !== apiDropHint(next.dnd.hint, nextApi.id)) {
+    return false;
+  }
+  if (prev.dnd.drag?.kind === "api" && prev.dnd.drag.id === prevApi.id) return false;
+  if (next.dnd.drag?.kind === "api" && next.dnd.drag.id === nextApi.id) return false;
+  return true;
+}
+
+const ApiNode = memo(function ApiNode(props: ApiNodeProps) {
   const a = props.api;
   const badge = SYNC_BADGE[a.sync_state];
   const cases = a.cases ?? [];
@@ -875,7 +936,7 @@ function ApiNode(props: {
         >
           {casesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </span>
-        <span className="flex-1 truncate text-[13px]">{a.name}</span>
+        <span className="pc-api-tree-name text-[13px]">{a.name}</span>
         {badge && (
           <span
             className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -920,7 +981,7 @@ function ApiNode(props: {
       ))}
     </div>
   );
-}
+}, apiNodePropsEqual);
 
 function MoveButtons(props: {
   onUp: () => void;

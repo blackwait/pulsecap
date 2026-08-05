@@ -582,20 +582,63 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    /// 删除项目：级联删除其下全部集合、文件夹、接口、集合环境，以及项目脚本。
     pub fn delete_project(&self, id: &str) -> anyhow::Result<()> {
         let mut g = self.inner.write();
-        if g.collections
-            .iter()
-            .any(|collection| collection.project_id.as_deref() == Some(id))
-        {
-            anyhow::bail!("项目下仍有集合，请先移动或删除集合");
-        }
-        let original_len = g.projects.len();
-        g.projects.retain(|project| project.id != id);
-        if g.projects.len() == original_len {
+        if !g.projects.iter().any(|project| project.id == id) {
             anyhow::bail!("项目不存在");
         }
+
+        let collection_ids: Vec<String> = g
+            .collections
+            .iter()
+            .filter(|collection| collection.project_id.as_deref() == Some(id))
+            .map(|collection| collection.id.clone())
+            .collect();
+        let collection_set: HashSet<&str> =
+            collection_ids.iter().map(String::as_str).collect();
+
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for collection_id in &collection_ids {
+            tx.execute(
+                "DELETE FROM workspace_apis WHERE collection_id = ?1",
+                [collection_id],
+            )?;
+            tx.execute(
+                "DELETE FROM workspace_folders WHERE collection_id = ?1",
+                [collection_id],
+            )?;
+            tx.execute(
+                "DELETE FROM workspace_environments WHERE collection_id = ?1",
+                [collection_id],
+            )?;
+            tx.execute(
+                "DELETE FROM workspace_collections WHERE id = ?1",
+                [collection_id],
+            )?;
+        }
+        tx.commit()?;
+        drop(db);
+
+        g.apis
+            .retain(|api| !collection_set.contains(api.collection_id.as_str()));
+        g.folders
+            .retain(|folder| !collection_set.contains(folder.collection_id.as_str()));
+        g.environments.retain(|env| {
+            env.collection_id
+                .as_deref()
+                .map(|collection_id| !collection_set.contains(collection_id))
+                .unwrap_or(true)
+        });
+        g.collections
+            .retain(|collection| !collection_set.contains(collection.id.as_str()));
+        g.scripts
+            .retain(|script| script.project_id.as_deref() != Some(id));
+        g.projects.retain(|project| project.id != id);
+
         set_meta(&self.db.lock(), "projects", &g.projects)?;
+        set_meta(&self.db.lock(), "scripts", &g.scripts)?;
         Ok(())
     }
 

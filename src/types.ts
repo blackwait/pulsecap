@@ -137,6 +137,24 @@ export interface TokenGenerationResult {
   tokens: GeneratedToken[];
 }
 
+export interface TokenRedisSettings {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  db: number;
+  address: string;
+  is_default: boolean;
+}
+
+export interface TokenRedisConfigInput {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  db: number;
+}
+
 export type RewriteAction =
   | { replace_url: { value: string } }
   | { set_request_header: { name: string; value: string } }

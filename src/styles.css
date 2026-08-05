@@ -3829,12 +3829,20 @@ textarea:focus {
 
 .pc-api-tree-scroll {
   overscroll-behavior: contain;
-  contain: layout paint;
+  overflow-anchor: none;
 }
 
 .pc-api-tree-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 30px;
+  min-height: 30px;
+}
+
+/* 接口名固定单行省略，避免滚动时文字重排闪烁 */
+.pc-api-tree-name {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pc-workspace-request {
