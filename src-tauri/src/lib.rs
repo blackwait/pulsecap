@@ -117,6 +117,7 @@ pub fn run() {
             workspace_commands::ws_delete_script,
             workspace_commands::ws_reorder_scripts,
             workspace_commands::ws_set_pre_request_script,
+            workspace_commands::ws_set_pre_request_operations,
             workspace_commands::ws_create_collection,
             workspace_commands::ws_rename_collection,
             workspace_commands::ws_save_collection,

@@ -11,6 +11,7 @@ import type {
   MultipartField,
   QueryParam,
   RequestBody,
+  ScriptLibraryItem,
 } from "../../workspaceTypes";
 import {
   HTTP_METHODS,
@@ -26,6 +27,10 @@ import {
 } from "../../lib/tauri";
 import { CodeTextEditor } from "./CodeTextEditor";
 import { formatJsonBodyText, isJsonContentType, tryFormatJson } from "../../lib/jsonFormat";
+import {
+  PreRequestOperationsEditor,
+  type InheritedOperationGroup,
+} from "./PreRequestOperationsEditor";
 
 export type EditorTab = "params" | "body" | "headers" | "cookies" | "auth" | "examples" | "pre" | "tests" | "settings";
 
@@ -65,6 +70,8 @@ export function RequestEditor(props: {
   focusTabVersion?: number;
   onOpenScriptLibrary?: (target: "pre" | "post") => void;
   onNotify?: (message: string) => void;
+  scripts?: ScriptLibraryItem[];
+  inheritedPreRequestGroups?: InheritedOperationGroup[];
 }) {
   const [tab, setTab] = useState<EditorTab>("body");
   const d = props.draft;
@@ -183,7 +190,7 @@ export function RequestEditor(props: {
         <Tab active={tab === "cookies"} onClick={() => setTab("cookies")} label="Cookies" />
         <Tab active={tab === "auth"} onClick={() => setTab("auth")} label="Auth" dot={!!d.auth && d.auth.type !== "none"} />
         <Tab active={tab === "examples"} onClick={() => setTab("examples")} label="Examples" count={d.schema?.examples?.length ?? 0} />
-        <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script} />
+        <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
         <Tab active={tab === "tests"} onClick={() => setTab("tests")} label="后置操作" dot={!!d.test_script} />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
       </div>
@@ -262,11 +269,14 @@ export function RequestEditor(props: {
         )}
 
         {tab === "pre" && (
-          <OperationEditor
-            kind="pre"
-            value={d.pre_request_script}
-            onChange={(pre_request_script) => props.onChange({ pre_request_script })}
-            onOpenScriptLibrary={props.onOpenScriptLibrary}
+          <PreRequestOperationsEditor
+            operations={d.pre_request_operations}
+            scripts={props.scripts ?? []}
+            legacyScript={d.pre_request_script}
+            inheritedGroups={props.inheritedPreRequestGroups}
+            onChange={(pre_request_operations) => props.onChange({ pre_request_operations })}
+            onOpenScriptLibrary={() => props.onOpenScriptLibrary?.("pre")}
+            onClearLegacy={() => props.onChange({ pre_request_script: "" })}
           />
         )}
 

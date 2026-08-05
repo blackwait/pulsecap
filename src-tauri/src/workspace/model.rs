@@ -116,6 +116,24 @@ pub enum SyncState {
     Orphaned,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreRequestOperation {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub kind: String,
+    #[serde(default)]
+    pub script_id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+}
+
 impl Default for SyncState {
     fn default() -> Self {
         Self::Manual
@@ -147,6 +165,8 @@ pub struct ApiItem {
     /// 预请求脚本 / 响应测试脚本，由工作台脚本沙箱执行。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     #[serde(default)]
     pub test_script: String,
     #[serde(default)]
@@ -183,6 +203,7 @@ impl ApiItem {
             options: None,
             description: String::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             test_script: String::new(),
             java_ref: None,
             schema: None,
@@ -236,6 +257,8 @@ pub struct Collection {
     /// 集合内接口发送前统一执行的脚本。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -253,6 +276,7 @@ impl Collection {
             auth: None,
             variables: HashMap::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             created_at: t,
             updated_at: t,
         }
@@ -268,6 +292,8 @@ pub struct WorkspaceProject {
     /// 项目内所有集合发送请求前统一执行的脚本。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default)]
+    pub pre_request_operations: Vec<PreRequestOperation>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -280,6 +306,7 @@ impl WorkspaceProject {
             name,
             description: String::new(),
             pre_request_script: String::new(),
+            pre_request_operations: vec![],
             created_at: timestamp,
             updated_at: timestamp,
         }

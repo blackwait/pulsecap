@@ -134,9 +134,12 @@ impl WorkspaceStore {
         self.inner.read().apis.iter().find(|a| a.id == id).cloned()
     }
 
-    pub fn inherited_pre_request_scripts(&self, collection_id: Option<&str>) -> Vec<String> {
+    pub fn inherited_pre_request_scripts(
+        &self,
+        collection_id: Option<&str>,
+    ) -> anyhow::Result<Vec<String>> {
         let Some(collection_id) = collection_id else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let data = self.inner.read();
         let Some(collection) = data
@@ -144,23 +147,39 @@ impl WorkspaceStore {
             .iter()
             .find(|collection| collection.id == collection_id)
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let project_script = collection
+        let project = collection
             .project_id
             .as_deref()
-            .and_then(|project_id| {
-                data.projects
-                    .iter()
-                    .find(|project| project.id == project_id)
-            })
-            .map(|project| project.pre_request_script.as_str())
-            .unwrap_or_default();
-        [project_script, collection.pre_request_script.as_str()]
-            .into_iter()
-            .filter(|script| !script.trim().is_empty())
-            .map(str::to_string)
-            .collect()
+            .and_then(|project_id| data.projects.iter().find(|project| project.id == project_id));
+        let mut scripts = Vec::new();
+        if let Some(project) = project {
+            append_pre_request_scope(
+                &data,
+                &project.pre_request_script,
+                &project.pre_request_operations,
+                &mut scripts,
+            )?;
+        }
+        append_pre_request_scope(
+            &data,
+            &collection.pre_request_script,
+            &collection.pre_request_operations,
+            &mut scripts,
+        )?;
+        Ok(scripts)
+    }
+
+    pub fn resolve_pre_request_operations(
+        &self,
+        legacy_script: &str,
+        operations: &[PreRequestOperation],
+    ) -> anyhow::Result<Vec<String>> {
+        let data = self.inner.read();
+        let mut scripts = Vec::new();
+        append_pre_request_scope(&data, legacy_script, operations, &mut scripts)?;
+        Ok(scripts)
     }
 
     pub fn snapshot(&self) -> WorkspaceData {
@@ -460,6 +479,25 @@ impl WorkspaceStore {
 
     pub fn delete_script(&self, id: &str) -> anyhow::Result<()> {
         let mut data = self.inner.write();
+        let mut references = Vec::new();
+        for project in &data.projects {
+            if has_script_reference(&project.pre_request_operations, id) {
+                references.push(format!("项目「{}」", project.name));
+            }
+        }
+        for collection in &data.collections {
+            if has_script_reference(&collection.pre_request_operations, id) {
+                references.push(format!("集合「{}」", collection.name));
+            }
+        }
+        for api in &data.apis {
+            if has_script_reference(&api.pre_request_operations, id) {
+                references.push(format!("接口「{}」", api.name));
+            }
+        }
+        if !references.is_empty() {
+            anyhow::bail!("脚本仍被引用：{}", references.join("、"));
+        }
         let original_len = data.scripts.len();
         data.scripts.retain(|item| item.id != id);
         if data.scripts.len() == original_len {
@@ -548,6 +586,82 @@ impl WorkspaceStore {
                 data.apis[index] = api;
             }
             _ => anyhow::bail!("不支持的前置脚本作用域"),
+        }
+        Ok(())
+    }
+
+    pub fn set_pre_request_operations(
+        &self,
+        scope: &str,
+        id: &str,
+        operations: Vec<PreRequestOperation>,
+    ) -> anyhow::Result<()> {
+        if serde_json::to_vec(&operations)?.len() > 256 * 1024 {
+            anyhow::bail!("前置操作超过 256 KiB 限制");
+        }
+        let mut data = self.inner.write();
+        let project_id = match scope {
+            "project" => {
+                let project_id = data.projects
+                    .iter()
+                    .any(|project| project.id == id)
+                    .then(|| id.to_string())
+                    .context("项目不存在")?;
+                Some(project_id)
+            }
+            "collection" => data
+                .collections
+                .iter()
+                .find(|collection| collection.id == id)
+                .context("集合不存在")?
+                .project_id
+                .clone(),
+            "api" => {
+                let api = data.apis.iter().find(|api| api.id == id).context("接口不存在")?;
+                data.collections
+                    .iter()
+                    .find(|collection| collection.id == api.collection_id)
+                    .and_then(|collection| collection.project_id.clone())
+            }
+            _ => anyhow::bail!("不支持的前置操作作用域"),
+        };
+        validate_pre_request_operations(&data, &operations, project_id.as_deref())?;
+        match scope {
+            "project" => {
+                let project = data
+                    .projects
+                    .iter_mut()
+                    .find(|project| project.id == id)
+                    .context("项目不存在")?;
+                project.pre_request_operations = operations;
+                project.updated_at = now_ms();
+                set_meta(&self.db.lock(), "projects", &data.projects)?;
+            }
+            "collection" => {
+                let index = data
+                    .collections
+                    .iter()
+                    .position(|collection| collection.id == id)
+                    .context("集合不存在")?;
+                let mut collection = data.collections[index].clone();
+                collection.pre_request_operations = operations;
+                collection.updated_at = now_ms();
+                upsert_collection(&self.db.lock(), &collection)?;
+                data.collections[index] = collection;
+            }
+            "api" => {
+                let index = data
+                    .apis
+                    .iter()
+                    .position(|api| api.id == id)
+                    .context("接口不存在")?;
+                let mut api = data.apis[index].clone();
+                api.pre_request_operations = operations;
+                api.updated_at = now_ms();
+                upsert_api(&self.db.lock(), &api)?;
+                data.apis[index] = api;
+            }
+            _ => anyhow::bail!("不支持的前置操作作用域"),
         }
         Ok(())
     }
@@ -749,6 +863,12 @@ impl WorkspaceStore {
     /// 整体保存接口。同步元数据只允许后端已有值覆盖前端空值。
     pub fn save_api(&self, mut api: ApiItem) -> anyhow::Result<ApiItem> {
         let mut g = self.inner.write();
+        let project_id = g
+            .collections
+            .iter()
+            .find(|collection| collection.id == api.collection_id)
+            .and_then(|collection| collection.project_id.as_deref());
+        validate_pre_request_operations(&g, &api.pre_request_operations, project_id)?;
         api.updated_at = now_ms();
         if let Some(slot) = g.apis.iter().find(|a| a.id == api.id) {
             api.created_at = slot.created_at;
@@ -1400,6 +1520,7 @@ impl WorkspaceStore {
                         options: None,
                         description: source.description.clone(),
                         pre_request_script: String::new(),
+                        pre_request_operations: Vec::new(),
                         test_script: String::new(),
                         java_ref: Some(source.java_ref.clone()),
                         schema: Some(schema),
@@ -1801,6 +1922,127 @@ fn resolve_target_collection(
         Ok(collection_id.to_string())
     } else {
         anyhow::bail!("目标集合不存在")
+    }
+}
+
+fn has_script_reference(operations: &[PreRequestOperation], script_id: &str) -> bool {
+    operations.iter().any(|operation| {
+        operation.kind == "script_ref" && operation.script_id.as_deref() == Some(script_id)
+    })
+}
+
+fn validate_pre_request_operations(
+    data: &WorkspaceData,
+    operations: &[PreRequestOperation],
+    project_id: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut ids = HashSet::new();
+    for operation in operations {
+        if operation.id.trim().is_empty() || !ids.insert(operation.id.as_str()) {
+            anyhow::bail!("前置操作 ID 不能为空或重复");
+        }
+        match operation.kind.as_str() {
+            "script_ref" => {
+                let script_id = operation.script_id.as_deref().context("脚本引用不能为空")?;
+                let script = data
+                    .scripts
+                    .iter()
+                    .find(|script| script.id == script_id)
+                    .context("引用的脚本不存在")?;
+                let project_id = project_id.context("当前集合尚未归入项目，不能引用项目脚本")?;
+                if script.project_id.as_deref() != Some(project_id) {
+                    anyhow::bail!("不能引用其他项目的脚本");
+                }
+            }
+            "set_variable" if operation.enabled && operation.name.trim().is_empty() => {
+                anyhow::bail!("设置变量操作缺少变量名");
+            }
+            "assertion" if operation.enabled && operation.value.trim().is_empty() => {
+                anyhow::bail!("断言模板缺少校验内容");
+            }
+            "sub_request" if operation.enabled && operation.url.trim().is_empty() => {
+                anyhow::bail!("发送子请求操作缺少 URL");
+            }
+            "set_variable" | "assertion" | "sub_request" => {}
+            _ => anyhow::bail!("不支持的前置操作类型：{}", operation.kind),
+        }
+    }
+    Ok(())
+}
+
+fn append_pre_request_scope(
+    data: &WorkspaceData,
+    legacy_script: &str,
+    operations: &[PreRequestOperation],
+    output: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if !legacy_script.trim().is_empty() {
+        output.push(legacy_script.to_string());
+    }
+    for operation in operations.iter().filter(|operation| operation.enabled) {
+        if let Some(script) = compile_pre_request_operation(data, operation)? {
+            output.push(script);
+        }
+    }
+    Ok(())
+}
+
+fn compile_pre_request_operation(
+    data: &WorkspaceData,
+    operation: &PreRequestOperation,
+) -> anyhow::Result<Option<String>> {
+    let quote = |value: &str| serde_json::to_string(value).map_err(anyhow::Error::from);
+    match operation.kind.as_str() {
+        "script_ref" => {
+            let script_id = operation.script_id.as_deref().context("脚本引用不能为空")?;
+            let script = data
+                .scripts
+                .iter()
+                .find(|script| script.id == script_id)
+                .with_context(|| format!("引用的脚本不存在：{script_id}"))?;
+            if !script.enabled || script.code.trim().is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(script.code.clone()))
+        }
+        "set_variable" => {
+            if operation.name.trim().is_empty() {
+                anyhow::bail!("设置变量操作缺少变量名");
+            }
+            Ok(Some(format!(
+                "pm.variables.set({}, {});",
+                quote(operation.name.trim())?,
+                quote(&operation.value)?,
+            )))
+        }
+        "assertion" => {
+            let parameter = quote(&operation.value)?;
+            let script = match operation.name.as_str() {
+                "url_contains" => format!(
+                    "if (!String(pm.request.url).includes({parameter})) throw new Error(\"前置断言失败：请求 URL 不包含指定内容\");"
+                ),
+                _ => format!(
+                    "if (pm.variables.get({parameter}) == null) throw new Error(\"前置断言失败：变量未设置\");"
+                ),
+            };
+            Ok(Some(script))
+        }
+        "sub_request" => {
+            if operation.url.trim().is_empty() {
+                anyhow::bail!("发送子请求操作缺少 URL");
+            }
+            let method = if operation.method.trim().is_empty() {
+                "GET"
+            } else {
+                operation.method.trim()
+            };
+            Ok(Some(format!(
+                "pm.sendRequest({{ url: {}, method: {} }}, (error, response) => {{ if (error) throw error; console.log(\"sub request\", response.code); }});",
+                quote(operation.url.trim())?,
+                quote(&method.to_uppercase())?,
+            )))
+        }
+        _ => anyhow::bail!("不支持的前置操作类型：{}", operation.kind),
     }
 }
 

@@ -16,6 +16,11 @@ import { ShortcutSettingsDialog } from "./ShortcutSettingsDialog";
 import { MockServerDialog } from "./MockServerDialog";
 import { CurlImportDialog } from "./CurlImportDialog";
 import { ScriptLibraryDialog, type ScriptApplyTarget } from "./ScriptLibraryDialog";
+import {
+  createPreRequestOperation,
+  PreRequestOperationsDialog,
+  type InheritedOperationGroup,
+} from "./PreRequestOperationsEditor";
 import { WorkspaceRenameDialog, type RenameKind } from "./WorkspaceRenameDialog";
 import { WorkspaceAlertDialog } from "./WorkspaceAlertDialog";
 import {
@@ -38,6 +43,7 @@ import type {
   HistoryEntry,
   OpenTab,
   PcasDocument,
+  PreRequestOperation,
   RequestSpec,
   StoredCookie,
   CodeSnippet,
@@ -183,12 +189,23 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [runValidation, setRunValidation] = useState(true);
   const [scriptLibraryOpen, setScriptLibraryOpen] = useState(false);
   const [scriptApplyContext, setScriptApplyContext] = useState<{
-    scope: "project" | "collection" | "api" | "draft";
+    scope: "draft" | "scope_editor";
     id: string;
     projectId: string;
     target: ScriptApplyTarget;
     label: string;
   } | null>(null);
+  const [scopeOperationsEditor, setScopeOperationsEditor] = useState<{
+    scope: "project" | "collection";
+    id: string;
+    projectId: string | null;
+    title: string;
+    initialLegacyScript: string;
+    legacyScript: string;
+    operations: PreRequestOperation[];
+    inheritedGroups: InheritedOperationGroup[];
+  } | null>(null);
+  const [scopeOperationsSaving, setScopeOperationsSaving] = useState(false);
   const [treeReveal, setTreeReveal] = useState<{ kind: string; id: string; version: number } | null>(null);
   const [shortcuts, setShortcuts] = useState<WorkspaceShortcuts>(loadWorkspaceShortcuts);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -210,6 +227,28 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const responseSplitDrag = useRef(false);
 
   const active = tabs.find((t) => t.key === activeKey) ?? null;
+  const activePreRequestGroups = useMemo<InheritedOperationGroup[]>(() => {
+    if (!active) return [];
+    const collection = tree.collections.find(
+      (item) => item.id === active.draft.collection_id,
+    );
+    if (!collection) return [];
+    const project = tree.projects.find((item) => item.id === collection.project_id);
+    return [
+      ...(project
+        ? [{
+            label: `项目 · ${project.name}`,
+            legacyScript: project.pre_request_script,
+            operations: project.pre_request_operations,
+          }]
+        : []),
+      {
+        label: `集合 · ${collection.name}`,
+        legacyScript: collection.pre_request_script,
+        operations: collection.pre_request_operations,
+      },
+    ];
+  }, [active, tree.collections, tree.projects]);
 
   const updateSidebarWidth = useCallback((value: number) => {
     const viewportMax = Math.max(
@@ -542,25 +581,48 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     void action().catch((error) => props.onToast(String(error)));
   };
 
-  const openNodeScriptLibrary = (
+  const openNodePreRequestOperations = (
     scope: "project" | "collection" | "api",
     id: string,
   ) => {
-    const collection = scope === "collection"
-      ? tree.collections.find((item) => item.id === id)
-      : scope === "api"
-        ? tree.collections.find(
-            (item) => item.id === tree.apis.find((apiItem) => apiItem.id === id)?.collection_id,
-          )
-        : null;
-    const projectId = scope === "project" ? id : collection?.project_id;
-    if (!projectId || !tree.projects.some((project) => project.id === projectId)) {
-      props.onToast("请先将集合归入项目，再选择项目脚本");
+    if (scope === "api") {
+      void openApi(id).then(() => {
+        setEditorFocus({ tab: "pre", version: Date.now() });
+      });
       return;
     }
-    const label = scope === "project" ? "项目前置" : scope === "collection" ? "集合前置" : "接口前置";
-    setScriptApplyContext({ scope, id, projectId, target: "pre", label });
-    setScriptLibraryOpen(true);
+    if (scope === "project") {
+      const project = tree.projects.find((item) => item.id === id);
+      if (!project) return;
+      setScopeOperationsEditor({
+        scope,
+        id,
+        projectId: id,
+        title: `项目前置操作 · ${project.name}`,
+        initialLegacyScript: project.pre_request_script,
+        legacyScript: project.pre_request_script,
+        operations: [...project.pre_request_operations],
+        inheritedGroups: [],
+      });
+      return;
+    }
+    const collection = tree.collections.find((item) => item.id === id);
+    if (!collection) return;
+    const project = tree.projects.find((item) => item.id === collection.project_id);
+    setScopeOperationsEditor({
+      scope,
+      id,
+      projectId: project?.id ?? null,
+      title: `集合前置操作 · ${collection.name}`,
+      initialLegacyScript: collection.pre_request_script,
+      legacyScript: collection.pre_request_script,
+      operations: [...collection.pre_request_operations],
+      inheritedGroups: project ? [{
+        label: `项目 · ${project.name}`,
+        legacyScript: project.pre_request_script,
+        operations: project.pre_request_operations,
+      }] : [],
+    });
   };
 
   const duplicateNode = async (
@@ -676,7 +738,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           type: "item",
           key: "pre-request-script",
           label: "前置操作",
-          onClick: () => openNodeScriptLibrary("project", id),
+          onClick: () => openNodePreRequestOperations("project", id),
         },
         { type: "sep", key: "project-script-sep" },
         {
@@ -818,7 +880,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         type: "item",
         key: "pre-request-script",
         label: "前置操作",
-        onClick: () => openNodeScriptLibrary(kind, id),
+        onClick: () => openNodePreRequestOperations(kind, id),
       });
       items.push({ type: "sep", key: "script-sep" });
     }
@@ -999,6 +1061,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           runValidation,
           d.pre_request_script,
           d.test_script,
+          d.pre_request_operations,
         );
         patchTab(tab.key, {
           loading: false,
@@ -1145,6 +1208,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       options: defaultRequestOptions,
       description: "",
       pre_request_script: "",
+      pre_request_operations: [],
       test_script: "",
       java_ref: null,
       schema: null,
@@ -1195,6 +1259,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         options: entry.request.options,
         description: "从请求历史恢复",
         pre_request_script: "",
+        pre_request_operations: [],
         test_script: "",
         java_ref: null,
         schema: null,
@@ -1580,6 +1645,8 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   isQuickRequest={!active.apiId}
                   focusTab={editorFocus?.tab ?? null}
                   focusTabVersion={editorFocus?.version}
+                  scripts={tree.scripts}
+                  inheritedPreRequestGroups={activePreRequestGroups}
                   onOpenScriptLibrary={(target) => {
                     const projectId = tree.collections.find(
                       (collection) => collection.id === active.draft.collection_id,
@@ -1855,6 +1922,54 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           }}
         />
       ) : null}
+      {scopeOperationsEditor ? (
+        <PreRequestOperationsDialog
+          title={scopeOperationsEditor.title}
+          operations={scopeOperationsEditor.operations}
+          scripts={tree.scripts}
+          legacyScript={scopeOperationsEditor.legacyScript}
+          inheritedGroups={scopeOperationsEditor.inheritedGroups}
+          busy={scopeOperationsSaving}
+          onChange={(operations) =>
+            setScopeOperationsEditor((current) => current ? { ...current, operations } : current)
+          }
+          onOpenScriptLibrary={() => {
+            if (!scopeOperationsEditor.projectId) {
+              props.onToast("请先将集合归入项目，再选择项目脚本");
+              return;
+            }
+            setScriptApplyContext({
+              scope: "scope_editor",
+              id: scopeOperationsEditor.id,
+              projectId: scopeOperationsEditor.projectId,
+              target: "pre",
+              label: scopeOperationsEditor.scope === "project" ? "项目前置" : "集合前置",
+            });
+            setScriptLibraryOpen(true);
+          }}
+          onClearLegacy={() =>
+            setScopeOperationsEditor((current) => current ? { ...current, legacyScript: "" } : current)
+          }
+          onSave={() => {
+            const editor = scopeOperationsEditor;
+            setScopeOperationsSaving(true);
+            void api.wsSetPreRequestOperations(editor.scope, editor.id, editor.operations)
+              .then(async () => {
+                if (editor.legacyScript !== editor.initialLegacyScript) {
+                  await api.wsSetPreRequestScript(editor.scope, editor.id, editor.legacyScript);
+                }
+                await reload();
+                setScopeOperationsEditor(null);
+                props.onToast("前置操作已保存");
+              })
+              .catch((error) => props.onToast(`保存前置操作失败：${String(error)}`))
+              .finally(() => setScopeOperationsSaving(false));
+          }}
+          onClose={() => {
+            if (!scopeOperationsSaving) setScopeOperationsEditor(null);
+          }}
+        />
+      ) : null}
       {scriptLibraryOpen ? (
         <ScriptLibraryDialog
           projects={tree.projects}
@@ -1884,6 +1999,14 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           }}
           onApply={async (script, target) => {
             const context = scriptApplyContext;
+            const expectedProjectId = context?.projectId
+              ?? tree.collections.find(
+                (collection) => collection.id === active?.draft.collection_id,
+              )?.project_id;
+            if (target === "pre" && script.project_id !== expectedProjectId) {
+              props.onToast("前置操作只能引用当前项目的脚本");
+              return false;
+            }
             if (context) {
               if (context.target !== target) return false;
               if (context.scope === "draft") {
@@ -1892,46 +2015,37 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
                   props.onToast("目标接口草稿已关闭");
                   return false;
                 }
-                const field = target === "pre" ? "pre_request_script" : "test_script";
-                patchTab(tab.key, {
-                  draft: {
-                    ...tab.draft,
-                    [field]: appendScript(tab.draft[field], script.code),
-                  },
-                  dirty: true,
-                });
-              } else if (context.scope === "api") {
-                const openTab = tabs.find((item) => item.apiId === context.id);
-                if (openTab) {
-                  patchTab(openTab.key, {
+                if (target === "pre") {
+                  patchTab(tab.key, {
                     draft: {
-                      ...openTab.draft,
-                      pre_request_script: appendScript(
-                        openTab.draft.pre_request_script,
-                        script.code,
-                      ),
+                      ...tab.draft,
+                      pre_request_operations: [
+                        ...tab.draft.pre_request_operations,
+                        createPreRequestOperation("script_ref", script.id),
+                      ],
                     },
                     dirty: true,
                   });
                 } else {
-                  const item = await api.wsGetApi(context.id);
-                  await api.wsSetPreRequestScript(
-                    "api",
-                    context.id,
-                    appendScript(item.pre_request_script, script.code),
-                  );
-                  await reload();
+                  patchTab(tab.key, {
+                    draft: {
+                      ...tab.draft,
+                      test_script: appendScript(tab.draft.test_script, script.code),
+                    },
+                    dirty: true,
+                  });
                 }
               } else {
-                const current = context.scope === "project"
-                  ? tree.projects.find((project) => project.id === context.id)?.pre_request_script
-                  : tree.collections.find((collection) => collection.id === context.id)?.pre_request_script;
-                await api.wsSetPreRequestScript(
-                  context.scope,
-                  context.id,
-                  appendScript(current, script.code),
-                );
-                await reload();
+                setScopeOperationsEditor((current) => {
+                  if (!current || current.id !== context.id) return current;
+                  return {
+                    ...current,
+                    operations: [
+                      ...current.operations,
+                      createPreRequestOperation("script_ref", script.id),
+                    ],
+                  };
+                });
               }
               setScriptLibraryOpen(false);
               setScriptApplyContext(null);
@@ -1941,12 +2055,19 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
               props.onToast("请先打开接口，再应用脚本");
               return false;
             }
-            const field = target === "pre" ? "pre_request_script" : "test_script";
             patchTab(active.key, {
-              draft: {
-                ...active.draft,
-                [field]: appendScript(active.draft[field], script.code),
-              },
+              draft: target === "pre"
+                ? {
+                    ...active.draft,
+                    pre_request_operations: [
+                      ...active.draft.pre_request_operations,
+                      createPreRequestOperation("script_ref", script.id),
+                    ],
+                  }
+                : {
+                    ...active.draft,
+                    test_script: appendScript(active.draft.test_script, script.code),
+                  },
               dirty: true,
             });
             setScriptLibraryOpen(false);

@@ -222,6 +222,23 @@ export interface SourceRef {
 
 export type SyncState = "manual" | "synced" | "updated" | "orphaned";
 
+export type PreRequestOperationKind =
+  | "script_ref"
+  | "set_variable"
+  | "assertion"
+  | "sub_request";
+
+export interface PreRequestOperation {
+  id: string;
+  enabled: boolean;
+  kind: PreRequestOperationKind;
+  script_id?: string | null;
+  name: string;
+  value: string;
+  method: string;
+  url: string;
+}
+
 export interface ApiItem {
   id: string;
   collection_id: string;
@@ -236,6 +253,7 @@ export interface ApiItem {
   options?: RequestOptions | null;
   description: string;
   pre_request_script: string;
+  pre_request_operations: PreRequestOperation[];
   test_script: string;
   java_ref?: string | null;
   schema?: ApiSchema | null;
@@ -395,6 +413,7 @@ export interface Collection {
   auth?: AuthSpec | null;
   variables: Record<string, string>;
   pre_request_script: string;
+  pre_request_operations: PreRequestOperation[];
   created_at: number;
   updated_at: number;
 }
@@ -405,6 +424,7 @@ export interface WorkspaceProject {
   name: string;
   description: string;
   pre_request_script: string;
+  pre_request_operations: PreRequestOperation[];
   created_at: number;
   updated_at: number;
 }
