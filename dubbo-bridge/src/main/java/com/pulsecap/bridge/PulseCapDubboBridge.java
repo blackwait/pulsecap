@@ -47,6 +47,7 @@ public final class PulseCapDubboBridge {
         String endpoint = text(spec, "endpoint", "");
         String service = text(spec, "interface_name", "");
         String method = text(spec, "method_name", "");
+        int timeoutMs = integer(request, "timeout_ms", 30_000, 100, 300_000);
         try {
             if (service.isBlank() || method.isBlank()) throw new IllegalArgumentException("interface_name 和 method_name 不能为空");
             ReferenceConfig<GenericService> reference = new ReferenceConfig<>();
@@ -57,9 +58,14 @@ public final class PulseCapDubboBridge {
             if (spec.has("group") && !spec.get("group").isJsonNull()) reference.setGroup(text(spec, "group", null));
             if (spec.has("version") && !spec.get("version").isJsonNull()) reference.setVersion(text(spec, "version", null));
             String application = text(spec, "application", "pulsecap-rpc-client");
-            reference.setApplication(new ApplicationConfig(application.isBlank() ? "pulsecap-rpc-client" : application));
+            ApplicationConfig applicationConfig = new ApplicationConfig(application.isBlank() ? "pulsecap-rpc-client" : application);
+            applicationConfig.setQosEnable(false);
+            reference.setApplication(applicationConfig);
             if (spec.has("registry") && !spec.get("registry").isJsonNull()) reference.setRegistry(new RegistryConfig(text(spec, "registry", null)));
             if (!serialization.isBlank()) reference.setParameters(Map.of("serialization", serialization));
+            reference.setTimeout(timeoutMs);
+            reference.setRetries(0);
+            reference.setCheck(false);
             GenericService client = reference.get();
             List<String> parameterTypes = strings(spec.getAsJsonArray("parameter_types"));
             Object[] arguments = arguments(spec, parameterTypes.size());
@@ -135,5 +141,11 @@ public final class PulseCapDubboBridge {
     private static String text(JsonObject object, String name, String fallback) {
         JsonElement value = object.get(name);
         return value == null || value.isJsonNull() ? fallback : value.getAsString();
+    }
+
+    private static int integer(JsonObject object, String name, int fallback, int min, int max) {
+        JsonElement value = object.get(name);
+        if (value == null || value.isJsonNull()) return fallback;
+        return Math.max(min, Math.min(max, value.getAsInt()));
     }
 }

@@ -1788,7 +1788,12 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
               >
                 <div className="min-h-0 flex-1">
                   {active.draft.transport === "dubbo" ? (
-                    <RpcResponsePanel response={active.rpcResponse ?? null} error={active.error ?? null} loading={!!active.loading} />
+                    <RpcResponsePanel
+                      response={active.rpcResponse ?? null}
+                      error={active.error ?? null}
+                      loading={!!active.loading}
+                      schema={active.draft.schema}
+                    />
                   ) : (
                     <ResponsePanel
                       response={active.response ?? null}

@@ -3830,10 +3830,23 @@ textarea:focus {
 .pc-api-tree-scroll {
   overscroll-behavior: contain;
   overflow-anchor: none;
+  contain: layout paint;
 }
 
 .pc-api-tree-row {
   min-height: 30px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
+}
+
+.pc-debug-tree {
+  overscroll-behavior: contain;
+  contain: layout paint;
+}
+
+.pc-debug-tree .pc-tree-child {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }
 
 /* 接口名固定单行省略，避免滚动时文字重排闪烁 */

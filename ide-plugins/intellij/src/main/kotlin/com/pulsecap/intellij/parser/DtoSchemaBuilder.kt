@@ -62,7 +62,13 @@ internal class DtoSchemaBuilder {
             val itemType = classType.parameters.firstOrNull() ?: PsiType.getJavaLangObject(psiClass.manager, psiClass.resolveScope)
             return listOf(sample(itemType, "$path[]", depth + 1, visiting, docs))
         }
-        if (isMap(psiClass)) return linkedMapOf<String, Any?>()
+        if (isMap(psiClass)) {
+            val valueType = classType.parameters.getOrNull(1)
+                ?: PsiType.getJavaLangObject(psiClass.manager, psiClass.resolveScope)
+            val valuePath = if (path.isBlank()) "*" else "$path.*"
+            sample(valueType, valuePath, depth + 1, visiting, docs)
+            return linkedMapOf<String, Any?>()
+        }
         if (psiClass.isEnum) return enumValues(psiClass).firstOrNull()?.code ?: psiClass.fields
             .filterIsInstance<PsiEnumConstant>()
             .firstOrNull()

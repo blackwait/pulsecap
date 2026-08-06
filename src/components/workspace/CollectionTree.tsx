@@ -52,6 +52,48 @@ interface TreeDnd {
   dropApi: (api: ApiSummary, ev: React.DragEvent) => void;
 }
 
+interface TreeIndex {
+  foldersByParent: Map<string, FolderItem[]>;
+  apisByParent: Map<string, ApiSummary[]>;
+  folderById: Map<string, FolderItem>;
+}
+
+function collectionNodeKey(collectionId: string) {
+  return `collection:${collectionId}`;
+}
+
+function folderNodeKey(folderId: string) {
+  return `folder:${folderId}`;
+}
+
+function buildTreeIndex(folders: FolderItem[], apis: ApiSummary[]): TreeIndex {
+  const foldersByParent = new Map<string, FolderItem[]>();
+  const apisByParent = new Map<string, ApiSummary[]>();
+  const folderById = new Map<string, FolderItem>();
+  for (const folder of folders) {
+    folderById.set(folder.id, folder);
+    const key = folder.parent_id
+      ? folderNodeKey(folder.parent_id)
+      : collectionNodeKey(folder.collection_id);
+    const siblings = foldersByParent.get(key);
+    if (siblings) siblings.push(folder);
+    else foldersByParent.set(key, [folder]);
+  }
+  for (const api of apis) {
+    const key = api.folder_id
+      ? folderNodeKey(api.folder_id)
+      : collectionNodeKey(api.collection_id);
+    const siblings = apisByParent.get(key);
+    if (siblings) siblings.push(api);
+    else apisByParent.set(key, [api]);
+  }
+  const bySortAndName = (left: { sort: number; name: string }, right: { sort: number; name: string }) =>
+    left.sort - right.sort || left.name.localeCompare(right.name);
+  foldersByParent.forEach((items) => items.sort(bySortAndName));
+  apisByParent.forEach((items) => items.sort(bySortAndName));
+  return { foldersByParent, apisByParent, folderById };
+}
+
 function zoneAt(ev: React.DragEvent, allowInside: boolean): DropZone {
   const rect = ev.currentTarget.getBoundingClientRect();
   const ratio = (ev.clientY - rect.top) / Math.max(rect.height, 1);
@@ -213,6 +255,26 @@ export function CollectionTree(props: {
     );
   }, [methodFilter, props.tree.apis, q, syncFilter]);
 
+  const treeIndex = useMemo(
+    () => buildTreeIndex(props.tree.folders, props.tree.apis),
+    [props.tree.apis, props.tree.folders],
+  );
+
+  const matchedFolderIds = useMemo(() => {
+    if (!matched) return null;
+    const result = new Set<string>();
+    for (const api of props.tree.apis) {
+      if (!matched.has(api.id)) continue;
+      let folderId = api.folder_id;
+      while (folderId) {
+        if (result.has(folderId)) break;
+        result.add(folderId);
+        folderId = treeIndex.folderById.get(folderId)?.parent_id ?? null;
+      }
+    }
+    return result;
+  }, [matched, props.tree.apis, treeIndex]);
+
   const rpcCollectionIds = useMemo(
     () => new Set(
       props.tree.apis
@@ -260,7 +322,6 @@ export function CollectionTree(props: {
       const expand = (id: string) => {
         if (next.delete(id)) changed = true;
       };
-      const folderById = new Map(props.tree.folders.map((folder) => [folder.id, folder]));
       const collectionById = new Map(props.tree.collections.map((collection) => [collection.id, collection]));
       for (const api of props.tree.apis) {
         if (!matched.has(api.id)) continue;
@@ -268,7 +329,7 @@ export function CollectionTree(props: {
         let folderId: string | null | undefined = api.folder_id;
         while (folderId) {
           expand(folderId);
-          folderId = folderById.get(folderId)?.parent_id;
+          folderId = treeIndex.folderById.get(folderId)?.parent_id;
         }
         const projectId = collectionById.get(api.collection_id)?.project_id;
         if (projectId) expand(`project:${projectId}`);
@@ -276,7 +337,7 @@ export function CollectionTree(props: {
       }
       return changed ? next : current;
     });
-  }, [matched, props.tree.apis, props.tree.collections, props.tree.folders]);
+  }, [matched, props.tree.apis, props.tree.collections, treeIndex]);
 
   const finishDrag = () => {
     setDrag(null);
@@ -452,9 +513,10 @@ export function CollectionTree(props: {
               key={collection.id}
               collection={collection}
               protocol={section.protocol}
-              tree={props.tree}
+              treeIndex={treeIndex}
               collapsed={collapsed}
               matched={matched}
+              matchedFolderIds={matchedFolderIds}
               activeApiId={props.activeApiId}
               onToggle={toggle}
               onOpenApi={props.onOpenApi}
@@ -680,9 +742,10 @@ function CollectionSectionHeader(props: {
 function CollectionNode(props: {
   collection: Collection;
   protocol: CollectionProtocol;
-  tree: WorkspaceTree;
+  treeIndex: TreeIndex;
   collapsed: Set<string>;
   matched: Set<string> | null;
+  matchedFolderIds: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
   onOpenApi: (id: string) => void;
@@ -716,12 +779,9 @@ function CollectionNode(props: {
   const open = !props.collapsed.has(c.id);
   const rpc = props.protocol === "rpc";
 
-  const rootFolders = props.tree.folders
-    .filter((f) => f.collection_id === c.id && !f.parent_id)
-    .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-  const rootApis = props.tree.apis
-    .filter((a) => a.collection_id === c.id && !a.folder_id)
-    .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+  const rootKey = collectionNodeKey(c.id);
+  const rootFolders = props.treeIndex.foldersByParent.get(rootKey) ?? [];
+  const rootApis = props.treeIndex.apisByParent.get(rootKey) ?? [];
 
   return (
     <div>
@@ -781,9 +841,10 @@ function CollectionNode(props: {
               key={f.id}
               folder={f}
               depth={1}
-              tree={props.tree}
+              treeIndex={props.treeIndex}
               collapsed={props.collapsed}
               matched={props.matched}
+              matchedFolderIds={props.matchedFolderIds}
               activeApiId={props.activeApiId}
               onToggle={props.onToggle}
               onOpenApi={props.onOpenApi}
@@ -830,9 +891,10 @@ function CollectionNode(props: {
 function FolderNode(props: {
   folder: FolderItem;
   depth: number;
-  tree: WorkspaceTree;
+  treeIndex: TreeIndex;
   collapsed: Set<string>;
   matched: Set<string> | null;
+  matchedFolderIds: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
   onOpenApi: (id: string) => void;
@@ -864,31 +926,10 @@ function FolderNode(props: {
   const f = props.folder;
   const open = !props.collapsed.has(f.id);
 
-  const children = props.tree.folders
-    .filter((x) => x.parent_id === f.id)
-    .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-  const apis = props.tree.apis
-    .filter((a) => a.folder_id === f.id)
-    .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-
-  const visibleApis = apis.filter((a) => !props.matched || props.matched.has(a.id));
-  // 搜索时隐藏自身及子孙均无命中的文件夹
-  const hasMatchedDescendant = (() => {
-    if (!props.matched) return true;
-    if (visibleApis.length > 0) return true;
-    const queue = [...children];
-    while (queue.length) {
-      const node = queue.shift()!;
-      if (props.tree.apis.some((api) => api.folder_id === node.id && props.matched!.has(api.id))) {
-        return true;
-      }
-      for (const child of props.tree.folders) {
-        if (child.parent_id === node.id) queue.push(child);
-      }
-    }
-    return false;
-  })();
-  if (props.matched && !hasMatchedDescendant) return null;
+  const parentKey = folderNodeKey(f.id);
+  const children = props.treeIndex.foldersByParent.get(parentKey) ?? [];
+  const apis = props.treeIndex.apisByParent.get(parentKey) ?? [];
+  if (props.matched && !props.matchedFolderIds?.has(f.id)) return null;
 
   return (
     <div>
@@ -940,9 +981,10 @@ function FolderNode(props: {
               key={cf.id}
               folder={cf}
               depth={props.depth + 1}
-              tree={props.tree}
+              treeIndex={props.treeIndex}
               collapsed={props.collapsed}
               matched={props.matched}
+              matchedFolderIds={props.matchedFolderIds}
               activeApiId={props.activeApiId}
               onToggle={props.onToggle}
               onOpenApi={props.onOpenApi}

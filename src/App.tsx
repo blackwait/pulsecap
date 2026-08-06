@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { SessionList } from "./components/SessionList";
@@ -14,7 +14,6 @@ import { DevicePage } from "./components/DevicePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { RulesPage } from "./components/RulesPage";
 import { TokenPage } from "./components/TokenPage";
-import { WorkspacePage } from "./components/workspace/WorkspacePage";
 import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
 import { writeClipboard } from "./lib/clipboard";
@@ -31,6 +30,10 @@ import {
   type SessionDetail,
   type SessionSummary,
 } from "./types";
+
+const WorkspacePage = lazy(() =>
+  import("./components/workspace/WorkspacePage").then((module) => ({ default: module.WorkspacePage })),
+);
 
 const emptyStatus: ProxyStatus = {
   running: false,
@@ -83,6 +86,67 @@ function capturedRequestSpec(detail: SessionDetail): RequestSpec {
   };
 }
 
+function sameSessionSummary(left: SessionSummary, right: SessionSummary) {
+  const leftTimings = left.timings;
+  const rightTimings = right.timings;
+  return left === right || (
+    left.id === right.id &&
+    left.index === right.index &&
+    left.method === right.method &&
+    left.url === right.url &&
+    left.host === right.host &&
+    left.path === right.path &&
+    left.status === right.status &&
+    left.protocol === right.protocol &&
+    left.http_version === right.http_version &&
+    left.is_websocket === right.is_websocket &&
+    left.source === right.source &&
+    left.remote_ip === right.remote_ip &&
+    left.process_name === right.process_name &&
+    left.req_size === right.req_size &&
+    left.res_size === right.res_size &&
+    left.res_content_type === right.res_content_type &&
+    left.res_body_kind === right.res_body_kind &&
+    left.started_at === right.started_at &&
+    left.ended_at === right.ended_at &&
+    left.error === right.error &&
+    leftTimings.dns_ms === rightTimings.dns_ms &&
+    leftTimings.connect_ms === rightTimings.connect_ms &&
+    leftTimings.tls_ms === rightTimings.tls_ms &&
+    leftTimings.ttfb_ms === rightTimings.ttfb_ms &&
+    leftTimings.download_ms === rightTimings.download_ms &&
+    leftTimings.total_ms === rightTimings.total_ms
+  );
+}
+
+function sameSessionList(left: SessionSummary[], right: SessionSummary[]) {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((session, index) => sameSessionSummary(session, right[index]));
+}
+
+function sameProxyStatus(left: ProxyStatus, right: ProxyStatus) {
+  return left === right || (
+    left.running === right.running &&
+    left.port === right.port &&
+    left.listen_addr === right.listen_addr &&
+    left.system_proxy === right.system_proxy &&
+    left.system_proxy_pending === right.system_proxy_pending &&
+    left.enhanced_capture === right.enhanced_capture &&
+    left.enhanced_capture_pending === right.enhanced_capture_pending &&
+    left.enhanced_capture_supported === right.enhanced_capture_supported &&
+    left.enhanced_capture_message === right.enhanced_capture_message &&
+    left.session_count === right.session_count &&
+    left.capturing === right.capturing &&
+    left.cert_ready === right.cert_ready &&
+    left.host_rule_count === right.host_rule_count &&
+    left.rewrite_rule_count === right.rewrite_rule_count &&
+    left.ssl_enabled === right.ssl_enabled &&
+    left.lan_ips.length === right.lan_ips.length &&
+    left.lan_ips.every((ip, index) => ip === right.lan_ips[index])
+  );
+}
+
 export default function App() {
   const [nav, setNav] = useState<NavKey>("capture");
   const [status, setStatus] = useState<ProxyStatus>(emptyStatus);
@@ -122,7 +186,8 @@ export default function App() {
 
   const refreshStatus = useCallback(async () => {
     try {
-      setStatus(await api.getProxyStatus());
+      const next = await api.getProxyStatus();
+      setStatus((current) => sameProxyStatus(current, next) ? current : next);
     } catch {
       /* preview */
     }
@@ -158,8 +223,8 @@ export default function App() {
           api.exportRootCert().catch(() => ""),
           api.getRules().catch(() => emptyRules),
         ]);
-        setStatus(st);
-        setSessions(list);
+        setStatus((current) => sameProxyStatus(current, st) ? current : st);
+        setSessions((current) => sameSessionList(current, list) ? current : list);
         setSettingsState(stg);
         setFingerprint(fp);
         setCertPath(path);
@@ -187,8 +252,8 @@ export default function App() {
           api.listSessions(),
         ]);
         if (disposed) return;
-        setStatus(st);
-        setSessions(list);
+        setStatus((current) => sameProxyStatus(current, st) ? current : st);
+        setSessions((current) => sameSessionList(current, list) ? current : list);
       } catch {
         /* 应用关闭或 Rust 重启期间忽略一次回读失败 */
       } finally {
@@ -206,28 +271,48 @@ export default function App() {
 
   useEffect(() => {
     let disposed = false;
+    let flushFrame: number | null = null;
+    const pending = new Map<string, SessionSummary>();
 
     const unsubs: Array<() => void> = [];
     api
       .onSessionUpsert((s) => {
-        setSessions((prev) => {
-          const idx = prev.findIndex((x) => x.id === s.id);
-          if (idx >= 0) {
-            const next = prev.slice();
-            next[idx] = s;
-            return next;
-          }
-          // cap UI-side growth for safety
-          const next = prev.length > 8000 ? prev.slice(prev.length - 7000) : prev.slice();
-          next.push(s);
-          return next;
+        if (disposed) return;
+        pending.set(s.id, s);
+        if (flushFrame !== null) return;
+        flushFrame = window.requestAnimationFrame(() => {
+          flushFrame = null;
+          if (disposed || pending.size === 0) return;
+          const updates = [...pending.values()];
+          pending.clear();
+          setSessions((current) => {
+            const next = current.length > 8000
+              ? current.slice(current.length - 7000)
+              : current.slice();
+            const indexById = new Map(next.map((session, index) => [session.id, index]));
+            let changed = next.length !== current.length;
+            for (const update of updates) {
+              const index = indexById.get(update.id);
+              if (index === undefined) {
+                indexById.set(update.id, next.length);
+                next.push(update);
+                changed = true;
+              } else if (!sameSessionSummary(next[index], update)) {
+                next[index] = update;
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
         });
       })
       .then((u) => {
         if (disposed) u();
         else unsubs.push(u);
       });
-    api.onProxyStatus((s) => setStatus(s)).then((u) => {
+    api.onProxyStatus((s) => {
+      setStatus((current) => sameProxyStatus(current, s) ? current : s);
+    }).then((u) => {
       if (disposed) u();
       else unsubs.push(u);
     });
@@ -237,13 +322,15 @@ export default function App() {
     });
     return () => {
       disposed = true;
+      if (flushFrame !== null) window.cancelAnimationFrame(flushFrame);
+      pending.clear();
       unsubs.forEach((u) => u());
     };
   }, [showToast]);
 
   // 仅在选中会话本身变化时拉详情，避免抓包列表高频 upsert/轮询导致整表详情反复 IPC + 重渲染卡顿
   const selectedFingerprint = useMemo(() => {
-    if (!selectedId) return null;
+    if (nav !== "capture" || !selectedId) return null;
     const s = sessions.find((item) => item.id === selectedId);
     if (!s) return selectedId;
     return [
@@ -256,11 +343,12 @@ export default function App() {
       s.timings.total_ms ?? "",
       s.timings.ttfb_ms ?? "",
     ].join("|");
-  }, [selectedId, sessions]);
+  }, [nav, selectedId, sessions]);
 
   const [, startDetailTransition] = useTransition();
 
   useEffect(() => {
+    if (nav !== "capture") return;
     if (!selectedId) {
       setDetail(null);
       return;
@@ -278,9 +366,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId, selectedFingerprint, startDetailTransition]);
+  }, [nav, selectedId, selectedFingerprint, startDetailTransition]);
 
   const filtered = useMemo(() => {
+    if (nav !== "capture") return [];
     const q = filter.trim().toLowerCase();
     const hq = hostQuery.trim().toLowerCase();
     return sessions.filter((s) => {
@@ -344,7 +433,7 @@ export default function App() {
         (s.remote_ip || "").toLowerCase().includes(q)
       );
     });
-  }, [sessions, filter, hostFilter, hostQuery, protoFilter]);
+  }, [nav, sessions, filter, hostFilter, hostQuery, protoFilter]);
   const onStart = async () => {
     try {
       const s = await api.startProxy();
@@ -946,7 +1035,11 @@ export default function App() {
           </div>
         )}
 
-        {nav === "workspace" && <WorkspacePage onToast={showToast} />}
+        {nav === "workspace" && (
+          <Suspense fallback={<div className="pc-empty" aria-label="正在加载接口工坊" />}>
+            <WorkspacePage onToast={showToast} />
+          </Suspense>
+        )}
 
         {nav === "cert" && (
           <div className="pc-page">

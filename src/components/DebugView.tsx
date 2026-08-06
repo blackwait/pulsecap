@@ -49,6 +49,27 @@ const PROTO_FILTERS = [
   "二进制",
 ] as const;
 
+function DebugTreeSection(props: {
+  open: boolean;
+  label: string;
+  onToggle: () => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div>
+      <button className="pc-tree-section" onClick={props.onToggle}>
+        {props.open ? (
+          <ChevronDown size={13} className="pc-tree-caret" />
+        ) : (
+          <ChevronRight size={13} className="pc-tree-caret" />
+        )}
+        <span className="flex-1 text-left truncate">{props.label}</span>
+      </button>
+      {props.open ? props.children : null}
+    </div>
+  );
+}
+
 export function DebugSidePanel(props: {
   sessions: SessionSummary[];
   activeHost: string | null;
@@ -107,37 +128,29 @@ export function DebugSidePanel(props: {
     };
   }, []);
 
-  const hosts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of props.sessions) {
-      const h = s.host || "(unknown)";
-      map.set(h, (map.get(h) || 0) + 1);
+  const { hosts, apps, deviceGroups, protocolGroups } = useMemo(() => {
+    const hostCounts = new Map<string, number>();
+    const appCounts = new Map<string, number>();
+    const deviceCounts = new Map<string, number>();
+    const protocolCounts = new Map<string, number>();
+    for (const session of props.sessions) {
+      const host = session.host || "(unknown)";
+      hostCounts.set(host, (hostCounts.get(host) ?? 0) + 1);
+      if (session.process_name) {
+        appCounts.set(session.process_name, (appCounts.get(session.process_name) ?? 0) + 1);
+      }
+      deviceCounts.set(session.source, (deviceCounts.get(session.source) ?? 0) + 1);
+      const protocol = session.protocol || "未知";
+      protocolCounts.set(protocol, (protocolCounts.get(protocol) ?? 0) + 1);
     }
-    return [...map.entries()].map(([host, count]) => ({ host, count }));
-  }, [props.sessions]);
-
-  const apps = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of props.sessions) {
-      const p = s.process_name;
-      if (!p) continue;
-      map.set(p, (map.get(p) || 0) + 1);
-    }
-    return [...map.entries()]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [props.sessions]);
-
-  const deviceGroups = useMemo(() => {
-    const counts = new Map<string, number>();
-    props.sessions.forEach((session) => counts.set(session.source, (counts.get(session.source) ?? 0) + 1));
-    return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
-  }, [props.sessions]);
-
-  const protocolGroups = useMemo(() => {
-    const counts = new Map<string, number>();
-    props.sessions.forEach((session) => counts.set(session.protocol || "未知", (counts.get(session.protocol || "未知") ?? 0) + 1));
-    return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
+    return {
+      hosts: [...hostCounts.entries()].map(([host, count]) => ({ host, count })),
+      apps: [...appCounts.entries()]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      deviceGroups: [...deviceCounts.entries()].sort(([left], [right]) => left.localeCompare(right)),
+      protocolGroups: [...protocolCounts.entries()].sort(([left], [right]) => left.localeCompare(right)),
+    };
   }, [props.sessions]);
 
   const pinSet = useMemo(() => new Set(pins), [pins]);
@@ -155,28 +168,14 @@ export function DebugSidePanel(props: {
     return [...pinned, ...rest];
   }, [hosts, query, pinSet]);
 
-  const toggle = (k: string) => setOpen((o) => ({ ...o, [k]: !o[k] }));
-
-  const Section = (p: { k: string; label: string; children?: React.ReactNode }) => (
-    <div>
-      <button className="pc-tree-section" onClick={() => toggle(p.k)}>
-        {open[p.k] ? (
-          <ChevronDown size={13} className="pc-tree-caret" />
-        ) : (
-          <ChevronRight size={13} className="pc-tree-caret" />
-        )}
-        <span className="flex-1 text-left truncate">{p.label}</span>
-      </button>
-      {open[p.k] ? p.children : null}
-    </div>
-  );
+  const toggle = (key: string) => setOpen((current) => ({ ...current, [key]: !current[key] }));
 
   return (
     <aside className="pc-debug-panel" style={{ width, flexBasis: width }}>
       <div className="pc-debug-panel-head">工作台</div>
 
       <div className="pc-debug-tree">
-        <Section k="device" label="设备">
+        <DebugTreeSection open={open.device} label="设备" onToggle={() => toggle("device")}>
           {deviceGroups.length === 0 ? <div className="pc-tree-empty">暂无设备流量</div> : deviceGroups.map(([source, count]) => (
             <button key={source} className={`pc-tree-child pc-tree-clickable ${props.filter === source ? "pc-tree-child-active" : ""}`} onClick={() => props.onFilter(props.filter === source ? "" : source)}>
               <Shield size={13} className="shrink-0 text-ink-faint" />
@@ -184,8 +183,8 @@ export function DebugSidePanel(props: {
               <span className="pc-tree-count">{count}</span>
             </button>
           ))}
-        </Section>
-        <Section k="app" label="应用程序">
+        </DebugTreeSection>
+        <DebugTreeSection open={open.app} label="应用程序" onToggle={() => toggle("app")}>
           {apps.length === 0 ? (
             <div className="pc-tree-empty">暂无</div>
           ) : (
@@ -202,8 +201,8 @@ export function DebugSidePanel(props: {
               </button>
             ))
           )}
-        </Section>
-        <Section k="domain" label="域名">
+        </DebugTreeSection>
+        <DebugTreeSection open={open.domain} label="域名" onToggle={() => toggle("domain")}>
           <button
             className={`pc-tree-child pc-tree-clickable ${
               props.activeHost == null ? "pc-tree-child-active" : ""
@@ -255,8 +254,8 @@ export function DebugSidePanel(props: {
             );
           })}
           {shownHosts.length === 0 ? <div className="pc-tree-empty">无匹配域名</div> : null}
-        </Section>
-        <Section k="struct" label="结构">
+        </DebugTreeSection>
+        <DebugTreeSection open={open.struct} label="结构" onToggle={() => toggle("struct")}>
           {protocolGroups.length === 0 ? <div className="pc-tree-empty">暂无协议数据</div> : protocolGroups.map(([protocol, count]) => (
             <button key={protocol} className={`pc-tree-child pc-tree-clickable ${props.proto === protocol ? "pc-tree-child-active" : ""}`} onClick={() => props.onProto(props.proto === protocol ? "全部" : protocol)}>
               <Cloud size={13} className="shrink-0 text-ink-faint" />
@@ -264,7 +263,7 @@ export function DebugSidePanel(props: {
               <span className="pc-tree-count">{count}</span>
             </button>
           ))}
-        </Section>
+        </DebugTreeSection>
       </div>
 
       <div className="pc-debug-panel-search">

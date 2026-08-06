@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PulseCap Icon - macOS Style</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #1a1b26;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+            padding: 40px;
+        }
+        .container {
+            text-align: center;
+        }
+        .icon-wrapper {
+            display: inline-block;
+            margin: 20px;
+        }
+        canvas {
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+        }
+        .controls {
+            margin-top: 30px;
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 30px rgba(102, 126, 234, 0.4);
+        }
+        button:active {
+            transform: translateY(0);
+        }
+        .size-label {
+            color: #a0a0b0;
+            font-size: 12px;
+            margin-top: 8px;
+            font-weight: 500;
+        }
+        h1 {
+            color: white;
+            margin-bottom: 10px;
+            font-size: 32px;
+            font-weight: 700;
+        }
+        .subtitle {
+            color: #7982a9;
+            margin-bottom: 30px;
+            font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>PulseCap Icon</h1>
+        <p class="subtitle">macOS Application Icon - MITM Packet Capture</p>
+        
+        <div class="icon-wrapper">
+            <canvas id="icon1024" width="1024" height="1024"></canvas>
+            <div class="size-label">1024×1024 (App Store)</div>
+        </div>
+        
+        <div class="icon-wrapper">
+            <canvas id="icon512" width="512" height="512"></canvas>
+            <div class="size-label">512×512 (@2x)</div>
+        </div>
+        
+        <div class="icon-wrapper">
+            <canvas id="icon256" width="256" height="256"></canvas>
+            <div class="size-label">256×256 (@1x)</div>
+        </div>
+        
+        <div class="controls">
+            <button onclick="downloadIcon(1024)">下载 1024px</button>
+            <button onclick="downloadIcon(512)">下载 512px</button>
+            <button onclick="downloadIcon(256)">下载 256px</button>
+            <button onclick="downloadAll()">下载全部尺寸</button>
+        </div>
+    </div>
+
+    <script>
+        function drawIcon(canvas) {
+            const ctx = canvas.getContext('2d');
+            const size = canvas.width;
+            const scale = size / 1024;
+            
+            // 清空画布
+            ctx.clearRect(0, 0, size, size);
+            
+            // 缩放上下文
+            ctx.save();
+            ctx.scale(scale, scale);
+            
+            // 圆角矩形背景
+            const cornerRadius = 220;
+            ctx.beginPath();
+            ctx.moveTo(cornerRadius, 0);
+            ctx.lineTo(1024 - cornerRadius, 0);
+            ctx.arcTo(1024, 0, 1024, cornerRadius, cornerRadius);
+            ctx.lineTo(1024, 1024 - cornerRadius);
+            ctx.arcTo(1024, 1024, 1024 - cornerRadius, 1024, cornerRadius);
+            ctx.lineTo(cornerRadius, 1024);
+            ctx.arcTo(0, 1024, 0, 1024 - cornerRadius, cornerRadius);
+            ctx.lineTo(0, cornerRadius);
+            ctx.arcTo(0, 0, cornerRadius, 0, cornerRadius);
+            ctx.closePath();
+            
+            // 渐变背景
+            const gradient = ctx.createLinearGradient(0, 0, 1024, 1024);
+            gradient.addColorStop(0, '#667eea');
+            gradient.addColorStop(0.5, '#764ba2');
+            gradient.addColorStop(1, '#5a4fcf');
+            ctx.fillStyle = gradient;
+            ctx.fill();
+            
+            // 添加光晕效果
+            const glowGradient1 = ctx.createRadialGradient(320, 240, 0, 320, 240, 300);
+            glowGradient1.addColorStop(0, 'rgba(255, 255, 255, 0.15)');
+            glowGradient1.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = glowGradient1;
+            ctx.fillRect(0, 0, 1024, 1024);
+            
+            const glowGradient2 = ctx.createRadialGradient(700, 700, 0, 700, 700, 250);
+            glowGradient2.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+            glowGradient2.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = glowGradient2;
+            ctx.fillRect(0, 0, 1024, 1024);
+            
+            // 绘制脉搏波形
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.lineWidth = 32;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.shadowColor = 'rgba(255, 255, 255, 0.25)';
+            ctx.shadowBlur = 15;
+            
+            ctx.beginPath();
+            // 起始平线
+            ctx.moveTo(150, 512);
+            ctx.lineTo(240, 512);
+            
+            // 第一个小上升
+            ctx.lineTo(290, 440);
+            
+            // 主峰（降低高度）
+            ctx.lineTo(360, 260);
+            ctx.lineTo(430, 720);
+            
+            // 反弹峰
+            ctx.lineTo(500, 490);
+            
+            // 平稳段
+            ctx.lineTo(550, 512);
+            ctx.lineTo(620, 512);
+            
+            // 第二个峰（降低高度）
+            ctx.lineTo(680, 360);
+            ctx.lineTo(740, 610);
+            
+            // 结束段
+            ctx.lineTo(790, 512);
+            ctx.lineTo(870, 512);
+            
+            ctx.stroke();
+            
+            // 重置阴影
+            ctx.shadowColor = 'transparent';
+            ctx.shadowBlur = 0;
+            
+            // 绘制网络节点（小圆点）
+            const dots = [
+                { x: 360, y: 260, r: 12, opacity: 0.85 },
+                { x: 680, y: 360, r: 10, opacity: 0.65 },
+                { x: 500, y: 490, r: 9, opacity: 0.55 },
+                { x: 740, y: 610, r: 8, opacity: 0.45 }
+            ];
+            
+            dots.forEach(dot => {
+                ctx.beginPath();
+                ctx.arc(dot.x, dot.y, dot.r, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 255, 255, ${dot.opacity})`;
+                ctx.fill();
+                
+                // 添加外圈光晕
+                const dotGlow = ctx.createRadialGradient(dot.x, dot.y, 0, dot.x, dot.y, dot.r * 2.5);
+                dotGlow.addColorStop(0, `rgba(255, 255, 255, ${dot.opacity * 0.3})`);
+                dotGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                ctx.fillStyle = dotGlow;
+                ctx.beginPath();
+                ctx.arc(dot.x, dot.y, dot.r * 2.5, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            
+            // 绘制数据包装饰（右下角，缩小）
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+            ctx.beginPath();
+            ctx.moveTo(780, 820);
+            ctx.lineTo(900, 820);
+            ctx.lineTo(900, 920);
+            ctx.quadraticCurveTo(900, 940, 885, 940);
+            ctx.lineTo(780, 940);
+            ctx.closePath();
+            ctx.fill();
+            
+            // 数据包内的小线条
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            for (let i = 0; i < 3; i++) {
+                ctx.beginPath();
+                ctx.moveTo(800, 850 + i * 22);
+                ctx.lineTo(880, 850 + i * 22);
+                ctx.stroke();
+            }
+            
+            ctx.restore();
+        }
+        
+        function downloadIcon(size) {
+            const canvas = document.getElementById(`icon${size}`);
+            const link = document.createElement('a');
+            link.download = `pulsecap-icon-${size}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+        }
+        
+        function downloadAll() {
+            [1024, 512, 256].forEach((size, index) => {
+                setTimeout(() => downloadIcon(size), index * 300);
+            });
+        }
+        
+        // 绘制所有尺寸
+        window.onload = function() {
+            ['icon1024', 'icon512', 'icon256'].forEach(id => {
+                drawIcon(document.getElementById(id));
+            });
+        };
+    </script>
+</body>
+</html>

@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+const DUBBO_BRIDGE_STARTUP_GRACE_MS: u64 = 15_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcResponseResult {
     pub success: bool,
@@ -104,12 +106,19 @@ async fn invoke_bridge(
         .is_some_and(|extension| extension == "jar")
     {
         let mut command = Command::new(std::env::var("JAVA_BIN").unwrap_or_else(|_| "java".into()));
-        command.arg("-jar").arg(&bridge);
+        command
+            .args([
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                "--add-opens=java.base/java.math=ALL-UNNAMED",
+            ])
+            .arg("-jar")
+            .arg(&bridge);
         command
     } else {
         Command::new(&bridge)
     };
     let mut child = command
+        .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -126,12 +135,20 @@ async fn invoke_bridge(
         .await?;
     stdin.write_all(b"\n").await?;
     drop(stdin);
+    let invocation_timeout_ms = timeout_ms.clamp(100, 300_000);
+    let bridge_timeout_ms = invocation_timeout_ms.saturating_add(DUBBO_BRIDGE_STARTUP_GRACE_MS);
     let output = tokio::time::timeout(
-        Duration::from_millis(timeout_ms.clamp(100, 300_000)),
+        Duration::from_millis(bridge_timeout_ms),
         child.wait_with_output(),
     )
     .await
-    .context("Dubbo Bridge 调用超时")??;
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "Dubbo Bridge 总超时：业务调用超时 {} ms，Bridge 启动宽限 {} ms",
+            invocation_timeout_ms,
+            DUBBO_BRIDGE_STARTUP_GRACE_MS
+        )
+    })??;
     if !output.status.success() {
         anyhow::bail!(
             "Dubbo Bridge 退出码 {:?}: {}",

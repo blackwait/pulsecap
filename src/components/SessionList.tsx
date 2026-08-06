@@ -120,6 +120,8 @@ export function SessionList(props: {
   const isMac = /mac/i.test(navigator.platform);
   const parentRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollFrameRef = useRef<number | null>(null);
+  const pendingScrollTopRef = useRef(0);
   const [viewportH, setViewportH] = useState(600);
   const stickToBottom = useRef(true);
   const [sort, setSort] = useState<{ key: ColumnKey; direction: SortDirection }>({
@@ -128,6 +130,8 @@ export function SessionList(props: {
   });
   const [cols] = useState<ColumnKey[]>(() => loadVisibleColumns());
   const [widths, setWidths] = useState<Partial<Record<ColumnKey, number>>>(() => loadColumnWidths());
+  const widthsRef = useRef(widths);
+  const resizeFrameRef = useRef<number | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -145,6 +149,9 @@ export function SessionList(props: {
     [visibleCols, widths],
   );
   const sortedSessions = useMemo(() => {
+    if (sort.key === "index") {
+      return sort.direction === "asc" ? props.sessions : [...props.sessions].reverse();
+    }
     return [...props.sessions].sort((left, right) => {
       const compared = compareSortValues(
         sortValue(left, sort.key),
@@ -165,6 +172,15 @@ export function SessionList(props: {
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => () => {
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+    }
+    if (resizeFrameRef.current !== null) {
+      window.cancelAnimationFrame(resizeFrameRef.current);
+    }
+  }, []);
+
   useEffect(() => {
     if (!props.autoScroll) return;
     if (sort.key !== "index") return;
@@ -181,9 +197,11 @@ export function SessionList(props: {
       if (!d) return;
       const def = ALL_COLUMNS.find((c) => c.key === d.key);
       const nextW = Math.max(def?.minWidth ?? 40, d.startW + (e.clientX - d.startX));
-      setWidths((prev) => {
-        const merged = { ...prev, [d.key]: nextW };
-        return merged;
+      widthsRef.current = { ...widthsRef.current, [d.key]: nextW };
+      if (resizeFrameRef.current !== null) return;
+      resizeFrameRef.current = window.requestAnimationFrame(() => {
+        resizeFrameRef.current = null;
+        setWidths(widthsRef.current);
       });
     };
     const onUp = () => {
@@ -191,10 +209,12 @@ export function SessionList(props: {
       dragRef.current = null;
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-      setWidths((prev) => {
-        saveColumnWidths(prev);
-        return prev;
-      });
+      if (resizeFrameRef.current !== null) {
+        window.cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
+      setWidths(widthsRef.current);
+      saveColumnWidths(widthsRef.current);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -220,7 +240,7 @@ export function SessionList(props: {
     dragRef.current = {
       key,
       startX: e.clientX,
-      startW: resolveWidth(key, widths),
+      startW: resolveWidth(key, widthsRef.current),
     };
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -525,7 +545,13 @@ export function SessionList(props: {
         <div className="flex-1 min-h-0 overflow-auto" ref={parentRef}
           onScroll={(e) => {
             const el = e.currentTarget;
-            setScrollTop(el.scrollTop);
+            pendingScrollTopRef.current = el.scrollTop;
+            if (scrollFrameRef.current === null) {
+              scrollFrameRef.current = window.requestAnimationFrame(() => {
+                scrollFrameRef.current = null;
+                setScrollTop(pendingScrollTopRef.current);
+              });
+            }
             stickToBottom.current = sort.key === "index" && (
               sort.direction === "desc"
                 ? el.scrollTop < 48

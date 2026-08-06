@@ -1,5 +1,6 @@
 import { Braces, Check, CircleHelp, FileInput, Loader2, Play, RotateCcw, Save, Sparkles, Square, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { loadDubboPreferences, saveDubboPreferences, saveDubboPropertiesText } from "../../lib/dubboPreferences";
 import { deepSeekGenerateJsonMock } from "../../lib/tauri";
 import { defaultRequestOptions, type ApiItem, type ApiSchema, type FieldDoc, type RpcSpec } from "../../workspaceTypes";
 
@@ -67,6 +68,7 @@ export function RpcRequestEditor(props: {
   );
   const [metadataError, setMetadataError] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
+  const skipPreferenceSaveRef = useRef(false);
 
   const update = (patch: Partial<RpcSpec>) => props.onChange({ rpc: { ...rpc, ...patch } });
   const connectionMode: ConnectionMode =
@@ -82,6 +84,57 @@ export function RpcRequestEditor(props: {
     setMetadataText(JSON.stringify(rpc.metadata ?? {}, null, 2));
     setMetadataError("");
   }, [props.draft.id]);
+
+  useEffect(() => {
+    if (rpc.protocol !== "dubbo2") return;
+    const preferences = loadDubboPreferences();
+    setPropertiesText(preferences.propertiesText);
+
+    const rpcPatch: Partial<RpcSpec> = {};
+    const hasConnection = Boolean(rpc.registry?.trim() || rpc.endpoint.trim());
+    if (!hasConnection) {
+      if (preferences.connectionMode === "registry" && preferences.registry) {
+        rpcPatch.registry = preferences.registry;
+        rpcPatch.endpoint = "";
+      } else if (preferences.endpoint) {
+        rpcPatch.registry = null;
+        rpcPatch.endpoint = preferences.endpoint;
+      }
+    }
+    if (!rpc.group?.trim() && preferences.group) rpcPatch.group = preferences.group;
+    if (!rpc.version?.trim() && preferences.version) rpcPatch.version = preferences.version;
+    if (!rpc.application?.trim() && preferences.application) rpcPatch.application = preferences.application;
+
+    const shouldApplyTimeout = !props.draft.options && preferences.timeoutMs;
+    if (Object.keys(rpcPatch).length === 0 && !shouldApplyTimeout) return;
+    skipPreferenceSaveRef.current = true;
+    props.onChange({
+      ...(Object.keys(rpcPatch).length > 0 ? { rpc: { ...rpc, ...rpcPatch } } : {}),
+      ...(shouldApplyTimeout
+        ? { options: { ...defaultRequestOptions, timeout_ms: preferences.timeoutMs } }
+        : {}),
+    });
+    // Preferences are loaded once for each opened API.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.draft.id]);
+
+  useEffect(() => {
+    if (rpc.protocol !== "dubbo2") return;
+    if (skipPreferenceSaveRef.current) {
+      skipPreferenceSaveRef.current = false;
+      return;
+    }
+    saveDubboPreferences(rpc, props.draft.options?.timeout_ms ?? 30_000);
+  }, [
+    props.draft.options?.timeout_ms,
+    rpc.application,
+    rpc.endpoint,
+    rpc.group,
+    rpc.protocol,
+    rpc.registry,
+    rpc.serialization,
+    rpc.version,
+  ]);
 
   const validationErrors = useMemo(
     () => validateRpc(rpc, connectionMode, metadataError),
@@ -158,6 +211,11 @@ export function RpcRequestEditor(props: {
       message: `已应用：${parsed.importedLabels.join("、")}`,
       ignoredKeys: parsed.ignoredKeys,
     });
+    saveDubboPreferences(
+      { ...rpc, ...rpcPatch },
+      parsed.timeoutMs ?? props.draft.options?.timeout_ms ?? 30_000,
+      propertiesText,
+    );
   };
 
   return (
@@ -247,6 +305,7 @@ export function RpcRequestEditor(props: {
                 placeholder={DUBBO_PROPERTIES_EXAMPLE}
                 onChange={(event) => {
                   setPropertiesText(event.target.value);
+                  saveDubboPropertiesText(event.target.value);
                   setImportFeedback(null);
                 }}
                 spellCheck={false}
@@ -412,7 +471,7 @@ export function RpcRequestEditor(props: {
             </>
           ) : null}
 
-          <Field label="超时（毫秒）" hint="对应 dubbo.consumer.timeout；调用超时后 PulseCap 会终止 Bridge。">
+          <Field label="超时（毫秒）" hint="对应 dubbo.consumer.timeout，仅限制业务调用；首次连接 Nacos 所需的 Bridge 启动时间不计入此值。">
             <input
               className={inputClass}
               type="number"
