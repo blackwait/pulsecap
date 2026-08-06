@@ -124,6 +124,24 @@ private fun PcasApi.toJsonValue(
     "description" to description,
     "method" to method,
     "url" to "{{baseUrl}}${path.replace(PATH_VARIABLE) { "{{${it.groupValues[1]}}}" }}",
+    "rpc" to rpc?.let { value ->
+        linkedMapOf<String, Any?>(
+            "protocol" to value.protocol,
+            "serialization" to value.serialization,
+            "endpoint" to value.endpoint,
+            "interface_name" to value.interfaceName,
+            "method_name" to value.methodName,
+            "parameter_types" to value.parameterTypes,
+            "group" to value.group,
+            "version" to value.version,
+            "application" to value.application,
+            "registry" to value.registry,
+            "metadata" to value.metadata,
+            "descriptor_b64" to value.descriptorB64,
+            "streaming" to value.streaming,
+            "request_json" to value.requestJson,
+        )
+    },
     "query" to query.map { parameter ->
         mapOf(
             "name" to parameter.name,
@@ -157,7 +175,7 @@ private fun PcasApi.toJsonValue(
         "response_fields" to responseFields.map { field ->
             field.toWorkspaceField(wrapperDataPath(responseWrapperTemplate))
         },
-        "request_example" to requestBody?.example?.let(JsonWriter::pretty),
+        "request_example" to (requestBody?.example?.let(JsonWriter::pretty) ?: rpc?.requestJson),
         "response_example" to response?.example?.let { example ->
             wrapResponseExample(example, responseWrapperTemplate)
         },

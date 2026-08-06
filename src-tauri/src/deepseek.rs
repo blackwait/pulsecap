@@ -24,6 +24,10 @@ pub struct DeepSeekMockInput {
     pub request_fields: Vec<FieldDoc>,
     #[serde(default)]
     pub current_body: String,
+    #[serde(default)]
+    pub target_shape: Option<String>,
+    #[serde(default)]
+    pub parameter_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,8 +80,16 @@ pub async fn deepseek_generate_json_mock(
     if input.current_body.len() > 1024 * 1024 {
         return Err("当前 JSON Body 超过 1 MiB，无法生成 Mock".into());
     }
+    let target_shape = input.target_shape.as_deref().unwrap_or("object");
+    if !matches!(target_shape, "object" | "array" | "value") {
+        return Err("不支持的 AI Mock JSON 根类型".into());
+    }
     let current_body = if input.current_body.trim().is_empty() {
-        serde_json::json!({})
+        match target_shape {
+            "array" => serde_json::json!([]),
+            "value" => serde_json::Value::Null,
+            _ => serde_json::json!({}),
+        }
     } else {
         serde_json::from_str::<serde_json::Value>(&input.current_body)
             .map_err(|error| format!("当前 Body 不是合法 JSON：{error}"))?
@@ -88,8 +100,15 @@ pub async fn deepseek_generate_json_mock(
         "api_name": input.api_name,
         "request_fields": schema,
         "current_body": current_body,
+        "target_shape": target_shape,
+        "parameter_types": input.parameter_types,
     }))
     .map_err(|error| error.to_string())?;
+    let output_instruction = match target_shape {
+        "array" => "目标是 RPC 多参数数组。请返回 JSON 对象 {\"arguments\":[...]}，arguments 数组元素必须严格按 parameter_types 的顺序和数量生成。",
+        "value" => "目标是 RPC 单标量或集合参数。请返回 JSON 对象 {\"value\":...}，value 的类型必须与 parameter_types[0] 一致。",
+        _ => "请直接返回生成后的 JSON 请求对象。",
+    };
     let payload = serde_json::json!({
         "model": DEEPSEEK_MODEL,
         "stream": false,
@@ -98,7 +117,7 @@ pub async fn deepseek_generate_json_mock(
         "messages": [
             {
                 "role": "system",
-                "content": "你是 API 测试数据生成器。根据接口请求字段、Java 类型、注释、枚举和校验约束生成一份真实合理的 JSON 请求对象。保留 current_body 中已有且有效的值，补齐或修正其余字段。必须只返回一个严格合法的 JSON 对象，不要 Markdown、代码围栏、解释或额外文字。"
+                "content": format!("你是 API 测试数据生成器。根据接口请求字段、Java 类型、注释、枚举和校验约束生成一份真实合理的 JSON 测试数据。保留 current_body 中已有且有效的值，补齐或修正其余字段。{output_instruction} 必须只返回一个严格合法的 JSON 对象，不要 Markdown、代码围栏、解释或额外文字。")
             },
             { "role": "user", "content": user_prompt }
         ]
@@ -131,9 +150,30 @@ pub async fn deepseek_generate_json_mock(
         .pointer("/choices/0/message/content")
         .and_then(|value| value.as_str())
         .ok_or_else(|| "DeepSeek 未返回 JSON 内容".to_string())?;
-    let value = parse_json_content(content)?;
-    if !value.is_object() {
+    let response_value = parse_json_content(content)?;
+    if !response_value.is_object() {
         return Err("DeepSeek 返回的内容不是 JSON 对象".into());
+    }
+    let value = match target_shape {
+        "array" => response_value
+            .get("arguments")
+            .filter(|value| value.is_array())
+            .cloned()
+            .ok_or_else(|| "DeepSeek 返回结果缺少 arguments 数组".to_string())?,
+        "value" => response_value
+            .get("value")
+            .cloned()
+            .ok_or_else(|| "DeepSeek 返回结果缺少 value".to_string())?,
+        _ => response_value,
+    };
+    if target_shape == "array" && !input.parameter_types.is_empty() {
+        let actual = value.as_array().map(Vec::len).unwrap_or_default();
+        if actual != input.parameter_types.len() {
+            return Err(format!(
+                "DeepSeek 返回 {actual} 个参数，接口需要 {} 个",
+                input.parameter_types.len()
+            ));
+        }
     }
     Ok(DeepSeekMockResult {
         body: serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,

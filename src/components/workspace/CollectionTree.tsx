@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -37,6 +37,7 @@ const SYNC_BADGE: Record<SyncState, { dot: string; title: string } | null> = {
 
 type DragNode = { kind: "collection" | "folder" | "api"; id: string };
 type DropZone = "before" | "inside" | "after";
+type CollectionProtocol = "http" | "rpc";
 
 interface TreeDnd {
   drag: DragNode | null;
@@ -64,6 +65,10 @@ function dropClass(hint: string | null, key: string) {
   if (hint === `${key}:before`) return "border-t border-accent";
   if (hint === `${key}:after`) return "border-b border-accent";
   return "";
+}
+
+function sortCollections(collections: Collection[]) {
+  return [...collections].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
 }
 
 export function CollectionTree(props: {
@@ -186,7 +191,7 @@ export function CollectionTree(props: {
 
   const q = query.trim().toLowerCase();
 
-  /** 命中搜索的接口 id；搜索时自动展开全部层级 */
+  /** 命中搜索/筛选的接口 id */
   const matched = useMemo(() => {
     if (!q && methodFilter === "ALL" && syncFilter === "all") return null;
     return new Set(
@@ -207,6 +212,71 @@ export function CollectionTree(props: {
         .map((a) => a.id),
     );
   }, [methodFilter, props.tree.apis, q, syncFilter]);
+
+  const rpcCollectionIds = useMemo(
+    () => new Set(
+      props.tree.apis
+        .filter((api) => api.transport === "dubbo")
+        .map((api) => api.collection_id),
+    ),
+    [props.tree.apis],
+  );
+
+  const collectionProtocol = (collectionId: string): CollectionProtocol =>
+    rpcCollectionIds.has(collectionId) ? "rpc" : "http";
+
+  /** 分区内移动最终仍需转换成后端同项目集合列表的实际插入位置。 */
+  const collectionMoveTargetIndex = (
+    sourceId: string,
+    targetId: string,
+    after: boolean,
+  ): number | null => {
+    const source = props.tree.collections.find((collection) => collection.id === sourceId);
+    const target = props.tree.collections.find((collection) => collection.id === targetId);
+    if (
+      !source ||
+      !target ||
+      source.project_id !== target.project_id ||
+      collectionProtocol(source.id) !== collectionProtocol(target.id)
+    ) {
+      return null;
+    }
+    const siblings = sortCollections(
+      props.tree.collections.filter(
+        (collection) => collection.id !== sourceId && collection.project_id === source.project_id,
+      ),
+    );
+    const targetIndex = siblings.findIndex((collection) => collection.id === targetId);
+    if (targetIndex < 0) return null;
+    return targetIndex + (after ? 1 : 0);
+  };
+
+  /** 搜索/筛选变化时展开命中接口的祖先；之后允许用户自由折叠/展开其他分组 */
+  useEffect(() => {
+    if (!matched) return;
+    setCollapsed((current) => {
+      const next = new Set(current);
+      let changed = false;
+      const expand = (id: string) => {
+        if (next.delete(id)) changed = true;
+      };
+      const folderById = new Map(props.tree.folders.map((folder) => [folder.id, folder]));
+      const collectionById = new Map(props.tree.collections.map((collection) => [collection.id, collection]));
+      for (const api of props.tree.apis) {
+        if (!matched.has(api.id)) continue;
+        expand(api.collection_id);
+        let folderId: string | null | undefined = api.folder_id;
+        while (folderId) {
+          expand(folderId);
+          folderId = folderById.get(folderId)?.parent_id;
+        }
+        const projectId = collectionById.get(api.collection_id)?.project_id;
+        if (projectId) expand(`project:${projectId}`);
+        if ((api.cases ?? []).length > 0) expand(`api:${api.id}`);
+      }
+      return changed ? next : current;
+    });
+  }, [matched, props.tree.apis, props.tree.collections, props.tree.folders]);
 
   const finishDrag = () => {
     setDrag(null);
@@ -240,12 +310,24 @@ export function CollectionTree(props: {
     end: finishDrag,
     overCollection: (collection, ev) => {
       if (!drag) return;
-      ev.preventDefault();
-      ev.dataTransfer.dropEffect = "move";
       if (drag.kind === "collection") {
         if (drag.id === collection.id) return;
+        const source = props.tree.collections.find((item) => item.id === drag.id);
+        if (
+          !source ||
+          source.project_id !== collection.project_id ||
+          collectionProtocol(source.id) !== collectionProtocol(collection.id)
+        ) {
+          ev.dataTransfer.dropEffect = "none";
+          setHint(null);
+          return;
+        }
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = "move";
         setHint(`collection:${collection.id}:${zoneAt(ev, false)}`);
       } else {
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = "move";
         setHint(`collection:${collection.id}:inside`);
       }
     },
@@ -254,14 +336,16 @@ export function CollectionTree(props: {
       if (drag?.kind === "collection") {
         if (drag.id === collection.id) return;
         const zone = zoneAt(ev, false);
-        const siblings = props.tree.collections
-          .filter(
-            (sibling) =>
-              sibling.id !== drag.id && sibling.project_id === collection.project_id,
-          )
-          .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-        const index = Math.max(0, siblings.findIndex((sibling) => sibling.id === collection.id));
-        moveTo("", null, index + (zone === "after" ? 1 : 0));
+        const targetIndex = collectionMoveTargetIndex(
+          drag.id,
+          collection.id,
+          zone === "after",
+        );
+        if (targetIndex === null) {
+          finishDrag();
+          return;
+        }
+        moveTo("", null, targetIndex);
         return;
       }
       const count =
@@ -337,6 +421,65 @@ export function CollectionTree(props: {
     },
   };
 
+  const renderCollectionSections = (collections: Collection[]) => {
+    const sorted = sortCollections(collections);
+    const sections: Array<{ protocol: CollectionProtocol; collections: Collection[] }> = [
+      {
+        protocol: "http",
+        collections: sorted.filter((collection) => collectionProtocol(collection.id) === "http"),
+      },
+      {
+        protocol: "rpc",
+        collections: sorted.filter((collection) => collectionProtocol(collection.id) === "rpc"),
+      },
+    ].filter((section) => section.collections.length > 0) as Array<{
+      protocol: CollectionProtocol;
+      collections: Collection[];
+    }>;
+
+    return sections.map((section, sectionIndex) => (
+      <Fragment key={section.protocol}>
+        <CollectionSectionHeader
+          protocol={section.protocol}
+          count={section.collections.length}
+          separated={sectionIndex > 0}
+        />
+        {section.collections.map((collection, index) => {
+          const previous = section.collections[index - 1];
+          const next = section.collections[index + 1];
+          return (
+            <CollectionNode
+              key={collection.id}
+              collection={collection}
+              protocol={section.protocol}
+              tree={props.tree}
+              collapsed={collapsed}
+              matched={matched}
+              activeApiId={props.activeApiId}
+              onToggle={toggle}
+              onOpenApi={props.onOpenApi}
+              onCreateFolder={props.onCreateFolder}
+              onCreateApi={props.onCreateApi}
+              onRenameApi={props.onRenameApi}
+              onDeleteApi={props.onDeleteApi}
+              onContext={props.onContext}
+              dnd={dnd}
+              onMoveApi={props.onMoveApi}
+              onMoveFolder={props.onMoveFolder}
+              onMoveCollection={props.onMoveCollection}
+              moveUpTargetIndex={previous
+                ? collectionMoveTargetIndex(collection.id, previous.id, false)
+                : null}
+              moveDownTargetIndex={next
+                ? collectionMoveTargetIndex(collection.id, next.id, true)
+                : null}
+            />
+          );
+        })}
+      </Fragment>
+    ));
+  };
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
       <div className="px-3 py-3 border-b border-line-soft shrink-0">
@@ -379,7 +522,7 @@ export function CollectionTree(props: {
               aria-label="按请求方法筛选"
             >
               <option value="ALL">全部方法</option>
-              {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((method) => (
+              {["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "DUBBO"].map((method) => (
                 <option key={method} value={method}>{method}</option>
               ))}
             </select>
@@ -429,10 +572,10 @@ export function CollectionTree(props: {
         )}
 
         {props.tree.projects.map((project) => {
-          const projectCollections = props.tree.collections
-            .filter((collection) => collection.project_id === project.id)
-            .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-          const open = !!q || !collapsed.has(`project:${project.id}`);
+          const projectCollections = props.tree.collections.filter(
+            (collection) => collection.project_id === project.id,
+          );
+          const open = !collapsed.has(`project:${project.id}`);
           return (
             <div key={project.id}>
               <div
@@ -463,30 +606,7 @@ export function CollectionTree(props: {
               </div>
               {open ? (
                 <div className="ml-5 border-l border-line-soft">
-                  {projectCollections.map((collection, index) => (
-                    <CollectionNode
-                      key={collection.id}
-                      collection={collection}
-                      tree={props.tree}
-                      collapsed={collapsed}
-                      forceExpand={!!q}
-                      matched={matched}
-                      activeApiId={props.activeApiId}
-                      onToggle={toggle}
-                      onOpenApi={props.onOpenApi}
-                      onCreateFolder={props.onCreateFolder}
-                      onCreateApi={props.onCreateApi}
-                      onRenameApi={props.onRenameApi}
-                      onDeleteApi={props.onDeleteApi}
-                      onContext={props.onContext}
-                      dnd={dnd}
-                      onMoveApi={props.onMoveApi}
-                      onMoveFolder={props.onMoveFolder}
-                      onMoveCollection={props.onMoveCollection}
-                      moveIndex={index}
-                      moveCount={projectCollections.length}
-                    />
-                  ))}
+                  {renderCollectionSections(projectCollections)}
                   {projectCollections.length === 0 ? (
                     <button
                       className="h-7 w-full px-5 text-left text-[11px] text-ink-faint hover:text-accent"
@@ -510,37 +630,13 @@ export function CollectionTree(props: {
             未分组集合
           </div>
         ) : null}
-        {props.tree.collections
-          .filter(
+        {renderCollectionSections(
+          props.tree.collections.filter(
             (collection) =>
               !collection.project_id ||
               !props.tree.projects.some((project) => project.id === collection.project_id),
-          )
-          .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name))
-          .map((collection, index, list) => (
-            <CollectionNode
-              key={collection.id}
-              collection={collection}
-              tree={props.tree}
-              collapsed={collapsed}
-              forceExpand={!!q}
-              matched={matched}
-              activeApiId={props.activeApiId}
-              onToggle={toggle}
-              onOpenApi={props.onOpenApi}
-              onCreateFolder={props.onCreateFolder}
-              onCreateApi={props.onCreateApi}
-              onRenameApi={props.onRenameApi}
-              onDeleteApi={props.onDeleteApi}
-              onContext={props.onContext}
-              dnd={dnd}
-              onMoveApi={props.onMoveApi}
-              onMoveFolder={props.onMoveFolder}
-              onMoveCollection={props.onMoveCollection}
-              moveIndex={index}
-              moveCount={list.length}
-            />
-          ))}
+          ),
+        )}
 
         {!q && (
           <div className="mt-4 border-t border-line-soft pt-3">
@@ -559,11 +655,33 @@ export function CollectionTree(props: {
   );
 }
 
+function CollectionSectionHeader(props: {
+  protocol: CollectionProtocol;
+  count: number;
+  separated: boolean;
+}) {
+  const rpc = props.protocol === "rpc";
+  return (
+    <div
+      className={`flex h-7 items-center gap-2 px-3 ${
+        props.separated ? "mt-1 border-t border-[#e5e7eb] pt-1" : ""
+      }`}
+      aria-label={`${rpc ? "RPC" : "HTTP"} 接口分组`}
+    >
+      <span className={`text-[10px] font-bold ${rpc ? "text-[#c2410c]" : "text-[#0f766e]"}`}>
+        {rpc ? "RPC" : "HTTP"}
+      </span>
+      <span className={`h-px min-w-2 flex-1 ${rpc ? "bg-[#fed7aa]" : "bg-[#ccfbf1]"}`} />
+      <span className="text-[10px] tabular-nums text-ink-faint">{props.count}</span>
+    </div>
+  );
+}
+
 function CollectionNode(props: {
   collection: Collection;
+  protocol: CollectionProtocol;
   tree: WorkspaceTree;
   collapsed: Set<string>;
-  forceExpand: boolean;
   matched: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
@@ -591,11 +709,12 @@ function CollectionNode(props: {
     targetIndex: number,
   ) => Promise<void>;
   onMoveCollection: (id: string, targetIndex: number) => Promise<void>;
-  moveIndex: number;
-  moveCount: number;
+  moveUpTargetIndex: number | null;
+  moveDownTargetIndex: number | null;
 }) {
   const c = props.collection;
-  const open = props.forceExpand || !props.collapsed.has(c.id);
+  const open = !props.collapsed.has(c.id);
+  const rpc = props.protocol === "rpc";
 
   const rootFolders = props.tree.folders
     .filter((f) => f.collection_id === c.id && !f.parent_id)
@@ -607,7 +726,9 @@ function CollectionNode(props: {
   return (
     <div>
       <div
-        className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 px-3 pr-2 hover:bg-[#f0fdfa] ${dropClass(props.dnd.hint, `collection:${c.id}`)}`}
+        className={`group flex h-8 cursor-pointer select-none items-center gap-1.5 px-3 pr-2 ${
+          rpc ? "hover:bg-[#fff7ed]" : "hover:bg-[#f0fdfa]"
+        } ${dropClass(props.dnd.hint, `collection:${c.id}`)}`}
         onClick={() => props.onToggle(c.id)}
         onContextMenu={(e) => props.onContext("collection", c.id, e)}
         draggable
@@ -619,15 +740,23 @@ function CollectionNode(props: {
         <span className="text-ink-faint shrink-0">
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </span>
-        <Package size={16} className="text-[#0f766e] shrink-0" />
-        <span className="text-[13px] font-medium truncate flex-1 text-[#4f5b6f]" title={c.name}>
+        <Package size={16} className={`shrink-0 ${rpc ? "text-[#ea580c]" : "text-[#0f766e]"}`} />
+        <span className={`text-[13px] font-medium truncate flex-1 ${rpc ? "text-[#9a3412]" : "text-[#4f5b6f]"}`} title={c.name}>
           {c.name}
         </span>
         <MoveButtons
-          canUp={props.moveIndex > 0}
-          canDown={props.moveIndex < props.moveCount - 1}
-          onUp={() => props.onMoveCollection(c.id, props.moveIndex - 1)}
-          onDown={() => props.onMoveCollection(c.id, props.moveIndex + 1)}
+          canUp={props.moveUpTargetIndex !== null}
+          canDown={props.moveDownTargetIndex !== null}
+          onUp={() => {
+            if (props.moveUpTargetIndex !== null) {
+              void props.onMoveCollection(c.id, props.moveUpTargetIndex);
+            }
+          }}
+          onDown={() => {
+            if (props.moveDownTargetIndex !== null) {
+              void props.onMoveCollection(c.id, props.moveDownTargetIndex);
+            }
+          }}
         />
         <NodeActions
           onFolder={(e) => {
@@ -654,7 +783,6 @@ function CollectionNode(props: {
               depth={1}
               tree={props.tree}
               collapsed={props.collapsed}
-              forceExpand={props.forceExpand}
               matched={props.matched}
               activeApiId={props.activeApiId}
               onToggle={props.onToggle}
@@ -679,7 +807,6 @@ function CollectionNode(props: {
                 depth={1}
                 active={props.activeApiId === a.id}
                 collapsed={props.collapsed}
-                forceExpand={props.forceExpand}
                 onToggle={props.onToggle}
                 onOpen={props.onOpenApi}
                 onCreate={() => props.onCreateApi(c.id, null)}
@@ -705,7 +832,6 @@ function FolderNode(props: {
   depth: number;
   tree: WorkspaceTree;
   collapsed: Set<string>;
-  forceExpand: boolean;
   matched: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
@@ -736,7 +862,7 @@ function FolderNode(props: {
   moveCount: number;
 }) {
   const f = props.folder;
-  const open = props.forceExpand || !props.collapsed.has(f.id);
+  const open = !props.collapsed.has(f.id);
 
   const children = props.tree.folders
     .filter((x) => x.parent_id === f.id)
@@ -746,8 +872,23 @@ function FolderNode(props: {
     .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
 
   const visibleApis = apis.filter((a) => !props.matched || props.matched.has(a.id));
-  // 搜索时把空文件夹藏起来，减少噪音
-  if (props.matched && visibleApis.length === 0 && children.length === 0) return null;
+  // 搜索时隐藏自身及子孙均无命中的文件夹
+  const hasMatchedDescendant = (() => {
+    if (!props.matched) return true;
+    if (visibleApis.length > 0) return true;
+    const queue = [...children];
+    while (queue.length) {
+      const node = queue.shift()!;
+      if (props.tree.apis.some((api) => api.folder_id === node.id && props.matched!.has(api.id))) {
+        return true;
+      }
+      for (const child of props.tree.folders) {
+        if (child.parent_id === node.id) queue.push(child);
+      }
+    }
+    return false;
+  })();
+  if (props.matched && !hasMatchedDescendant) return null;
 
   return (
     <div>
@@ -801,7 +942,6 @@ function FolderNode(props: {
               depth={props.depth + 1}
               tree={props.tree}
               collapsed={props.collapsed}
-              forceExpand={props.forceExpand}
               matched={props.matched}
               activeApiId={props.activeApiId}
               onToggle={props.onToggle}
@@ -826,7 +966,6 @@ function FolderNode(props: {
                 depth={props.depth + 1}
                 active={props.activeApiId === a.id}
                 collapsed={props.collapsed}
-                forceExpand={props.forceExpand}
                 onToggle={props.onToggle}
                 onOpen={props.onOpenApi}
                 onCreate={() => props.onCreateApi(f.collection_id, f.id)}
@@ -852,7 +991,6 @@ type ApiNodeProps = {
   depth: number;
   active: boolean;
   collapsed: Set<string>;
-  forceExpand: boolean;
   onToggle: (id: string) => void;
   onOpen: (id: string) => void;
   onCreate: () => void;
@@ -882,6 +1020,8 @@ function apiNodePropsEqual(prev: ApiNodeProps, next: ApiNodeProps) {
   if (prevApi.id !== nextApi.id) return false;
   if (prevApi.name !== nextApi.name) return false;
   if (prevApi.url !== nextApi.url) return false;
+  if (prevApi.transport !== nextApi.transport) return false;
+  if (prevApi.rpc_protocol !== nextApi.rpc_protocol) return false;
   if (prevApi.sync_state !== nextApi.sync_state) return false;
   if (prevApi.has_java_ref !== nextApi.has_java_ref) return false;
   if ((prevApi.cases?.length ?? 0) !== (nextApi.cases?.length ?? 0)) return false;
@@ -890,7 +1030,6 @@ function apiNodePropsEqual(prev: ApiNodeProps, next: ApiNodeProps) {
   if (prev.moveIndex !== next.moveIndex) return false;
   if (prev.moveCount !== next.moveCount) return false;
   if (prev.folderId !== next.folderId) return false;
-  if (prev.forceExpand !== next.forceExpand) return false;
   const apiKey = `api:${prevApi.id}`;
   if (prev.collapsed.has(apiKey) !== next.collapsed.has(apiKey)) return false;
   if (apiDropHint(prev.dnd.hint, prevApi.id) !== apiDropHint(next.dnd.hint, nextApi.id)) {
@@ -905,7 +1044,7 @@ const ApiNode = memo(function ApiNode(props: ApiNodeProps) {
   const a = props.api;
   const badge = SYNC_BADGE[a.sync_state];
   const cases = a.cases ?? [];
-  const casesOpen = props.forceExpand || !props.collapsed.has(`api:${a.id}`);
+  const casesOpen = !props.collapsed.has(`api:${a.id}`);
   const move = (targetIndex: number) =>
     props.onMoveApi(a.id, a.collection_id, props.folderId, targetIndex);
   return (
@@ -937,6 +1076,11 @@ const ApiNode = memo(function ApiNode(props: ApiNodeProps) {
           {casesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </span>
         <span className="pc-api-tree-name text-[13px]">{a.name}</span>
+        {a.transport === "dubbo" ? (
+          <span className={`shrink-0 rounded-[3px] px-1 py-0.5 font-mono text-[8px] font-bold tracking-wide ${a.rpc_protocol === "dubbo2" ? "bg-orange-50 text-orange-700" : "bg-sky-50 text-sky-700"}`} title="RPC 接口">
+            {a.rpc_protocol === "dubbo2" ? "DUBBO2" : a.rpc_protocol === "grpc" ? "GRPC" : "TRI"}
+          </span>
+        ) : null}
         {badge && (
           <span
             className="w-1.5 h-1.5 rounded-full shrink-0"

@@ -173,7 +173,9 @@ pub fn run() {
             workspace_commands::ws_protocol_sse,
             workspace_commands::ws_protocol_mqtt,
             workspace_commands::ws_protocol_grpc,
+            workspace_commands::ws_send_rpc,
             workspace_commands::ws_grpc_import_proto,
+            workspace_commands::ws_import_grpc_schema,
             workspace_commands::ws_grpc_reflect,
         ])
         .build(tauri::generate_context!())

@@ -20,6 +20,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.pulsecap.intellij.export.PulseCapExportService
 import com.pulsecap.intellij.parser.SpringControllerParser
+import com.pulsecap.intellij.parser.DubboServiceParser
 
 class ExportPulseCapApiAction : AnAction() {
     override fun update(event: AnActionEvent) {
@@ -44,7 +45,8 @@ class ExportPulseCapApiAction : AnAction() {
         if (editor != null && psiFile != null) {
             val element = psiFile.findElementAt(editor.caretModel.offset) ?: psiFile
             val parser = SpringControllerParser(project)
-            val controller = containingClasses(element).firstOrNull(parser::isControllerClass)
+            val dubboParser = DubboServiceParser(project)
+            val controller = containingClasses(element).firstOrNull { parser.isControllerClass(it) || dubboParser.isServiceClass(it) }
             return controller?.let { ExportSelection(classes = listOf(it)) }
         }
 

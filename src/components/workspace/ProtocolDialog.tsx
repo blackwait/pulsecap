@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { FileCode2, Play, RadioTower, RefreshCw, X } from "lucide-react";
+import { FileCode2, FolderInput, Play, RadioTower, RefreshCw, X } from "lucide-react";
 import * as api from "../../lib/tauri";
 import type { GrpcSchema, ProtocolResult } from "../../workspaceTypes";
 
@@ -25,7 +25,7 @@ function parseHeaders(value: string): Record<string, string> {
   }));
 }
 
-export function ProtocolDialog(props: { onClose: () => void; onToast: (message: string) => void }) {
+export function ProtocolDialog(props: { onClose: () => void; onToast: (message: string) => void; onWorkspaceChanged?: (apiId?: string) => void }) {
   const [tab, setTab] = useState<ProtocolTab>("websocket");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ProtocolResult | null>(null);
@@ -148,6 +148,23 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
     }
   };
 
+  const importToWorkspace = async () => {
+    if (!schema) {
+      props.onToast("请先导入 proto 或执行服务反射");
+      return;
+    }
+    try {
+      setLoading(true);
+      const imported = await api.wsImportGrpcSchema(schema, grpcEndpoint.trim());
+      props.onWorkspaceChanged?.(imported.api_ids[0]);
+      props.onToast(`已将 ${imported.api_ids.length} 个 Protobuf RPC 方法写入工作区`);
+    } catch (error) {
+      props.onToast(String(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const title = useMemo(
     () => ({ websocket: "WebSocket", sse: "SSE", grpc: "gRPC", mqtt: "MQTT" })[tab],
     [tab],
@@ -227,6 +244,7 @@ export function ProtocolDialog(props: { onClose: () => void; onToast: (message: 
                   <input ref={protoInput} type="file" accept=".proto" multiple className="hidden" onChange={(event) => void importProto(event.target.files)} />
                   <ToolButton disabled={loading} icon={<FileCode2 size={13} />} label="导入 proto" onClick={() => protoInput.current?.click()} />
                   <ToolButton disabled={loading} icon={<RefreshCw size={13} />} label="服务反射" onClick={() => void reflect()} />
+                  <ToolButton disabled={loading || !schema} icon={<FolderInput size={13} />} label="导入工作区" onClick={() => void importToWorkspace()} />
                 </div>
                 {schema ? (
                   <div className="mb-3 max-h-36 overflow-y-auto border border-line-soft bg-surface-0 p-1.5">

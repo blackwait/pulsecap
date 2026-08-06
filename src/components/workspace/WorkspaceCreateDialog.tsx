@@ -3,6 +3,8 @@ import { Braces, FolderPlus, PackagePlus, Plus, X } from "lucide-react";
 import type { WorkspaceProject } from "../../workspaceTypes";
 import { HTTP_METHODS, METHOD_COLORS } from "../../workspaceTypes";
 
+const CREATE_METHODS = [...HTTP_METHODS, "DUBBO"];
+
 export type CreateTarget =
   | { kind: "project" }
   | { kind: "collection"; projectId?: string | null }
@@ -146,7 +148,7 @@ export function WorkspaceCreateDialog(props: {
                   aria-label="请求方法"
                   onChange={(event) => setMethod(event.target.value)}
                 >
-                  {HTTP_METHODS.map((item) => (
+                  {CREATE_METHODS.map((item) => (
                     <option key={item} value={item}>{item}</option>
                   ))}
                 </select>

@@ -58,6 +58,24 @@ data class PcasApi(
     val requestFields: List<PcasFieldDoc>,
     val responseFields: List<PcasFieldDoc>,
     val source: PcasSource,
+    val rpc: PcasRpc? = null,
+)
+
+data class PcasRpc(
+    val protocol: String,
+    val serialization: String,
+    val endpoint: String = "",
+    val interfaceName: String,
+    val methodName: String,
+    val parameterTypes: List<String>,
+    val group: String? = null,
+    val version: String? = null,
+    val application: String? = null,
+    val registry: String? = null,
+    val metadata: Map<String, String> = emptyMap(),
+    val descriptorB64: String? = null,
+    val streaming: Boolean = false,
+    val requestJson: String = "{}",
 )
 
 data class PcasParameter(

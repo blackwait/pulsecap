@@ -5,6 +5,7 @@ use crate::state::{list_lan_ips, AppSettings, AppState, ProxyStatus};
 use crate::store::SessionDetail;
 use serde::Serialize;
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
@@ -333,26 +334,62 @@ pub fn export_root_cert_file(
 pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     state.ca.ensure_export_files().map_err(|e| e.to_string())?;
     let dir = state.ca.cert_dir.display().to_string();
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg(&state.ca.cert_dir)
-            .spawn();
-    }
+    reveal_directory(&state.ca.cert_dir)?;
     Ok(dir)
 }
 
 #[tauri::command]
 pub fn reveal_app_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     let dir = state.app_dir.display().to_string();
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&state.app_dir)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-    }
+    reveal_directory(&state.app_dir)?;
     Ok(dir)
+}
+
+fn reveal_directory(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer.exe");
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        command
+            .arg(path)
+            .spawn()
+            .map_err(|error| format!("打开目录失败: {error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    Err("当前平台暂不支持打开目录".into())
+}
+
+fn reveal_file(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R");
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer.exe");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    };
+
+    #[cfg(target_os = "macos")]
+    command.arg(path);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        command
+            .spawn()
+            .map_err(|error| format!("定位导出文件失败: {error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    Err("当前平台暂不支持定位导出文件".into())
 }
 
 #[derive(Serialize)]
@@ -428,13 +465,7 @@ pub fn export_har(state: State<Arc<AppState>>, ids: Option<Vec<String>>) -> Resu
         .app_dir
         .join(format!("export-{}.har", chrono_like_stamp()));
     fs::write(&path, &text).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&path)
-            .spawn();
-    }
+    reveal_file(&path)?;
     Ok(path.display().to_string())
 }
 
@@ -552,13 +583,7 @@ pub fn export_session_content(
         .app_dir
         .join(format!("export-{}-{extension}", chrono_like_stamp()));
     fs::write(&path, content).map_err(|error| error.to_string())?;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&path)
-            .spawn();
-    }
+    reveal_file(&path)?;
     Ok(path.display().to_string())
 }
 

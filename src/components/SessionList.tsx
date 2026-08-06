@@ -117,6 +117,7 @@ export function SessionList(props: {
   highlightedIds?: Set<string>;
   onContextAction?: (action: string, session: SessionSummary, ids: string[]) => void;
 }) {
+  const isMac = /mac/i.test(navigator.platform);
   const parentRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
@@ -364,7 +365,7 @@ export function SessionList(props: {
         type: "item",
         key: "copy_curl",
         label: "复制 cURL",
-        shortcut: "⇧⌘C",
+        shortcut: isMac ? "⇧⌘C" : "Ctrl+Shift+C",
         onClick: () => act("copy_curl"),
       },
       { type: "sep", key: "sep_curl" },
@@ -373,7 +374,7 @@ export function SessionList(props: {
         key: "copy",
         label: "复制",
         children: [
-          { type: "item", key: "copy_url", label: "URL", shortcut: "⌘C", onClick: () => act("copy_url") },
+          { type: "item", key: "copy_url", label: "URL", shortcut: isMac ? "⌘C" : "Ctrl+C", onClick: () => act("copy_url") },
           { type: "item", key: "copy_host", label: "域名", onClick: () => act("copy_host") },
           { type: "item", key: "copy_path", label: "路径", onClick: () => act("copy_path") },
           { type: "sep", key: "copy_sep1" },
@@ -393,12 +394,12 @@ export function SessionList(props: {
         key: "view",
         label: "查看",
         children: [
-          { type: "item", key: "view_new_window", label: "新窗口打开", shortcut: "⌘N", onClick: () => act("view_new_window") },
+          { type: "item", key: "view_new_window", label: "新窗口打开", shortcut: isMac ? "⌘N" : "Ctrl+N", onClick: () => act("view_new_window") },
           { type: "item", key: "view_open_url", label: "浏览器打开", onClick: () => act("view_open_url") },
           { type: "sep", key: "view_sep1" },
-          { type: "item", key: "copy_url", label: "URL", shortcut: "⌘U", onClick: () => act("copy_url") },
-          { type: "item", key: "view_gen_code", label: "生成代码", shortcut: "⌥S", onClick: () => act("view_gen_code") },
-          { type: "item", key: "view_qr", label: "复制分享链接", shortcut: "⌥U", onClick: () => act("view_qr") },
+          { type: "item", key: "copy_url", label: "URL", shortcut: isMac ? "⌘U" : "Ctrl+U", onClick: () => act("copy_url") },
+          { type: "item", key: "view_gen_code", label: "生成代码", shortcut: isMac ? "⌥S" : "Alt+S", onClick: () => act("view_gen_code") },
+          { type: "item", key: "view_qr", label: "复制分享链接", shortcut: isMac ? "⌥U" : "Alt+U", onClick: () => act("view_qr") },
           { type: "item", key: "view_app_dir", label: "应用目录", onClick: () => act("view_app_dir") },
           { type: "sep", key: "view_sep2" },
           { type: "item", key: "view_focus_host", label: "仅看该域名", onClick: () => act("view_focus_host") },
@@ -428,7 +429,7 @@ export function SessionList(props: {
       },
       { type: "item", key: "share", label: "复制分享内容", onClick: () => act("share") },
       { type: "sep", key: "sep_edit" },
-      { type: "item", key: "edit", label: "编辑", shortcut: "⇧⌘⏎", onClick: () => act("edit") },
+      { type: "item", key: "edit", label: "编辑", shortcut: isMac ? "⇧⌘⏎" : "Ctrl+Shift+Enter", onClick: () => act("edit") },
       {
         type: "item",
         key: "resend",

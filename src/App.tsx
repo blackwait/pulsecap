@@ -981,7 +981,8 @@ export default function App() {
               }
             }}
             onUninstall={async () => {
-              if (!window.confirm("确认从本机钥匙串卸载 PulseCap Root CA？")) return;
+              const storeName = certInstall?.platform === "windows" ? "Windows 当前用户根证书库" : "本机钥匙串";
+              if (!window.confirm(`确认从${storeName}卸载当前 PulseCap Root CA？`)) return;
               setCertBusy(true);
               try {
                 const st = await api.uninstallRootCert();

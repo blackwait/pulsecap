@@ -99,12 +99,13 @@
         "hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "folder_java_ref": { "type": ["string", "null"], "maxLength": 2048 },
         "name": { "type": "string", "minLength": 1, "maxLength": 512 },
-        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "DUBBO"] },
         "url": { "type": "string", "minLength": 1, "maxLength": 16384 },
         "description": { "type": "string", "maxLength": 65536 },
         "query": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/query" } },
         "headers": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/header" } },
         "body": { "type": "object" },
+        "rpc": { "$ref": "#/$defs/rpc" },
         "schema": { "type": "object" },
         "source": { "$ref": "#/$defs/source" }
       }
@@ -152,6 +153,27 @@
         "line": { "type": "integer", "minimum": 0 },
         "class_name": { "type": "string", "minLength": 1, "maxLength": 2048 },
         "method_name": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "rpc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "serialization", "interface_name", "method_name", "parameter_types", "metadata", "streaming", "request_json"],
+      "properties": {
+        "protocol": { "enum": ["dubbo2", "triple", "grpc"] },
+        "serialization": { "enum": ["protobuf", "hessian2", "fastjson2", "java", "kryo", "fst"] },
+        "endpoint": { "type": "string", "maxLength": 4096 },
+        "interface_name": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "method_name": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "parameter_types": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 2048 } },
+        "group": { "type": ["string", "null"], "maxLength": 256 },
+        "version": { "type": ["string", "null"], "maxLength": 256 },
+        "application": { "type": ["string", "null"], "maxLength": 256 },
+        "registry": { "type": ["string", "null"], "maxLength": 4096 },
+        "metadata": { "type": "object", "maxProperties": 128, "additionalProperties": { "type": "string", "maxLength": 65536 } },
+        "descriptor_b64": { "type": ["string", "null"], "maxLength": 8388608 },
+        "streaming": { "type": "boolean" },
+        "request_json": { "type": "string", "maxLength": 8388608 }
       }
     }
   }

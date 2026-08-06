@@ -1,6 +1,6 @@
 # PulseCap IntelliJ Plugin
 
-IntelliJ IDEA 2024.3+ plugin for exporting Spring MVC controllers as PCAS JSON.
+IntelliJ IDEA 2024.3+ plugin for exporting Spring MVC controllers and Apache Dubbo services as PCAS JSON.
 
 ## Build
 
@@ -16,8 +16,9 @@ The plugin archive is generated under `build/distributions/`.
 
 Configure the pairing token under `Settings | Tools | PulseCap`. In the editor, right-click inside
 a Spring Controller and select `导出到 PulseCap` to export that Controller only. In the Project view,
-right-click a Java file, directory, or package to recursively export every Controller below it.
-Each Controller becomes its own PulseCap collection; the class JavaDoc is used as the collection
+right-click a Java file, directory, or package to recursively export every Controller and Dubbo service below it.
+The scanner recognizes `@DubboService`, legacy `@Service`, Dubbo service interfaces and Triple/Protobuf metadata.
+Each Controller or RPC service becomes its own PulseCap collection; the class JavaDoc is used as the collection
 name and description. The plugin shows one aggregated import diff before applying the selected
 changes. When direct delivery fails, it writes one or more `.pcap-api.json` files under the project
 root and puts the PCAS documents on the clipboard.

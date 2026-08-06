@@ -2,7 +2,7 @@
 
 use crate::store::HeaderPair;
 use crate::workspace::http_client::{QueryParam, RequestBody};
-use crate::workspace::model::{ApiSchema, SourceRef};
+use crate::workspace::model::{ApiSchema, RpcSpec, SourceRef};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -110,6 +110,9 @@ pub struct PcasApi {
     #[serde(default)]
     pub schema: ApiSchema,
     pub source: SourceRef,
+    /// RPC 接口配置；HTTP API 不传此字段。
+    #[serde(default)]
+    pub rpc: Option<RpcSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,11 +210,20 @@ impl PcasDocument {
             validate_hash(&api.hash)?;
             validate_text("接口名", &api.name, 512, false)?;
             validate_text("接口 URL", &api.url, 16_384, false)?;
-            if !matches!(
-                api.method.as_str(),
-                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-            ) {
+            if api.rpc.is_none()
+                && !matches!(
+                    api.method.as_str(),
+                    "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+                )
+            {
                 anyhow::bail!("不支持的 HTTP 方法：{}", api.method);
+            }
+            if let Some(rpc) = &api.rpc {
+                validate_text("RPC 接口名", &rpc.interface_name, 2048, false)?;
+                validate_text("RPC 方法名", &rpc.method_name, 512, false)?;
+                if rpc.parameter_types.len() > 64 || rpc.metadata.len() > 128 {
+                    anyhow::bail!("RPC 参数或 metadata 数量超过限制");
+                }
             }
             if api
                 .folder_java_ref

@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run build:dubbo-bridge",
     "frontendDist": "../dist"
   },
   "app": {
@@ -28,6 +28,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../dubbo-bridge/target/pulsecap-dubbo-bridge-0.1.0.jar": "dubbo-bridge/pulsecap-dubbo-bridge.jar"
+    },
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",

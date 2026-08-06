@@ -31,6 +31,7 @@ export function CertPage(props: {
   const st = props.installStatus;
   const installed = !!st?.installed;
   const trusted = !!st?.trusted;
+  const isWindows = st?.platform === "windows";
 
   return (
     <div className="flex-1 min-h-0 overflow-auto p-5 space-y-4">
@@ -99,7 +100,9 @@ export function CertPage(props: {
         <div className="pc-card p-4 space-y-3">
           <div className="text-sm font-medium">本机自动安装</div>
           <p className="text-xs text-ink-muted leading-relaxed">
-            macOS 导入登录钥匙串并尝试设为信任根（可能弹出系统密码框）。
+            {isWindows
+              ? "Windows 将证书安装到当前用户的受信任根证书库。"
+              : "macOS 导入登录钥匙串并尝试设为信任根（可能弹出系统密码框）。"}
           </p>
           <button
             disabled={!!props.busy || st?.can_auto_install === false}
@@ -111,7 +114,7 @@ export function CertPage(props: {
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button disabled={!!props.busy} onClick={props.onOpenKeychain} className="pc-btn-secondary">
-              <KeyRound size={13} /> 打开钥匙串
+              <KeyRound size={13} /> {isWindows ? "打开证书" : "打开钥匙串"}
             </button>
             <button disabled={!!props.busy} onClick={props.onRefreshStatus} className="pc-btn-secondary">
               刷新状态
@@ -153,11 +156,11 @@ export function CertPage(props: {
       </div>
 
       <div className="pc-card p-4 text-sm space-y-2">
-        <div className="font-medium text-ink-primary">macOS 信任说明</div>
+        <div className="font-medium text-ink-primary">{isWindows ? "Windows 信任说明" : "macOS 信任说明"}</div>
         <ol className="list-decimal pl-5 space-y-1 text-xs text-ink-muted leading-relaxed">
-          <li>推荐：点「一键安装并信任」，按系统提示输入密码</li>
-          <li>若仍提示未信任：钥匙串访问 → 登录 → PulseCap Root CA</li>
-          <li>双击 → 信任 → 使用此证书时：始终信任</li>
+          <li>{isWindows ? "推荐：点「一键安装并信任」，安装到当前用户根证书库" : "推荐：点「一键安装并信任」，按系统提示输入密码"}</li>
+          <li>{isWindows ? "若状态未更新，请点「刷新状态」重新检查当前 CA 指纹" : "若仍提示未信任：钥匙串访问 → 登录 → PulseCap Root CA"}</li>
+          <li>{isWindows ? "已打开的浏览器可能需要完全退出并重新启动" : "双击 → 信任 → 使用此证书时：始终信任"}</li>
           <li>导出 PEM/CER 可用于手机或其他电脑导入</li>
         </ol>
         <div className="font-medium text-ink-primary pt-1">Android / iOS</div>

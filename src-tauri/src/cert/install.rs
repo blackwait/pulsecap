@@ -2,6 +2,8 @@
 use super::CertAuthority;
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
+#[cfg(target_os = "windows")]
+use sha1::{Digest, Sha1};
 use std::path::Path;
 use std::process::Command;
 
@@ -311,22 +313,32 @@ pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn query_status(_ca: &CertAuthority) -> CertInstallStatus {
-    let installed = run_capture(
-        "certutil.exe",
-        &["-user", "-store", "Root", CertAuthority::common_name()],
-    )
-    .map(|(code, stdout, _)| code == 0 && stdout.contains(CertAuthority::common_name()))
-    .unwrap_or(false);
+fn windows_cert_id(ca: &CertAuthority) -> Result<String> {
+    let mut hasher = Sha1::new();
+    hasher.update(ca.root_cert_der()?);
+    Ok(hex::encode_upper(hasher.finalize()))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_cert_installed(ca: &CertAuthority) -> Result<bool> {
+    let cert_id = windows_cert_id(ca)?;
+    let (code, _, _) = run_capture("certutil.exe", &["-user", "-store", "Root", &cert_id])?;
+    Ok(code == 0)
+}
+
+#[cfg(target_os = "windows")]
+pub fn query_status(ca: &CertAuthority) -> CertInstallStatus {
+    let query = windows_cert_installed(ca);
+    let installed = query.as_ref().is_ok_and(|installed| *installed);
     CertInstallStatus {
         platform: "windows".into(),
         installed,
         trusted: installed,
         keychain: installed.then(|| "CurrentUser\\Root".into()),
-        message: if installed {
-            "已安装到 Windows 当前用户受信任的根证书颁发机构".into()
-        } else {
-            "尚未安装到 Windows 当前用户根证书库".into()
+        message: match query {
+            Ok(true) => "当前 PulseCap CA 已安装到 Windows 当前用户受信任的根证书颁发机构".into(),
+            Ok(false) => "当前 PulseCap CA 尚未安装到 Windows 当前用户根证书库".into(),
+            Err(error) => format!("查询 Windows 根证书状态失败: {error}"),
         },
         can_auto_install: true,
     }
@@ -345,28 +357,29 @@ pub fn install_and_trust(ca: &CertAuthority) -> Result<CertInstallStatus> {
         return Err(anyhow!("安装 Windows 根证书失败: {stderr}"));
     }
     let mut status = query_status(ca);
-    status.installed = true;
-    status.trusted = true;
-    status.keychain = Some("CurrentUser\\Root".into());
+    if !status.installed {
+        return Err(anyhow!("certutil 返回成功，但未找到当前 PulseCap CA"));
+    }
     status.message = "已安装并信任，重启已打开的浏览器后可解密 HTTPS".into();
     Ok(status)
 }
 
 #[cfg(target_os = "windows")]
-pub fn uninstall(_ca: &CertAuthority) -> Result<CertInstallStatus> {
-    let (code, _, stderr) = run_capture(
-        "certutil.exe",
-        &["-user", "-delstore", "Root", CertAuthority::common_name()],
-    )?;
-    if code != 0 && query_status(_ca).installed {
+pub fn uninstall(ca: &CertAuthority) -> Result<CertInstallStatus> {
+    let cert_id = windows_cert_id(ca)?;
+    let (code, _, stderr) = run_capture("certutil.exe", &["-user", "-delstore", "Root", &cert_id])?;
+    if code != 0 && windows_cert_installed(ca)? {
         return Err(anyhow!("卸载 Windows 根证书失败: {stderr}"));
+    }
+    if windows_cert_installed(ca)? {
+        return Err(anyhow!("卸载 Windows 根证书失败: 当前 PulseCap CA 仍存在"));
     }
     Ok(CertInstallStatus {
         platform: "windows".into(),
         installed: false,
         trusted: false,
         keychain: None,
-        message: "已从 Windows 当前用户根证书库移除 PulseCap Root CA".into(),
+        message: "已从 Windows 当前用户根证书库移除当前 PulseCap CA".into(),
         can_auto_install: true,
     })
 }

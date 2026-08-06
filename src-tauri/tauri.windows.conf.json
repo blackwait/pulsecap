@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/windows/wintun.dll": "wintun.dll",
+      "resources/windows/WINTUN-LICENSE.txt": "licenses/WINTUN-LICENSE.txt"
+    }
+  }
+}

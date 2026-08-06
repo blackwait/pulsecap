@@ -7,6 +7,7 @@ pub mod model;
 pub mod oauth2;
 pub mod pcas;
 pub mod protocols;
+pub mod rpc;
 pub mod runner;
 pub mod script_engine;
 pub mod snippets;

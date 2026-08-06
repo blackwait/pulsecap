@@ -3,6 +3,7 @@ import { Braces, ChevronDown, Clock3, Globe2, Pin, PinOff, Plus, X } from "lucid
 import { CollectionTree } from "./CollectionTree";
 import { EnvironmentPanel } from "./EnvironmentPanel";
 import { RequestEditor, type EditorTab } from "./RequestEditor";
+import { RpcResponsePanel } from "./RpcResponsePanel";
 import { ResponsePanel } from "./ResponsePanel";
 import { CollectionAuthDialog } from "./CollectionAuthDialog";
 import { RunnerDialog } from "./RunnerDialog";
@@ -69,6 +70,26 @@ function uid() {
 
 function appendScript(current: string | undefined, code: string): string {
   return current?.trim() ? `${current}\n\n${code}` : code;
+}
+
+function resolveRpcVariables(value: string | null | undefined, vars: Record<string, string>): string | null | undefined {
+  if (value == null) return value;
+  return value.replace(/\{\{\s*([^{}]+?)\s*}}/g, (whole, name: string) => vars[name.trim()] ?? whole);
+}
+
+function resolveRpcSpec(spec: NonNullable<ApiItem["rpc"]>, vars: Record<string, string>): NonNullable<ApiItem["rpc"]> {
+  return {
+    ...spec,
+    endpoint: resolveRpcVariables(spec.endpoint, vars) ?? "",
+    interface_name: resolveRpcVariables(spec.interface_name, vars) ?? "",
+    method_name: resolveRpcVariables(spec.method_name, vars) ?? "",
+    group: resolveRpcVariables(spec.group, vars),
+    version: resolveRpcVariables(spec.version, vars),
+    application: resolveRpcVariables(spec.application, vars),
+    registry: resolveRpcVariables(spec.registry, vars),
+    metadata: Object.fromEntries(Object.entries(spec.metadata ?? {}).map(([key, value]) => [key, resolveRpcVariables(value, vars) ?? ""])),
+    request_json: resolveRpcVariables(spec.request_json, vars) ?? "{}",
+  };
 }
 
 function missingRequiredFields(api: ApiItem, vars: Record<string, string>): string[] {
@@ -146,6 +167,11 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
   const [treeMenu, setTreeMenu] = useState<{
     kind: TreeNodeKind;
     id: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [tabMenu, setTabMenu] = useState<{
+    key: string;
     x: number;
     y: number;
   } | null>(null);
@@ -478,6 +504,62 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
     [tabs, activeKey],
   );
 
+  /** 批量强制关闭（忽略 pinned / dirty，不弹确认） */
+  const closeTabsByKeys = useCallback(
+    (keys: string[]) => {
+      if (!keys.length) return;
+      const doomed = new Set(keys);
+      setTabs((prev) => {
+        const next = prev.filter((x) => !doomed.has(x.key));
+        if (activeKey && doomed.has(activeKey)) {
+          setActiveKey(next.length ? next[next.length - 1].key : null);
+        }
+        return next;
+      });
+    },
+    [activeKey],
+  );
+
+  const tabMenuItems = useCallback((): CtxItem[] => {
+    if (!tabMenu) return [];
+    const index = tabs.findIndex((t) => t.key === tabMenu.key);
+    if (index < 0) return [];
+    const leftKeys = tabs.slice(0, index).map((t) => t.key);
+    const rightKeys = tabs.slice(index + 1).map((t) => t.key);
+    const otherKeys = [...leftKeys, ...rightKeys];
+    const allKeys = tabs.map((t) => t.key);
+    return [
+      {
+        type: "item",
+        key: "close-left",
+        label: "关闭左侧",
+        disabled: leftKeys.length === 0,
+        onClick: () => closeTabsByKeys(leftKeys),
+      },
+      {
+        type: "item",
+        key: "close-right",
+        label: "关闭右侧",
+        disabled: rightKeys.length === 0,
+        onClick: () => closeTabsByKeys(rightKeys),
+      },
+      {
+        type: "item",
+        key: "close-others",
+        label: "关闭其他",
+        disabled: otherKeys.length === 0,
+        onClick: () => closeTabsByKeys(otherKeys),
+      },
+      {
+        type: "item",
+        key: "close-all",
+        label: "全部关闭",
+        disabled: allKeys.length === 0,
+        onClick: () => closeTabsByKeys(allKeys),
+      },
+    ];
+  }, [tabMenu, tabs, closeTabsByKeys]);
+
   const onCreateProject = useCallback(() => {
     setCreateTarget({ kind: "project" });
   }, []);
@@ -544,6 +626,31 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
             method,
             url,
           );
+          if (method === "DUBBO") {
+            await api.wsSaveApi({
+              ...item,
+              transport: "dubbo",
+              method: "DUBBO",
+              rpc: {
+                protocol: "dubbo2",
+                serialization: "hessian2",
+                endpoint: url?.trim() && url.trim() !== "{{baseUrl}}/"
+                  ? url.trim()
+                  : "dubbo://127.0.0.1:20880",
+                interface_name: "",
+                method_name: "",
+                parameter_types: [],
+                group: null,
+                version: null,
+                application: "pulsecap",
+                registry: null,
+                metadata: {},
+                descriptor_b64: null,
+                streaming: false,
+                request_json: "{}",
+              },
+            });
+          }
           await reload();
           setCreateTarget(null);
           await openApi(item.id);
@@ -567,6 +674,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
   ) => {
     ev.preventDefault();
     ev.stopPropagation();
+    setTabMenu(null);
     setTreeMenu({ kind, id, x: ev.clientX, y: ev.clientY });
   };
 
@@ -1077,6 +1185,25 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
       const execId = uid();
       patchTab(tab.key, { loading: true, error: null, execId });
 
+      if (d.transport === "dubbo" && d.rpc) {
+        try {
+          const rpc = await api.wsSendRpc(
+            resolveRpcSpec({ ...d.rpc, request_json: d.rpc.request_json || (d.body.mode === "raw" ? d.body.text : "{}") }, vars),
+            d.options?.timeout_ms ?? 30_000,
+          );
+          patchTab(tab.key, {
+            loading: false,
+            rpcResponse: rpc,
+            response: null,
+            error: rpc.success ? null : rpc.error ?? "RPC 调用失败",
+            execId: null,
+          });
+        } catch (e) {
+          patchTab(tab.key, { loading: false, error: String(e), rpcResponse: null, execId: null });
+        }
+        return;
+      }
+
       const spec: RequestSpec = {
         exec_id: execId,
         method: d.method,
@@ -1225,6 +1352,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
       collection_id: collectionId,
       folder_id: null,
       name: "快捷请求",
+      transport: "http",
       method: "GET",
       url: "",
       headers: [],
@@ -1269,6 +1397,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
         collection_id: entry.collection_id ?? tree.collections[0]?.id ?? "",
         folder_id: null,
         name: entry.name,
+        transport: "http",
         method: request.method,
         url: request.url,
         headers: request.headers,
@@ -1478,6 +1607,12 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
                       : ""
                   }`}
                   onClick={() => setActiveKey(t.key)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setTreeMenu(null);
+                    setTabMenu({ key: t.key, x: event.clientX, y: event.clientY });
+                  }}
                   draggable
                   onDragStart={(event) => event.dataTransfer.setData("application/x-pulsecap-tab", t.key)}
                   onDragOver={(event) => {
@@ -1652,12 +1787,16 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
                 style={{ flexGrow: responseRatio, flexBasis: 0 }}
               >
                 <div className="min-h-0 flex-1">
-                  <ResponsePanel
-                    response={active.response ?? null}
-                    previousResponse={active.previousResponse ?? null}
-                    error={active.error ?? null}
-                    loading={!!active.loading}
-                  />
+                  {active.draft.transport === "dubbo" ? (
+                    <RpcResponsePanel response={active.rpcResponse ?? null} error={active.error ?? null} loading={!!active.loading} />
+                  ) : (
+                    <ResponsePanel
+                      response={active.response ?? null}
+                      previousResponse={active.previousResponse ?? null}
+                      error={active.error ?? null}
+                      loading={!!active.loading}
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -1677,6 +1816,14 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
           y={treeMenu.y}
           items={treeMenuItems()}
           onClose={() => setTreeMenu(null)}
+        />
+      ) : null}
+      {tabMenu ? (
+        <ContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          items={tabMenuItems()}
+          onClose={() => setTabMenu(null)}
         />
       ) : null}
       {successAlert ? (
@@ -1738,7 +1885,15 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
         <CodeSnippetDialog snippets={codeSnippets} onClose={() => setCodeSnippets(null)} />
       ) : null}
       {protocolDialogOpen ? (
-        <ProtocolDialog onClose={() => setProtocolDialogOpen(false)} onToast={props.onToast} />
+        <ProtocolDialog
+          onClose={() => setProtocolDialogOpen(false)}
+          onToast={props.onToast}
+          onWorkspaceChanged={(apiId) => {
+            void reload().then(() => {
+              if (apiId) void openApi(apiId);
+            });
+          }}
+        />
       ) : null}
       {mockServerOpen ? (
         <MockServerDialog

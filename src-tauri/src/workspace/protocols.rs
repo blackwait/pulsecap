@@ -102,20 +102,20 @@ pub struct ProtoSource {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrpcSchema {
     pub source: String,
     pub services: Vec<GrpcService>,
     pub descriptor_b64: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrpcService {
     pub name: String,
     pub methods: Vec<GrpcMethod>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrpcMethod {
     pub name: String,
     pub path: String,

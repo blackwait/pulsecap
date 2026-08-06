@@ -406,6 +406,8 @@ import type {
   PcasDocument,
   PcasServerConfig,
   RequestSpec,
+  RpcResponseResult,
+  RpcSpec,
   ResponseResult,
   RunnerConfig,
   RunnerProgress,
@@ -419,6 +421,7 @@ import type {
   WorkspaceTree,
   WorkspaceProject,
   GrpcSchema,
+  GrpcWorkspaceImportResult,
   GrpcSpec,
   MqttSpec,
   ProtoSource,
@@ -872,8 +875,16 @@ export async function wsProtocolGrpc(spec: GrpcSpec): Promise<ProtocolResult> {
   return call("ws_protocol_grpc", { spec });
 }
 
+export async function wsSendRpc(spec: RpcSpec, timeoutMs = 30_000): Promise<RpcResponseResult> {
+  return call("ws_send_rpc", { spec, timeoutMs });
+}
+
 export async function wsGrpcImportProto(sources: ProtoSource[]): Promise<GrpcSchema> {
   return call("ws_grpc_import_proto", { sources });
+}
+
+export async function wsImportGrpcSchema(schema: GrpcSchema, endpoint: string, collectionId?: string | null): Promise<GrpcWorkspaceImportResult> {
+  return call("ws_import_grpc_schema", { schema, endpoint, collectionId: collectionId ?? null });
 }
 
 export async function wsGrpcReflect(endpoint: string, timeoutMs = 10_000): Promise<GrpcSchema> {

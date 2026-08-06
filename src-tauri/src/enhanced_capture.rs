@@ -29,6 +29,14 @@ struct MacosRouteState {
 struct WindowsRouteState {
     interface_index: u32,
     routes: Vec<WindowsRoute>,
+    #[serde(default = "default_windows_dns_configured")]
+    dns_configured: bool,
+}
+
+#[cfg(target_os = "windows")]
+fn default_windows_dns_configured() -> bool {
+    // 兼容旧版状态文件：旧结构只会在 DNS 配置完成后进入正常运行状态。
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -231,9 +239,17 @@ fn run_helper_inner() -> Result<()> {
         .build()?;
 
     if mode == "restore" {
-        runtime.block_on(restore_platform_network(&control_dir))?;
-        write_status(&control_dir, "stopped", Some("路由与 DNS 已恢复"))?;
-        return Ok(());
+        return match runtime.block_on(restore_platform_network(&control_dir)) {
+            Ok(()) => write_status(&control_dir, "stopped", Some("路由与 DNS 已恢复")),
+            Err(error) => {
+                write_status(
+                    &control_dir,
+                    "error",
+                    Some(&format!("路由与 DNS 恢复失败: {error}")),
+                )?;
+                Err(error)
+            }
+        };
     }
     if mode != "run" {
         return Err(anyhow!("unsupported enhanced helper mode: {mode}"));
@@ -250,8 +266,15 @@ async fn run_tunnel(control_dir: PathBuf, socks_port: u16) -> Result<()> {
     let _ = fs::remove_file(control_dir.join(STOP_FILE));
     write_status(&control_dir, "starting", Some("正在创建虚拟网卡并配置路由"))?;
 
-    // 上次被强制结束时，先恢复持久化的网络快照。
-    let _ = restore_platform_network(&control_dir).await;
+    // 上次被强制结束时，必须先恢复持久化的网络快照，避免覆盖尚未恢复的状态。
+    if let Err(error) = restore_platform_network(&control_dir).await {
+        write_status(
+            &control_dir,
+            "error",
+            Some(&format!("恢复上次增强抓包网络配置失败: {error}")),
+        )?;
+        return Err(error);
+    }
 
     let mut args = Args::default();
     args.proxy = ArgProxy::try_from(format!("socks5://127.0.0.1:{socks_port}").as_str())?;
@@ -279,7 +302,11 @@ async fn run_tunnel(control_dir: PathBuf, socks_port: u16) -> Result<()> {
     loop {
         tokio::select! {
             result = &mut tunnel => {
-                let result = result.context("tunnel task failed")?;
+                let result = match result {
+                    Ok(Ok(value)) => Ok(value),
+                    Ok(Err(error)) => Err(anyhow!(error)),
+                    Err(error) => Err(anyhow!("tunnel task failed: {error}")),
+                };
                 let restore_result = restore_platform_network(&control_dir).await;
                 if let Err(error) = restore_result {
                     write_status(&control_dir, "error", Some(&format!("增强抓包退出后恢复网络失败: {error}")))?;
@@ -420,6 +447,7 @@ async fn setup_platform_network(control_dir: &Path) -> Result<()> {
     let mut state = WindowsRouteState {
         interface_index,
         routes: Vec::new(),
+        dns_configured: false,
     };
     write_json_state(&state_path, &state)?;
 
@@ -437,6 +465,8 @@ async fn setup_platform_network(control_dir: &Path) -> Result<()> {
             ],
         )?;
     }
+    state.dns_configured = true;
+    write_json_state(&state_path, &state)?;
     let script = format!(
         "Set-NetIPInterface -InterfaceIndex {interface_index} -InterfaceMetric 5; Set-DnsClientServerAddress -InterfaceIndex {interface_index} -ServerAddresses ('10.0.0.1'); Clear-DnsClientCache"
     );
@@ -450,36 +480,79 @@ async fn setup_platform_network(control_dir: &Path) -> Result<()> {
 #[cfg(target_os = "windows")]
 async fn restore_platform_network(control_dir: &Path) -> Result<()> {
     let state_path = control_dir.join("windows-route.json");
-    let state = fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<WindowsRouteState>(&text).ok());
-    if let Some(state) = state {
-        let interface = state.interface_index.to_string();
-        for route in state.routes.iter().rev() {
-            let _ = run_command_checked(
-                "route.exe",
-                &[
-                    "delete",
-                    &route.network,
-                    "mask",
-                    &route.netmask,
-                    "10.0.0.1",
-                    "if",
-                    &interface,
-                ],
-            );
+    let text = match fs::read_to_string(&state_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("读取 Windows 增强抓包网络状态失败"),
+    };
+    let mut state: WindowsRouteState =
+        serde_json::from_str(&text).context("解析 Windows 增强抓包网络状态失败")?;
+    let mut restore_errors = Vec::new();
+    let mut remaining_routes = Vec::new();
+
+    for route in state.routes.iter().rev() {
+        if let Err(error) = remove_windows_route(route, state.interface_index) {
+            restore_errors.push(error.to_string());
+            remaining_routes.push(route.clone());
         }
+    }
+    remaining_routes.reverse();
+    state.routes = remaining_routes;
+
+    if state.dns_configured {
         let script = format!(
-            "Set-DnsClientServerAddress -InterfaceIndex {} -ResetServerAddresses -ErrorAction SilentlyContinue; Clear-DnsClientCache",
-            state.interface_index
+            "$adapter = Get-NetAdapter -InterfaceIndex {} -ErrorAction SilentlyContinue; if ($null -ne $adapter) {{ Set-DnsClientServerAddress -InterfaceIndex {} -ResetServerAddresses -ErrorAction Stop }}; Clear-DnsClientCache -ErrorAction Stop",
+            state.interface_index, state.interface_index
         );
-        let _ = run_command_checked(
+        match run_command_checked(
             "powershell.exe",
             &["-NoProfile", "-NonInteractive", "-Command", &script],
-        );
+        ) {
+            Ok(()) => state.dns_configured = false,
+            Err(error) => restore_errors.push(error.to_string()),
+        }
     }
-    let _ = fs::remove_file(state_path);
-    Ok(())
+
+    if restore_errors.is_empty() {
+        fs::remove_file(&state_path).context("删除已恢复的 Windows 网络状态失败")?;
+        return Ok(());
+    }
+
+    write_json_state(&state_path, &state)?;
+    Err(anyhow!(
+        "Windows 路由或 DNS 恢复失败: {}",
+        restore_errors.join("; ")
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn remove_windows_route(route: &WindowsRoute, interface_index: u32) -> Result<()> {
+    let network = route
+        .network
+        .parse::<std::net::Ipv4Addr>()
+        .context("Windows 路由网络地址无效")?;
+    let netmask = route
+        .netmask
+        .parse::<std::net::Ipv4Addr>()
+        .context("Windows 路由掩码无效")?;
+    let mask_bits = u32::from(netmask);
+    let prefix_length = mask_bits.leading_ones();
+    let expected_mask = if prefix_length == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix_length)
+    };
+    if mask_bits != expected_mask {
+        return Err(anyhow!("Windows 路由掩码不连续: {}", route.netmask));
+    }
+    let prefix = format!("{network}/{prefix_length}");
+    let script = format!(
+        "$routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '{prefix}' -InterfaceIndex {interface_index} -ErrorAction SilentlyContinue | Where-Object {{ $_.NextHop -eq '10.0.0.1' }}); if ($routes.Count -gt 0) {{ $routes | Remove-NetRoute -Confirm:$false -ErrorAction Stop }}"
+    );
+    run_command_checked(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    )
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -652,17 +725,24 @@ fn launch_elevated(
         "'--enhanced-helper'".to_string(),
         format!("'{}'", powershell_quote(mode)),
         "'--control-dir'".to_string(),
-        format!("'{control_dir}'"),
+        // Start-Process 会把 ArgumentList 重新拼成命令行，路径本身必须保留双引号。
+        format!("'\"{control_dir}\"'"),
     ];
     if let Some(port) = port {
         arguments.push("'--proxy-port'".into());
         arguments.push(format!("'{port}'"));
     }
-    let wait = if mode == "restore" { " -Wait" } else { "" };
-    let script = format!(
-        "Start-Process -FilePath '{executable}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden{wait}",
-        arguments.join(",")
-    );
+    let script = if mode == "restore" {
+        format!(
+            "$process = Start-Process -FilePath '{executable}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $process.ExitCode",
+            arguments.join(",")
+        )
+    } else {
+        format!(
+            "Start-Process -FilePath '{executable}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden",
+            arguments.join(",")
+        )
+    };
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()?;

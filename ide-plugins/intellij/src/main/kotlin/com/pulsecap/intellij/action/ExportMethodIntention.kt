@@ -23,12 +23,16 @@ class ExportMethodIntention : PsiElementBaseIntentionAction() {
 
     private fun findMappedMethod(element: PsiElement): PsiMethod? {
         val method = PsiTreeUtil.getParentOfType(element, PsiMethod::class.java, false) ?: return null
-        return method.takeIf(::isMapped)
+        return method.takeIf { isMapped(it) || isDubbo(it) }
     }
 
     private fun isMapped(method: PsiMethod): Boolean = method.modifierList.annotations.any {
         it.qualifiedName in MAPPING_ANNOTATIONS
     }
+
+    private fun isDubbo(method: PsiMethod): Boolean = method.containingClass?.modifierList?.annotations?.any {
+        it.qualifiedName in DUBBO_ANNOTATIONS
+    } == true
 
     companion object {
         private val MAPPING_ANNOTATIONS = setOf(
@@ -38,6 +42,11 @@ class ExportMethodIntention : PsiElementBaseIntentionAction() {
             "org.springframework.web.bind.annotation.PutMapping",
             "org.springframework.web.bind.annotation.DeleteMapping",
             "org.springframework.web.bind.annotation.PatchMapping",
+        )
+        private val DUBBO_ANNOTATIONS = setOf(
+            "org.apache.dubbo.config.annotation.DubboService",
+            "org.apache.dubbo.config.annotation.Service",
+            "com.alibaba.dubbo.config.annotation.Service",
         )
     }
 }

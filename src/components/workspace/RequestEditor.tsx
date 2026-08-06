@@ -27,6 +27,7 @@ import {
   type InheritedOperationGroup,
 } from "./PreRequestOperationsEditor";
 import { SchemaView, schemaFieldCount } from "./SchemaView";
+import { RpcRequestEditor } from "./RpcRequestEditor";
 
 export type EditorTab = "params" | "body" | "headers" | "cookies" | "schema" | "pre" | "settings";
 
@@ -85,6 +86,22 @@ export function RequestEditor(props: {
     ).length,
     body: d.body.mode === "none" ? 0 : 1,
   };
+
+  if (d.transport === "dubbo") {
+    return (
+      <RpcRequestEditor
+        draft={d}
+        dirty={props.dirty}
+        loading={props.loading}
+        onChange={props.onChange}
+        onSend={props.onSend}
+        onCancel={props.onCancel}
+        onSave={props.onSave}
+        onSaveAs={props.onSaveAs}
+        onNotify={props.onNotify}
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0">

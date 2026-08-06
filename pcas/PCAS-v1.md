@@ -65,6 +65,30 @@ request_fields, response_fields
 
 ## HTTP API
 
+## Dubbo / Triple API
+
+`apis[].rpc` 存在时，接口为 RPC API，`method` 固定为 `DUBBO`，`url` 使用
+`rpc://接口全限定名/方法名` 作为展示地址。`rpc.protocol` 支持 `dubbo2`、`triple`、`grpc`；
+`rpc.serialization` 支持 `protobuf`、`hessian2`、`fastjson2`、`java`、`kryo`、`fst`。
+Triple/Protobuf 使用 `descriptor_b64` 动态解码；Dubbo2 使用 PulseCap Java Bridge 泛化调用。
+
+```json
+{
+  "method": "DUBBO",
+  "url": "rpc://com.example.Greeter/SayHello",
+  "rpc": {
+    "protocol": "triple",
+    "serialization": "protobuf",
+    "interface_name": "com.example.Greeter",
+    "method_name": "SayHello",
+    "parameter_types": ["com.example.HelloRequest"],
+    "metadata": {},
+    "streaming": false,
+    "request_json": "{\"name\":\"PulseCap\"}"
+  }
+}
+```
+
 ```text
 GET  /v1/pcas/status
 POST /v1/pcas/preview   body: PcasDocument

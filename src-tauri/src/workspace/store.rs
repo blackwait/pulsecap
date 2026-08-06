@@ -1748,6 +1748,11 @@ impl WorkspaceStore {
                         collection_id: collection_id.clone(),
                         folder_id,
                         name: source.name.clone(),
+                        transport: if source.rpc.is_some() {
+                            ApiTransport::Dubbo
+                        } else {
+                            ApiTransport::Http
+                        },
                         method: source.method.clone(),
                         url: source.url.clone(),
                         headers: source.headers.clone(),
@@ -1759,6 +1764,7 @@ impl WorkspaceStore {
                         pre_request_script: String::new(),
                         pre_request_operations: Vec::new(),
                         test_script: String::new(),
+                        rpc: source.rpc.clone(),
                         java_ref: Some(source.java_ref.clone()),
                         schema: Some(schema),
                         source: Some(source.source.clone()),
@@ -2002,6 +2008,12 @@ fn merge_pcas_api(api: &mut ApiItem, source: &PcasApi, folder_id: Option<String>
     api.url = source.url.clone();
     api.folder_id = folder_id;
     api.description = source.description.clone();
+    api.transport = if source.rpc.is_some() {
+        crate::workspace::model::ApiTransport::Dubbo
+    } else {
+        crate::workspace::model::ApiTransport::Http
+    };
+    api.rpc = source.rpc.clone();
     api.headers = merge_headers(&api.headers, &source.headers);
     api.query = merge_query_params(&api.query, &source.query);
     api.body = merge_request_body(&api.body, &source.body);

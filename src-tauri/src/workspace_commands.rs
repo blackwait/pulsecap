@@ -11,6 +11,7 @@ use crate::workspace::pcas::{PcasApplyRequest, PcasApplyResult, PcasDiffSummary,
 use crate::workspace::protocols::{
     self, GrpcSchema, GrpcSpec, MqttSpec, ProtoSource, ProtocolResult, SseSpec, WebSocketSpec,
 };
+use crate::workspace::rpc::{self, RpcResponseResult};
 use crate::workspace::runner::{
     self, RunnerConfig, RunnerItemResult, RunnerProgress, RunnerReport,
 };
@@ -71,8 +72,76 @@ pub async fn ws_protocol_grpc(spec: GrpcSpec) -> Result<ProtocolResult, String> 
 }
 
 #[tauri::command]
+pub async fn ws_send_rpc(spec: RpcSpec, timeout_ms: Option<u64>) -> Result<RpcResponseResult, String> {
+    rpc::invoke(spec, timeout_ms.unwrap_or(30_000))
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 pub fn ws_grpc_import_proto(sources: Vec<ProtoSource>) -> Result<GrpcSchema, String> {
     protocols::import_proto(sources).map_err(|error| format!("{error:#}"))
+}
+
+#[derive(serde::Serialize)]
+pub struct GrpcWorkspaceImportResult {
+    pub collection_id: String,
+    pub api_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub fn ws_import_grpc_schema(
+    state: State<Arc<AppState>>,
+    schema: GrpcSchema,
+    endpoint: String,
+    collection_id: Option<String>,
+) -> Result<GrpcWorkspaceImportResult, String> {
+    if schema.services.is_empty() {
+        return Err("Proto/反射结果中没有服务".into());
+    }
+    let collection_id = match collection_id {
+        Some(id) => id,
+        None => state
+            .workspace
+            .create_collection("Protobuf RPC".into(), None)
+            .map_err(|error| error.to_string())?
+            .id,
+    };
+    let mut api_ids = Vec::new();
+    for service in schema.services {
+        for method in service.methods {
+            let mut api = state
+                .workspace
+                .create_api(
+                    collection_id.clone(),
+                    None,
+                    method.name.clone(),
+                    Some("DUBBO".into()),
+                    Some(format!("rpc://{}/{}", service.name, method.name)),
+                )
+                .map_err(|error| error.to_string())?;
+            api.transport = ApiTransport::Dubbo;
+            api.rpc = Some(RpcSpec {
+                protocol: RpcProtocol::Triple,
+                serialization: RpcSerialization::Protobuf,
+                endpoint: endpoint.clone(),
+                interface_name: service.name.clone(),
+                method_name: method.name,
+                parameter_types: vec![method.input_type],
+                group: None,
+                version: None,
+                application: Some("pulsecap".into()),
+                registry: None,
+                metadata: HashMap::new(),
+                descriptor_b64: Some(schema.descriptor_b64.clone()),
+                streaming: method.client_streaming || method.server_streaming,
+                request_json: if method.client_streaming { "[{}]".into() } else { "{}".into() },
+            });
+            let saved = state.workspace.save_api(api).map_err(|error| error.to_string())?;
+            api_ids.push(saved.id);
+        }
+    }
+    Ok(GrpcWorkspaceImportResult { collection_id, api_ids })
 }
 
 #[tauri::command]
@@ -1790,10 +1859,27 @@ pub fn ws_runner_cli_command(
     let path = export_dir.join(format!("runner-config-{}.json", unix_time_ms()));
     let content = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
     std::fs::write(&path, content).map_err(|error| error.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        return Ok(format!(
+            "& {} --runner-cli --config-file {}",
+            powershell_cli_arg(&executable.to_string_lossy()),
+            powershell_cli_arg(&path.to_string_lossy())
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
     Ok(format!(
         "pulsecap-runner --config-file \"{}\"",
         path.display()
     ))
+}
+
+#[cfg(target_os = "windows")]
+fn powershell_cli_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
 }
 
 const MAX_SCRIPT_REQUESTS: usize = 5;

@@ -14,6 +14,7 @@ import com.pulsecap.intellij.model.PcasDocument
 import com.pulsecap.intellij.model.PcasProject
 import com.pulsecap.intellij.model.PcasScope
 import com.pulsecap.intellij.parser.EnvironmentScanner
+import com.pulsecap.intellij.parser.DubboServiceParser
 import com.pulsecap.intellij.parser.PsiSupport
 import com.pulsecap.intellij.parser.SpringControllerParser
 import com.pulsecap.intellij.settings.PulseCapSettings
@@ -21,13 +22,16 @@ import com.pulsecap.intellij.settings.PulseCapSettings
 internal class PcasExporter(private val project: Project) {
     fun build(roots: List<VirtualFile>): List<PcasDocument> {
         val parser = SpringControllerParser(project)
+        val dubboParser = DubboServiceParser(project)
         val psiManager = PsiManager.getInstance(project)
         val projectRoot = project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
         val selectedRoots = roots.ifEmpty { listOfNotNull(projectRoot) }
         val javaFiles = collectJavaFiles(selectedRoots)
         val controllers = javaFiles.flatMap { file ->
             ProgressManager.checkCanceled()
-            (psiManager.findFile(file) as? PsiJavaFile)?.let(parser::parse).orEmpty()
+            (psiManager.findFile(file) as? PsiJavaFile)?.let { javaFile ->
+                parser.parse(javaFile) + dubboParser.parse(javaFile)
+            }.orEmpty()
         }.sortedBy { it.javaRef }
         val scopeKind = when {
             selectedRoots.any { it == projectRoot } -> "project"
@@ -39,17 +43,20 @@ internal class PcasExporter(private val project: Project) {
 
     fun buildClasses(classes: List<PsiClass>): List<PcasDocument> {
         val parser = SpringControllerParser(project)
-        val controllers = classes.mapNotNull(parser::parseClass).distinctBy { it.javaRef }.sortedBy { it.javaRef }
+        val dubboParser = DubboServiceParser(project)
+        val controllers = classes.flatMap { listOfNotNull(parser.parseClass(it), dubboParser.parseClass(it)) }
+            .distinctBy { it.javaRef }.sortedBy { it.javaRef }
         return buildDocuments(controllers, "controller")
     }
 
     fun buildMethods(methods: List<PsiMethod>): List<PcasDocument> {
         val methodRefs = methods.map { method -> PsiSupport.javaRef(method) }.toSet()
         val parser = SpringControllerParser(project)
+        val dubboParser = DubboServiceParser(project)
         val controllers = methods
             .mapNotNull { it.containingFile as? PsiJavaFile }
             .distinctBy { it.virtualFile.path }
-            .flatMap(parser::parse)
+            .flatMap { file -> parser.parse(file) + dubboParser.parse(file) }
             .mapNotNull { controller ->
                 controller.copy(apis = controller.apis.filter { it.methodJavaRef in methodRefs })
                     .takeIf { it.apis.isNotEmpty() }

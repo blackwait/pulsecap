@@ -239,11 +239,33 @@ export interface PreRequestOperation {
   url: string;
 }
 
+export type ApiTransport = "http" | "dubbo";
+export type RpcProtocol = "dubbo2" | "triple" | "grpc";
+export type RpcSerialization = "protobuf" | "hessian2" | "fastjson2" | "java" | "kryo" | "fst";
+
+export interface RpcSpec {
+  protocol: RpcProtocol;
+  serialization: RpcSerialization;
+  endpoint: string;
+  interface_name: string;
+  method_name: string;
+  parameter_types: string[];
+  group?: string | null;
+  version?: string | null;
+  application?: string | null;
+  registry?: string | null;
+  metadata: Record<string, string>;
+  descriptor_b64?: string | null;
+  streaming: boolean;
+  request_json: string;
+}
+
 export interface ApiItem {
   id: string;
   collection_id: string;
   folder_id?: string | null;
   name: string;
+  transport: ApiTransport;
   method: string;
   url: string;
   headers: HeaderPair[];
@@ -255,6 +277,7 @@ export interface ApiItem {
   pre_request_script: string;
   pre_request_operations: PreRequestOperation[];
   test_script: string;
+  rpc?: RpcSpec | null;
   java_ref?: string | null;
   schema?: ApiSchema | null;
   source?: SourceRef | null;
@@ -270,6 +293,8 @@ export interface ApiSummary {
   collection_id: string;
   folder_id?: string | null;
   name: string;
+  transport: ApiTransport;
+  rpc_protocol?: RpcProtocol | null;
   method: string;
   url: string;
   sync_state: SyncState;
@@ -360,6 +385,11 @@ export interface GrpcSchema {
   source: "proto" | "reflection" | string;
   services: GrpcService[];
   descriptor_b64: string;
+}
+
+export interface GrpcWorkspaceImportResult {
+  collection_id: string;
+  api_ids: string[];
 }
 
 export interface WorkspaceSearchMatch {
@@ -534,6 +564,8 @@ export interface DeepSeekMockInput {
   api_name: string;
   request_fields: FieldDoc[];
   current_body: string;
+  target_shape?: "object" | "array" | "value";
+  parameter_types?: string[];
 }
 
 export interface DeepSeekMockResult {
@@ -645,6 +677,7 @@ export interface PcasDocument {
     query: QueryParam[];
     headers?: HeaderPair[];
     body: RequestBody;
+    rpc?: RpcSpec | null;
     schema: ApiSchema;
     source: SourceRef;
   }>;
@@ -737,6 +770,9 @@ export const METHOD_COLORS: Record<string, string> = {
   DELETE: "#ef4444",
   HEAD: "#98a2b3",
   OPTIONS: "#98a2b3",
+  DUBBO: "#c2410c",
+  TRI: "#0369a1",
+  PB: "#7c3aed",
 };
 
 /** 编辑器里打开的标签页 */
@@ -749,10 +785,26 @@ export interface OpenTab {
   dirty: boolean;
   /** 最近一次响应 */
   response?: ResponseResult | null;
+  rpcResponse?: RpcResponseResult | null;
   /** 上一次响应，供当前响应做差异对比。 */
   previousResponse?: ResponseResult | null;
   error?: string | null;
   loading?: boolean;
   execId?: string | null;
   pinned?: boolean;
+}
+
+export interface RpcResponseResult {
+  success: boolean;
+  protocol: RpcProtocol;
+  serialization: RpcSerialization;
+  endpoint: string;
+  service: string;
+  method: string;
+  elapsed_ms: number;
+  result_json?: string | null;
+  result_b64?: string | null;
+  attachments: Record<string, string>;
+  error?: string | null;
+  error_stage?: string | null;
 }

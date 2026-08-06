@@ -10,6 +10,105 @@ use crate::workspace::http_client::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// API 的传输类型。缺省值保持旧工作区的 HTTP 行为。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiTransport {
+    Http,
+    Dubbo,
+}
+
+impl Default for ApiTransport {
+    fn default() -> Self {
+        Self::Http
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcProtocol {
+    Dubbo2,
+    Triple,
+    Grpc,
+}
+
+impl Default for RpcProtocol {
+    fn default() -> Self {
+        Self::Triple
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcSerialization {
+    Protobuf,
+    Hessian2,
+    Fastjson2,
+    Java,
+    Kryo,
+    Fst,
+}
+
+impl Default for RpcSerialization {
+    fn default() -> Self {
+        Self::Protobuf
+    }
+}
+
+/// Dubbo/Triple 调用配置。所有字段均为可选兼容插件旧版本和手工 API。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcSpec {
+    #[serde(default)]
+    pub protocol: RpcProtocol,
+    #[serde(default)]
+    pub serialization: RpcSerialization,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub interface_name: String,
+    #[serde(default)]
+    pub method_name: String,
+    #[serde(default)]
+    pub parameter_types: Vec<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub application: Option<String>,
+    #[serde(default)]
+    pub registry: Option<String>,
+    #[serde(default)]
+    pub metadata: HashMap<String, String>,
+    #[serde(default)]
+    pub descriptor_b64: Option<String>,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub request_json: String,
+}
+
+impl Default for RpcSpec {
+    fn default() -> Self {
+        Self {
+            protocol: RpcProtocol::default(),
+            serialization: RpcSerialization::default(),
+            endpoint: String::new(),
+            interface_name: String::new(),
+            method_name: String::new(),
+            parameter_types: Vec::new(),
+            group: None,
+            version: None,
+            application: None,
+            registry: None,
+            metadata: HashMap::new(),
+            descriptor_b64: None,
+            streaming: false,
+            request_json: "{}".into(),
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -148,6 +247,8 @@ pub struct ApiItem {
     #[serde(default)]
     pub folder_id: Option<String>,
     pub name: String,
+    #[serde(default)]
+    pub transport: ApiTransport,
     pub method: String,
     pub url: String,
     #[serde(default)]
@@ -169,6 +270,8 @@ pub struct ApiItem {
     pub pre_request_operations: Vec<PreRequestOperation>,
     #[serde(default)]
     pub test_script: String,
+    #[serde(default)]
+    pub rpc: Option<RpcSpec>,
     #[serde(default)]
     pub java_ref: Option<String>,
     #[serde(default)]
@@ -194,6 +297,7 @@ impl ApiItem {
             collection_id,
             folder_id,
             name,
+            transport: ApiTransport::Http,
             method: "GET".into(),
             url: "{{baseUrl}}/".into(),
             headers: vec![],
@@ -205,6 +309,7 @@ impl ApiItem {
             pre_request_script: String::new(),
             pre_request_operations: vec![],
             test_script: String::new(),
+            rpc: None,
             java_ref: None,
             schema: None,
             source: None,
@@ -509,6 +614,9 @@ pub struct ApiSummary {
     pub collection_id: String,
     pub folder_id: Option<String>,
     pub name: String,
+    pub transport: ApiTransport,
+    #[serde(default)]
+    pub rpc_protocol: Option<RpcProtocol>,
     pub method: String,
     pub url: String,
     pub sync_state: SyncState,
@@ -531,6 +639,8 @@ impl From<&ApiItem> for ApiSummary {
             collection_id: a.collection_id.clone(),
             folder_id: a.folder_id.clone(),
             name: a.name.clone(),
+            transport: a.transport,
+            rpc_protocol: a.rpc.as_ref().map(|rpc| rpc.protocol),
             method: a.method.clone(),
             url: a.url.clone(),
             sync_state: a.sync_state,
