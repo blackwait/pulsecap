@@ -49,7 +49,7 @@ class PulseCapExportService(private val project: Project) {
                     indicator.text = "解析 Spring Controller"
                     val documents = ReadAction.compute<List<PcasDocument>, RuntimeException>(build)
                     if (documents.isEmpty()) {
-                        notify("未发现 Spring Controller 接口", NotificationType.INFORMATION)
+                        notify("未发现 Spring Controller 或 Dubbo 服务", NotificationType.INFORMATION)
                         return
                     }
                     deliver(output, documents)

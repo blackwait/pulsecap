@@ -27,12 +27,13 @@ internal class PcasExporter(private val project: Project) {
         val projectRoot = project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
         val selectedRoots = roots.ifEmpty { listOfNotNull(projectRoot) }
         val javaFiles = collectJavaFiles(selectedRoots)
-        val controllers = javaFiles.flatMap { file ->
+        val javaPsiFiles = javaFiles.mapNotNull { file ->
             ProgressManager.checkCanceled()
-            (psiManager.findFile(file) as? PsiJavaFile)?.let { javaFile ->
-                parser.parse(javaFile) + dubboParser.parse(javaFile)
-            }.orEmpty()
-        }.sortedBy { it.javaRef }
+            psiManager.findFile(file) as? PsiJavaFile
+        }
+        val controllers = (javaPsiFiles.flatMap(parser::parse) + javaPsiFiles.flatMap(dubboParser::parse))
+            .distinctBy { it.javaRef }
+            .sortedBy { it.javaRef }
         val scopeKind = when {
             selectedRoots.any { it == projectRoot } -> "project"
             selectedRoots.size == 1 && !selectedRoots.single().isDirectory -> "controller"
@@ -44,7 +45,9 @@ internal class PcasExporter(private val project: Project) {
     fun buildClasses(classes: List<PsiClass>): List<PcasDocument> {
         val parser = SpringControllerParser(project)
         val dubboParser = DubboServiceParser(project)
-        val controllers = classes.flatMap { listOfNotNull(parser.parseClass(it), dubboParser.parseClass(it)) }
+        val controllers = classes.flatMap { psiClass ->
+            listOfNotNull(parser.parseClass(psiClass)) + dubboParser.parseClass(psiClass)
+        }
             .distinctBy { it.javaRef }.sortedBy { it.javaRef }
         return buildDocuments(controllers, "controller")
     }
@@ -54,9 +57,11 @@ internal class PcasExporter(private val project: Project) {
         val parser = SpringControllerParser(project)
         val dubboParser = DubboServiceParser(project)
         val controllers = methods
-            .mapNotNull { it.containingFile as? PsiJavaFile }
-            .distinctBy { it.virtualFile.path }
-            .flatMap { file -> parser.parse(file) + dubboParser.parse(file) }
+            .mapNotNull(PsiMethod::getContainingClass)
+            .distinctBy { it.qualifiedName }
+            .flatMap { psiClass ->
+                listOfNotNull(parser.parseClass(psiClass)) + dubboParser.parseClass(psiClass)
+            }
             .mapNotNull { controller ->
                 controller.copy(apis = controller.apis.filter { it.methodJavaRef in methodRefs })
                     .takeIf { it.apis.isNotEmpty() }

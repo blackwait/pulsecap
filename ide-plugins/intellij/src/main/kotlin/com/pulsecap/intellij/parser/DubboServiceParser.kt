@@ -4,6 +4,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.*
+import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.search.searches.ClassInheritorsSearch
 import com.pulsecap.intellij.export.JsonWriter
 import com.pulsecap.intellij.export.SourceHasher
 import com.pulsecap.intellij.model.*
@@ -13,24 +15,41 @@ internal class DubboServiceParser(private val project: Project) {
     private val schemaBuilder = DtoSchemaBuilder()
 
     fun parse(javaFile: PsiJavaFile): List<PcasController> = javaFile.classes
-        .filter(::isService)
-        .mapNotNull(::parseService)
+        .flatMap(::parseProvider)
 
-    fun parseClass(psiClass: PsiClass): PcasController? = psiClass.takeIf(::isService)?.let(::parseService)
+    fun parseClass(psiClass: PsiClass): List<PcasController> {
+        val providerAnnotation = psiClass.annotation(*SERVICE_ANNOTATIONS)
+        if (providerAnnotation != null) return parseProvider(psiClass, providerAnnotation)
+        if (!psiClass.isInterface) return emptyList()
+        val annotation = findProviderAnnotation(psiClass) ?: return emptyList()
+        return listOfNotNull(parseServiceInterface(psiClass, annotation))
+    }
 
-    fun isServiceClass(psiClass: PsiClass): Boolean = isService(psiClass)
+    fun isServiceClass(psiClass: PsiClass): Boolean {
+        if (psiClass.annotation(*SERVICE_ANNOTATIONS) != null) return true
+        return psiClass.isInterface && findProviderAnnotation(psiClass) != null
+    }
 
-    private fun isService(psiClass: PsiClass): Boolean = psiClass.isInterface &&
-        psiClass.methods.isNotEmpty() &&
-        (SERVICE_ANNOTATIONS.any { psiClass.hasAnnotation(it) } || psiClass.name?.contains("Service") == true)
+    private fun parseProvider(psiClass: PsiClass): List<PcasController> {
+        val annotation = psiClass.annotation(*SERVICE_ANNOTATIONS) ?: return emptyList()
+        return parseProvider(psiClass, annotation)
+    }
 
-    private fun parseService(psiClass: PsiClass): PcasController? {
+    private fun parseProvider(psiClass: PsiClass, annotation: PsiAnnotation): List<PcasController> {
+        if (psiClass.isInterface) {
+            return listOfNotNull(parseServiceInterface(psiClass, annotation))
+        }
+        return psiClass.interfaces
+            .filter { serviceInterface -> serviceInterface.isInterface }
+            .mapNotNull { serviceInterface -> parseServiceInterface(serviceInterface, annotation) }
+    }
+
+    private fun parseServiceInterface(psiClass: PsiClass, providerAnnotation: PsiAnnotation): PcasController? {
         val className = psiClass.qualifiedName ?: return null
         val file = psiClass.containingFile?.virtualFile ?: return null
         val root = project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
         val sourceFile = root?.let { VfsUtilCore.getRelativePath(file, it) } ?: file.path
-        val classAnnotation = psiClass.annotation(*SERVICE_ANNOTATIONS)
-        val protocol = protocol(classAnnotation)
+        val protocol = protocol(providerAnnotation)
         val methods = psiClass.methods.filterNot(PsiMethod::isConstructor).mapNotNull { method ->
             parseMethod(psiClass, method, sourceFile, protocol)
         }
@@ -46,8 +65,7 @@ internal class DubboServiceParser(private val project: Project) {
 
     private fun parseMethod(owner: PsiClass, method: PsiMethod, sourceFile: String, protocol: String): PcasApi? {
         if (method.hasModifierProperty(PsiModifier.PRIVATE) || method.hasModifierProperty(PsiModifier.STATIC)) return null
-        val interfaceName = owner.implementsList?.referencedTypes?.firstOrNull()?.canonicalText
-            ?: owner.qualifiedName.orEmpty()
+        val interfaceName = owner.qualifiedName.orEmpty()
         val parameters = method.parameterList.parameters.toList()
         val parameterTypes = parameters.map { parameter ->
             PsiSupport.erasedCanonicalType(parameter.type)
@@ -125,6 +143,13 @@ internal class DubboServiceParser(private val project: Project) {
         )
     }
 
+    private fun findProviderAnnotation(serviceInterface: PsiClass): PsiAnnotation? =
+        ClassInheritorsSearch.search(serviceInterface, GlobalSearchScope.projectScope(project), true)
+            .findAll()
+            .asSequence()
+            .mapNotNull { candidate -> candidate.annotation(*SERVICE_ANNOTATIONS) }
+            .firstOrNull()
+
     private fun protocol(annotation: PsiAnnotation?): String {
         val value = annotation?.let { PsiSupport.stringValue(it, "protocol") }
             ?: annotation?.let { PsiSupport.stringValue(it, "protocols") }
@@ -132,7 +157,6 @@ internal class DubboServiceParser(private val project: Project) {
         return if (value.contains("tri", true) || value.contains("triple", true)) "triple" else "dubbo2"
     }
 
-    private fun PsiModifierListOwner.hasAnnotation(name: String): Boolean = with(PsiSupport) { hasAnnotation(name) }
     private fun PsiModifierListOwner.annotation(vararg names: String): PsiAnnotation? = with(PsiSupport) { annotation(*names) }
 
     companion object {
