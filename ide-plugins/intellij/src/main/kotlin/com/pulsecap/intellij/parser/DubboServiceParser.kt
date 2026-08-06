@@ -8,7 +8,7 @@ import com.pulsecap.intellij.export.JsonWriter
 import com.pulsecap.intellij.export.SourceHasher
 import com.pulsecap.intellij.model.*
 
-/** 扫描 Dubbo 服务实现与接口，输出带 RPC 元数据的 PCAS API。 */
+/** 扫描 Dubbo 服务接口，输出带 RPC 元数据的 PCAS API。 */
 internal class DubboServiceParser(private val project: Project) {
     private val schemaBuilder = DtoSchemaBuilder()
 
@@ -20,9 +20,9 @@ internal class DubboServiceParser(private val project: Project) {
 
     fun isServiceClass(psiClass: PsiClass): Boolean = isService(psiClass)
 
-    private fun isService(psiClass: PsiClass): Boolean =
-        SERVICE_ANNOTATIONS.any { psiClass.hasAnnotation(it) } ||
-            (psiClass.isInterface && psiClass.methods.isNotEmpty() && psiClass.name?.contains("Service") == true)
+    private fun isService(psiClass: PsiClass): Boolean = psiClass.isInterface &&
+        psiClass.methods.isNotEmpty() &&
+        (SERVICE_ANNOTATIONS.any { psiClass.hasAnnotation(it) } || psiClass.name?.contains("Service") == true)
 
     private fun parseService(psiClass: PsiClass): PcasController? {
         val className = psiClass.qualifiedName ?: return null

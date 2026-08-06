@@ -30,8 +30,12 @@ class ExportMethodIntention : PsiElementBaseIntentionAction() {
         it.qualifiedName in MAPPING_ANNOTATIONS
     }
 
-    private fun isDubbo(method: PsiMethod): Boolean = method.containingClass?.modifierList?.annotations?.any {
-        it.qualifiedName in DUBBO_ANNOTATIONS
+    private fun isDubbo(method: PsiMethod): Boolean = method.containingClass?.let { psiClass ->
+        psiClass.isInterface &&
+            psiClass.methods.isNotEmpty() &&
+            (psiClass.name?.contains("Service") == true || psiClass.modifierList?.annotations.orEmpty().any {
+                it.qualifiedName in DUBBO_ANNOTATIONS
+            })
     } == true
 
     companion object {
