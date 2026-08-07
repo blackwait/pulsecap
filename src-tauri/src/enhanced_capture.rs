@@ -1,8 +1,8 @@
+use crate::process_utils::std_command;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 use tun2proxy::{ArgDns, ArgProxy, Args, CancellationToken};
 
@@ -352,7 +352,7 @@ async fn run_tunnel(control_dir: PathBuf, socks_port: u16) -> Result<()> {
 async fn setup_platform_network(control_dir: &Path) -> Result<()> {
     let mut interface_name = None;
     for _ in 0..50 {
-        let output = Command::new("route")
+        let output = std_command("route")
             .args(["-n", "get", "default"])
             .output()?;
         if output.status.success() {
@@ -421,7 +421,7 @@ async fn restore_platform_network(control_dir: &Path) -> Result<()> {
 async fn setup_platform_network(control_dir: &Path) -> Result<()> {
     let mut interface_index = None;
     for _ in 0..30 {
-        let output = Command::new("powershell.exe")
+        let output = std_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -567,7 +567,7 @@ async fn restore_platform_network(_control_dir: &Path) -> Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_command_checked(command: &str, args: &[&str]) -> Result<()> {
-    let output = Command::new(command).args(args).output()?;
+    let output = std_command(command).args(args).output()?;
     if !output.status.success() {
         let detail = if output.stderr.is_empty() {
             &output.stdout
@@ -629,7 +629,7 @@ fn helper_process_running(pid: u32) -> bool {
     let script = format!(
         "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
     );
-    Command::new("powershell.exe")
+    std_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status()
         .is_ok_and(|status| status.success())
@@ -642,7 +642,7 @@ fn helper_process_running(_pid: u32) -> bool {
 
 #[cfg(target_os = "macos")]
 fn active_interface_index() -> Result<u32> {
-    let output = Command::new("route")
+    let output = std_command("route")
         .args(["-n", "get", "default"])
         .output()?;
     if !output.status.success() {
@@ -665,7 +665,7 @@ fn active_interface_index() -> Result<u32> {
 #[cfg(target_os = "windows")]
 fn active_interface_index() -> Result<u32> {
     let script = "(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric,InterfaceMetric | Select-Object -First 1 -ExpandProperty InterfaceIndex)";
-    let output = Command::new("powershell.exe")
+    let output = std_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()?;
     if !output.status.success() {
@@ -702,7 +702,7 @@ fn launch_elevated(
     let script = format!(
         "do shell script (quoted form of \"{executable}\" & \" --enhanced-helper {mode} --control-dir \" & quoted form of \"{control_dir}\" & \"{port_arg}{background}\") with administrator privileges"
     );
-    let output = Command::new("osascript").args(["-e", &script]).output()?;
+    let output = std_command("osascript").args(["-e", &script]).output()?;
     if !output.status.success() {
         return Err(anyhow!(
             "管理员授权失败: {}",
@@ -743,7 +743,7 @@ fn launch_elevated(
             arguments.join(",")
         )
     };
-    let output = Command::new("powershell.exe")
+    let output = std_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()?;
     if !output.status.success() {

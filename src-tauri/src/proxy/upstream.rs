@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(target_os = "macos")]
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use tokio::net::{TcpStream, UdpSocket};
@@ -49,6 +50,11 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
 }
 
 async fn connect_address(address: SocketAddr, interface_index: u32) -> Result<TcpStream> {
+    if interface_index == 0 {
+        // 普通系统代理无需绑定网卡，交给 Tokio 处理各平台的非阻塞连接细节。
+        return TcpStream::connect(address).await.map_err(Into::into);
+    }
+
     let socket = Socket::new(
         Domain::for_address(address),
         Type::STREAM,

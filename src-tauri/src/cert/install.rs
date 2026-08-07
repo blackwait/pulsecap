@@ -1,11 +1,11 @@
 //! 本机根证书安装 / 信任 / 卸载（优先 macOS）
 use super::CertAuthority;
+use crate::process_utils::std_command;
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use sha1::{Digest, Sha1};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CertInstallStatus {
@@ -18,7 +18,7 @@ pub struct CertInstallStatus {
 }
 
 fn run_capture(cmd: &str, args: &[&str]) -> Result<(i32, String, String)> {
-    let out = Command::new(cmd)
+    let out = std_command(cmd)
         .args(args)
         .output()
         .with_context(|| format!("执行失败: {cmd}"))?;
@@ -388,7 +388,7 @@ pub fn uninstall(ca: &CertAuthority) -> Result<CertInstallStatus> {
 pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
     ca.ensure_export_files()?;
     let cert_path = ca.der_export_path().to_string_lossy().into_owned();
-    Command::new("cmd.exe")
+    std_command("cmd.exe")
         .args(["/C", "start", "", cert_path.as_str()])
         .spawn()?;
     Ok("已打开 Windows 证书导入向导".into())
@@ -452,12 +452,12 @@ pub fn export_cert_file(
     ca.export_to(ext, &dest)?;
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg("-R").arg(&dest).spawn();
+        let _ = std_command("open").arg("-R").arg(&dest).spawn();
     }
     #[cfg(target_os = "windows")]
     {
         let selection = format!("/select,{}", dest.display());
-        let _ = Command::new("explorer.exe").arg(selection).spawn();
+        let _ = std_command("explorer.exe").arg(selection).spawn();
     }
     Ok(dest.display().to_string())
 }

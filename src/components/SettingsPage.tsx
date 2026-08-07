@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ClipboardCopy,
@@ -35,7 +35,27 @@ const defaultCloudSettings: CloudSyncSettings = {
   last_sync_at: null,
 };
 
+const CLOUD_UNLOCK_KEY = "pulsecap.settings.cloud-sync.unlocked.v1";
+const CLOUD_UNLOCK_CLICKS = 10;
+
 type CloudAction = "save" | "login" | "logout" | "push" | "pull";
+
+function loadCloudUnlocked(): boolean {
+  try {
+    return localStorage.getItem(CLOUD_UNLOCK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveCloudUnlocked(unlocked: boolean) {
+  try {
+    if (unlocked) localStorage.setItem(CLOUD_UNLOCK_KEY, "1");
+    else localStorage.removeItem(CLOUD_UNLOCK_KEY);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
 
 export function SettingsPage(props: {
   settings: AppSettings;
@@ -53,6 +73,8 @@ export function SettingsPage(props: {
   const [deepSeekApiKey, setDeepSeekApiKey] = useState("");
   const [deepSeekBusy, setDeepSeekBusy] = useState(false);
   const [deepSeekStatus, setDeepSeekStatus] = useState("");
+  const [cloudUnlocked, setCloudUnlocked] = useState(loadCloudUnlocked);
+  const titleClickRef = useRef(0);
   const [cloud, setCloud] = useState<CloudSyncSettings>(defaultCloudSettings);
   const [serverUrl, setServerUrl] = useState(defaultCloudSettings.server_url);
   const [projectName, setProjectName] = useState(defaultCloudSettings.project_name);
@@ -65,6 +87,10 @@ export function SettingsPage(props: {
   useEffect(() => {
     void wsGetPcasConfig().then(setPcas).catch(() => setPcas(null));
     void deepSeekGetSettings().then(setDeepSeek).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUnlocked) return;
     void cloudGetSettings()
       .then((value) => {
         setCloud(value);
@@ -73,7 +99,17 @@ export function SettingsPage(props: {
         setUsername(value.username);
       })
       .catch(() => setCloud(defaultCloudSettings));
-  }, []);
+  }, [cloudUnlocked]);
+
+  const onSettingsTitleClick = () => {
+    if (cloudUnlocked) return;
+    titleClickRef.current += 1;
+    if (titleClickRef.current < CLOUD_UNLOCK_CLICKS) return;
+    titleClickRef.current = 0;
+    saveCloudUnlocked(true);
+    setCloudUnlocked(true);
+    props.onToast("已解锁远程同步");
+  };
 
   const runCloudAction = async (action: CloudAction, task: () => Promise<void>) => {
     if (busy) return;
@@ -121,11 +157,19 @@ export function SettingsPage(props: {
   return (
     <div className="flex-1 min-h-0 overflow-auto p-5 max-w-4xl space-y-4">
       <div>
-        <h2 className="pc-section-title">设置</h2>
-        <p className="pc-muted mt-1">本机运行参数与远程工作区同步。</p>
+        <h2 className="pc-section-title select-none" onClick={onSettingsTitleClick}>
+          设置
+        </h2>
+        <p className="pc-muted mt-1">
+          {cloudUnlocked ? "本机运行参数与远程工作区同步。" : "本机运行参数。"}
+        </p>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+      <div
+        className={`grid grid-cols-1 gap-4 items-start ${
+          cloudUnlocked ? "xl:grid-cols-2" : ""
+        }`}
+      >
         <section className="pc-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="text-[13px] font-semibold text-ink-primary">抓包设置</div>
@@ -208,156 +252,158 @@ export function SettingsPage(props: {
           </Field>
         </section>
 
-        <section className="pc-card p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-primary">
-              <Cloud size={15} />
-              远程同步
+        {cloudUnlocked ? (
+          <section className="pc-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-primary">
+                <Cloud size={15} />
+                远程同步
+              </div>
+              <span className={`pc-sync-state ${cloud.logged_in ? "is-online" : ""}`}>
+                {cloud.logged_in ? `已登录 ${cloud.username}` : "未登录"}
+              </span>
             </div>
-            <span className={`pc-sync-state ${cloud.logged_in ? "is-online" : ""}`}>
-              {cloud.logged_in ? `已登录 ${cloud.username}` : "未登录"}
-            </span>
-          </div>
 
-          <Field label="服务端地址">
-            <input
-              className="pc-input font-mono"
-              value={serverUrl}
-              onChange={(event) => setServerUrl(event.target.value)}
-              disabled={busy != null}
-            />
-          </Field>
-          <Field label="远端项目名称">
-            <input
-              className="pc-input font-mono"
-              value={projectName}
-              onChange={(event) => setProjectName(event.target.value)}
-              disabled={busy != null}
-            />
-          </Field>
+            <Field label="服务端地址">
+              <input
+                className="pc-input font-mono"
+                value={serverUrl}
+                onChange={(event) => setServerUrl(event.target.value)}
+                disabled={busy != null}
+              />
+            </Field>
+            <Field label="远端项目名称">
+              <input
+                className="pc-input font-mono"
+                value={projectName}
+                onChange={(event) => setProjectName(event.target.value)}
+                disabled={busy != null}
+              />
+            </Field>
 
-          {!cloud.logged_in && (
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="账号">
-                <input
-                  className="pc-input"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                  disabled={busy != null}
-                />
-              </Field>
-              <Field label="密码">
-                <input
-                  type="password"
-                  className="pc-input"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  disabled={busy != null}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      void runCloudAction("login", async () => {
-                        const loggedIn = await cloudLogin(
-                          serverUrl,
-                          projectName,
-                          username,
-                          password,
-                        );
-                        setCloud(loggedIn);
-                        setPassword("");
-                        setCloudStatus(`已登录：${loggedIn.username}`);
-                      });
-                    }
-                  }}
-                />
-              </Field>
-            </div>
-          )}
+            {!cloud.logged_in && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="账号">
+                  <input
+                    className="pc-input"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    disabled={busy != null}
+                  />
+                </Field>
+                <Field label="密码">
+                  <input
+                    type="password"
+                    className="pc-input"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    disabled={busy != null}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        void runCloudAction("login", async () => {
+                          const loggedIn = await cloudLogin(
+                            serverUrl,
+                            projectName,
+                            username,
+                            password,
+                          );
+                          setCloud(loggedIn);
+                          setPassword("");
+                          setCloudStatus(`已登录：${loggedIn.username}`);
+                        });
+                      }
+                    }}
+                  />
+                </Field>
+              </div>
+            )}
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              className="pc-btn-secondary"
-              disabled={busy != null}
-              onClick={() => void runCloudAction("save", saveCloudConnection)}
-            >
-              <Save size={14} />
-              保存连接
-            </button>
-            {cloud.logged_in ? (
+            <div className="flex flex-wrap gap-2">
               <button
                 className="pc-btn-secondary"
                 disabled={busy != null}
-                onClick={() =>
-                  void runCloudAction("logout", async () => {
-                    const loggedOut = await cloudLogout();
-                    setCloud(loggedOut);
-                    setPassword("");
-                    setCloudStatus("已退出登录");
-                  })
-                }
+                onClick={() => void runCloudAction("save", saveCloudConnection)}
               >
-                <LogOut size={14} />
-                退出
+                <Save size={14} />
+                保存连接
               </button>
-            ) : (
+              {cloud.logged_in ? (
+                <button
+                  className="pc-btn-secondary"
+                  disabled={busy != null}
+                  onClick={() =>
+                    void runCloudAction("logout", async () => {
+                      const loggedOut = await cloudLogout();
+                      setCloud(loggedOut);
+                      setPassword("");
+                      setCloudStatus("已退出登录");
+                    })
+                  }
+                >
+                  <LogOut size={14} />
+                  退出
+                </button>
+              ) : (
+                <button
+                  className="pc-btn-primary"
+                  disabled={busy != null || !username.trim() || !password}
+                  onClick={() =>
+                    void runCloudAction("login", async () => {
+                      const loggedIn = await cloudLogin(
+                        serverUrl,
+                        projectName,
+                        username,
+                        password,
+                      );
+                      setCloud(loggedIn);
+                      setPassword("");
+                      setCloudStatus(`已登录：${loggedIn.username}`);
+                      props.onToast("云端登录成功");
+                    })
+                  }
+                >
+                  <LogIn size={14} />
+                  登录
+                </button>
+              )}
               <button
                 className="pc-btn-primary"
-                disabled={busy != null || !username.trim() || !password}
+                disabled={busy != null || !cloud.logged_in}
                 onClick={() =>
-                  void runCloudAction("login", async () => {
-                    const loggedIn = await cloudLogin(
-                      serverUrl,
-                      projectName,
-                      username,
-                      password,
-                    );
-                    setCloud(loggedIn);
-                    setPassword("");
-                    setCloudStatus(`已登录：${loggedIn.username}`);
-                    props.onToast("云端登录成功");
+                  void runCloudAction("push", async () => {
+                    await persistConnectionForSync();
+                    const result = await cloudPush(collectCloudPreferences());
+                    setCloud(await cloudGetSettings());
+                    setCloudStatus(result.message);
+                    props.onToast(result.message);
                   })
                 }
               >
-                <LogIn size={14} />
-                登录
+                {busy === "push" ? <LoaderCircle className="animate-spin" size={14} /> : <UploadCloud size={14} />}
+                推送
               </button>
-            )}
-            <button
-              className="pc-btn-primary"
-              disabled={busy != null || !cloud.logged_in}
-              onClick={() =>
-                void runCloudAction("push", async () => {
-                  await persistConnectionForSync();
-                  const result = await cloudPush(collectCloudPreferences());
-                  setCloud(await cloudGetSettings());
-                  setCloudStatus(result.message);
-                  props.onToast(result.message);
-                })
-              }
-            >
-              {busy === "push" ? <LoaderCircle className="animate-spin" size={14} /> : <UploadCloud size={14} />}
-              推送
-            </button>
-            <button
-              className="pc-btn-secondary"
-              disabled={busy != null || !cloud.logged_in}
-              onClick={() => setConfirmPull(true)}
-            >
-              {busy === "pull" ? <LoaderCircle className="animate-spin" size={14} /> : <DownloadCloud size={14} />}
-              拉取
-            </button>
-          </div>
-
-          <div className="pc-sync-note">
-            <AlertTriangle size={14} />
-            <span>同步包含 API 认证、环境密钥、签名脚本和 Cookie。设备文件路径及本地变量值不会上传。</span>
-          </div>
-          {(cloudStatus || cloud.last_sync_at) && (
-            <div className="text-[11px] leading-5 text-ink-muted">
-              {cloudStatus || "最近同步完成"}
-              {cloud.last_sync_at ? ` · ${formatSyncTime(cloud.last_sync_at)}` : ""}
+              <button
+                className="pc-btn-secondary"
+                disabled={busy != null || !cloud.logged_in}
+                onClick={() => setConfirmPull(true)}
+              >
+                {busy === "pull" ? <LoaderCircle className="animate-spin" size={14} /> : <DownloadCloud size={14} />}
+                拉取
+              </button>
             </div>
-          )}
-        </section>
+
+            <div className="pc-sync-note">
+              <AlertTriangle size={14} />
+              <span>同步包含 API 认证、环境密钥、签名脚本和 Cookie。设备文件路径及本地变量值不会上传。</span>
+            </div>
+            {(cloudStatus || cloud.last_sync_at) && (
+              <div className="text-[11px] leading-5 text-ink-muted">
+                {cloudStatus || "最近同步完成"}
+                {cloud.last_sync_at ? ` · ${formatSyncTime(cloud.last_sync_at)}` : ""}
+              </div>
+            )}
+          </section>
+        ) : null}
       </div>
 
       <section className="pc-card p-4 space-y-3">
@@ -454,7 +500,7 @@ export function SettingsPage(props: {
         </section>
       )}
 
-      {confirmPull && (
+      {confirmPull && cloudUnlocked && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-5" role="presentation">
           <div className="pc-card pc-sync-confirm w-full max-w-md p-4" role="dialog" aria-modal="true" aria-labelledby="cloud-pull-title">
             <div className="flex items-start gap-3">

@@ -58,7 +58,9 @@ export function RpcRequestEditor(props: {
   };
 
   const [showImporter, setShowImporter] = useState(false);
-  const [propertiesText, setPropertiesText] = useState("");
+  const [propertiesText, setPropertiesText] = useState(
+    () => loadDubboPreferences().propertiesText,
+  );
   const [importFeedback, setImportFeedback] = useState<ImportFeedback | null>(null);
   const [parameterTypesText, setParameterTypesText] = useState(
     () => rpc.parameter_types.join("\n"),
@@ -114,9 +116,9 @@ export function RpcRequestEditor(props: {
         ? { options: { ...defaultRequestOptions, timeout_ms: preferences.timeoutMs } }
         : {}),
     });
-    // Preferences are loaded once for each opened API.
+    // Preferences are loaded once for each opened API / protocol switch into dubbo2.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.draft.id]);
+  }, [props.draft.id, rpc.protocol]);
 
   useEffect(() => {
     if (rpc.protocol !== "dubbo2") return;
@@ -124,9 +126,10 @@ export function RpcRequestEditor(props: {
       skipPreferenceSaveRef.current = false;
       return;
     }
-    saveDubboPreferences(rpc, props.draft.options?.timeout_ms ?? 30_000);
+    saveDubboPreferences(rpc, props.draft.options?.timeout_ms ?? 30_000, propertiesText);
   }, [
     props.draft.options?.timeout_ms,
+    propertiesText,
     rpc.application,
     rpc.endpoint,
     rpc.group,
@@ -276,7 +279,11 @@ export function RpcRequestEditor(props: {
                     : "border-line-soft bg-white text-ink-secondary hover:border-orange-200 hover:text-orange-700"
                 }`}
                 onClick={() => {
-                  setShowImporter((value) => !value);
+                  setShowImporter((value) => {
+                    const next = !value;
+                    if (next) setPropertiesText(loadDubboPreferences().propertiesText);
+                    return next;
+                  });
                   setImportFeedback(null);
                 }}
                 title="粘贴 Spring/Dubbo properties 并自动填写连接配置"

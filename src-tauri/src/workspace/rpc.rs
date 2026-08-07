@@ -3,6 +3,7 @@
 //! Triple/Protobuf 复用 protocols.rs 的动态 descriptor 执行器；Dubbo2 通过
 //! 可选的 Apache Dubbo Java Bridge 执行泛化调用，Bridge 使用 JSON Lines 通信。
 
+use crate::process_utils::tokio_command;
 use crate::workspace::model::{RpcProtocol, RpcSerialization, RpcSpec};
 use crate::workspace::protocols::{self, GrpcSpec};
 use anyhow::{Context, Result};
@@ -11,7 +12,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 const DUBBO_BRIDGE_STARTUP_GRACE_MS: u64 = 15_000;
 
@@ -105,9 +105,14 @@ async fn invoke_bridge(
         .extension()
         .is_some_and(|extension| extension == "jar")
     {
-        let mut command = Command::new(std::env::var("JAVA_BIN").unwrap_or_else(|_| "java".into()));
+        let mut command =
+            tokio_command(std::env::var("JAVA_BIN").unwrap_or_else(|_| "java".into()));
         command
             .args([
+                "-Djava.net.useSystemProxies=false",
+                "-Dhttp.proxyHost=",
+                "-Dhttps.proxyHost=",
+                "-DsocksProxyHost=",
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.base/java.math=ALL-UNNAMED",
             ])
@@ -115,8 +120,22 @@ async fn invoke_bridge(
             .arg(&bridge);
         command
     } else {
-        Command::new(&bridge)
+        tokio_command(&bridge)
     };
+    // Nacos gRPC 不能走 PulseCap 系统代理，否则 9848 握手失败。
+    for key in [
+        "http_proxy",
+        "https_proxy",
+        "ftp_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "FTP_PROXY",
+        "ALL_PROXY",
+        "JAVA_TOOL_OPTIONS",
+    ] {
+        command.env_remove(key);
+    }
     let mut child = command
         .kill_on_drop(true)
         .stdin(Stdio::piped())

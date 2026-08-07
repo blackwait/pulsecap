@@ -12,10 +12,12 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::process::Command;
+#[cfg(target_os = "windows")]
+use crate::process_utils::std_command;
 #[cfg(target_os = "macos")]
 use anyhow::Context;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceProxySnapshot {
@@ -603,6 +605,7 @@ pub fn run_helper() -> i32 {
     1
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn is_our_proxy(snap: &ProxySnapshot, host: &str, port: u16) -> bool {
     if host.is_empty() || port == 0 {
         return looks_like_pulsecap(snap);
@@ -612,6 +615,7 @@ fn is_our_proxy(snap: &ProxySnapshot, host: &str, port: u16) -> bool {
         || (snap.secure_enabled && snap.secure_server == host && snap.secure_port == port_s)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn looks_like_pulsecap(snap: &ProxySnapshot) -> bool {
     // PulseCap 默认 9080；也兼容设置里改过的本机回环代理
     let is_loopback = |s: &str| s == "127.0.0.1" || s == "localhost" || s.is_empty();
@@ -621,6 +625,7 @@ fn looks_like_pulsecap(snap: &ProxySnapshot) -> bool {
     web || secure
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn port_is_listening(port: u16) -> bool {
     if port == 0 {
         return false;
@@ -1056,7 +1061,7 @@ fn windows_proxy_matches(host: &str, port: u16) -> Result<bool> {
 
 #[cfg(target_os = "windows")]
 fn reg_query_value(name: &str) -> Option<String> {
-    let output = Command::new("reg.exe")
+    let output = std_command("reg.exe")
         .args(["query", WINDOWS_INTERNET_SETTINGS, "/v", name])
         .output()
         .ok()?;
@@ -1106,7 +1111,7 @@ fn reg_set_dword(name: &str, value: u32) -> Result<()> {
 
 #[cfg(target_os = "windows")]
 fn reg_delete_value(name: &str) -> Result<()> {
-    let output = Command::new("reg.exe")
+    let output = std_command("reg.exe")
         .args(["delete", WINDOWS_INTERNET_SETTINGS, "/v", name, "/f"])
         .output()?;
     // 值原本不存在也属于恢复成功。
@@ -1122,7 +1127,7 @@ fn reg_delete_value(name: &str) -> Result<()> {
 
 #[cfg(target_os = "windows")]
 fn run_reg(args: &[&str]) -> Result<()> {
-    let output = Command::new("reg.exe").args(args).output()?;
+    let output = std_command("reg.exe").args(args).output()?;
     if !output.status.success() {
         return Err(anyhow!(
             "reg.exe {:?} 失败: {}",

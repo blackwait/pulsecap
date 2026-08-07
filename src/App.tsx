@@ -178,6 +178,11 @@ export default function App() {
     { id: "default", name: "调试", proto: "全部", filter: "", host: null },
   ]);
   const [activeDebugTabId, setActiveDebugTabId] = useState("default");
+  const [workspaceMounted, setWorkspaceMounted] = useState(false);
+
+  useEffect(() => {
+    if (nav === "workspace") setWorkspaceMounted(true);
+  }, [nav]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1035,10 +1040,15 @@ export default function App() {
           </div>
         )}
 
-        {nav === "workspace" && (
-          <Suspense fallback={<div className="pc-empty" aria-label="正在加载接口工坊" />}>
-            <WorkspacePage onToast={showToast} />
-          </Suspense>
+        {workspaceMounted && (
+          <div
+            style={{ display: nav === "workspace" ? "contents" : "none" }}
+            aria-hidden={nav !== "workspace"}
+          >
+            <Suspense fallback={<div className="pc-empty" aria-label="正在加载接口工坊" />}>
+              <WorkspacePage onToast={showToast} />
+            </Suspense>
+          </div>
         )}
 
         {nav === "cert" && (

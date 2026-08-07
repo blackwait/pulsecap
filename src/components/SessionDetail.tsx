@@ -157,7 +157,9 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
           </div>
           <div className="pc-detail-metric">
             <span className="pc-detail-metric-label">耗时</span>
-            <span className="pc-detail-metric-value">{d.timings.total_ms ?? "—"} ms</span>
+            <span className="pc-detail-metric-value">
+              {d.timings.total_ms != null ? d.timings.total_ms.toFixed(2) : "—"} ms
+            </span>
           </div>
           <div className="pc-detail-metric">
             <span className="pc-detail-metric-label">响应大小</span>

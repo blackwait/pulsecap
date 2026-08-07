@@ -5,6 +5,7 @@ mod deepseek;
 mod enhanced_capture;
 mod har;
 mod pcas_server;
+mod process_utils;
 mod proxy;
 mod rules;
 mod state;

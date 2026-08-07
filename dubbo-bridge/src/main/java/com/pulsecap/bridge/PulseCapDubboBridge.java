@@ -12,9 +12,14 @@ import org.apache.dubbo.rpc.RpcContext;
 import org.apache.dubbo.rpc.service.GenericService;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,6 +34,7 @@ public final class PulseCapDubboBridge {
     private static final Gson GSON = new Gson();
 
     public static void main(String[] args) throws Exception {
+        disableHttpProxies();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
              PrintWriter writer = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true)) {
             String line;
@@ -37,6 +43,35 @@ public final class PulseCapDubboBridge {
                 writer.println(handle(JsonParser.parseString(line).getAsJsonObject()));
             }
         }
+    }
+
+    /**
+     * PulseCap 开启系统代理时，Nacos gRPC(9848) 会被 HTTP 代理截走并握手失败。
+     * Bridge 进程主动直连，不继承 macOS/JVM 系统代理。
+     */
+    private static void disableHttpProxies() {
+        System.setProperty("java.net.useSystemProxies", "false");
+        for (String key : new String[]{
+            "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
+            "https.proxyHost", "https.proxyPort",
+            "ftp.proxyHost", "ftp.proxyPort",
+            "socksProxyHost", "socksProxyPort", "socksNonProxyHosts",
+            "http.proxyUser", "http.proxyPassword",
+            "https.proxyUser", "https.proxyPassword",
+        }) {
+            System.clearProperty(key);
+        }
+        ProxySelector.setDefault(new ProxySelector() {
+            @Override
+            public List<Proxy> select(URI uri) {
+                return List.of(Proxy.NO_PROXY);
+            }
+
+            @Override
+            public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+                // ignore — Bridge 始终直连
+            }
+        });
     }
 
     private static String handle(JsonObject request) {
@@ -101,10 +136,27 @@ public final class PulseCapDubboBridge {
             result.put("method", method);
             result.put("elapsed_ms", System.currentTimeMillis() - started);
             result.put("attachments", Map.of());
-            result.put("error", error.getMessage() == null ? error.getClass().getName() : error.getMessage());
+            result.put("error", formatError(error));
             result.put("error_stage", "dubbo-bridge-invoke");
             return GSON.toJson(result);
         }
+    }
+
+    private static String formatError(Throwable error) {
+        StringBuilder message = new StringBuilder();
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < 8) {
+            String part = current.getMessage();
+            if (part == null || part.isBlank()) part = current.getClass().getSimpleName();
+            if (message.indexOf(part) < 0) {
+                if (message.length() > 0) message.append(" | ");
+                message.append(part);
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return message.length() == 0 ? error.getClass().getName() : message.toString();
     }
 
     private static Object[] arguments(JsonObject spec, int parameterCount) {
