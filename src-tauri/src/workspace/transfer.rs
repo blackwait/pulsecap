@@ -937,7 +937,14 @@ fn parse_curl(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle
         })
         .or_else(|| positional.last().cloned())
         .ok_or_else(|| anyhow::anyhow!("cURL 缺少 URL"))?;
-    let (url, mut query) = split_url_query(&raw_url);
+    // 保留普通 cURL 的原始 URL（包括 query 字符串）。已签名请求可能依赖
+    // query 的原始编码形式（例如 `+`、`%2F`）以及重复参数，拆成结构化
+    // 参数后再编码会改变服务端参与验签的参数值。
+    let (url, mut query) = if force_get {
+        split_url_query(&raw_url)
+    } else {
+        (raw_url.clone(), Vec::new())
+    };
     if force_get {
         for field in &urlencoded_fields {
             query.push(QueryParam {
@@ -992,7 +999,10 @@ fn parse_curl(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle
     api.query = query;
     api.headers = headers;
     api.body = body;
-    api.auth = auth;
+    // cURL 是一个完整请求，未指定认证时也应明确禁用集合认证继承；
+    // 否则导入到带默认认证的集合后，发送器会额外注入 Authorization/API Key，
+    // 破坏原请求的签名上下文。
+    api.auth = Some(auth.unwrap_or(AuthSpec::None));
     // cURL 默认不跟随重定向，与工作台默认值不同，因此始终保存请求选项。
     api.options = Some(options);
     Ok(ImportBundle {

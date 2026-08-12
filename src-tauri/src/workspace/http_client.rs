@@ -1243,6 +1243,10 @@ pub async fn execute(
     let mut url = url::Url::parse(&raw_url)
         .or_else(|_| url::Url::parse(&format!("http://{raw_url}")))
         .map_err(|e| anyhow::anyhow!("URL 无法解析: {e}"))?;
+    if spec
+        .query
+        .iter()
+        .any(|p| p.enabled && !p.name.is_empty())
     {
         let mut qp = url.query_pairs_mut();
         for p in spec
