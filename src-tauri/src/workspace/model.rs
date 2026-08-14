@@ -266,6 +266,8 @@ pub struct ApiItem {
     /// 预请求脚本 / 响应测试脚本，由工作台脚本沙箱执行。
     #[serde(default)]
     pub pre_request_script: String,
+    #[serde(default = "default_true")]
+    pub inherit_parent_pre_request_operations: bool,
     #[serde(default)]
     pub pre_request_operations: Vec<PreRequestOperation>,
     #[serde(default)]
@@ -307,6 +309,7 @@ impl ApiItem {
             options: None,
             description: String::new(),
             pre_request_script: String::new(),
+            inherit_parent_pre_request_operations: true,
             pre_request_operations: vec![],
             test_script: String::new(),
             rpc: None,

@@ -13,7 +13,7 @@ pub fn ensure_supported() -> Result<()> {
     // 探测 schema 是否可用（非 GNOME 桌面会失败）
     gsettings_get(SCHEMA, "mode").context(
         "当前桌面不支持 GNOME 系统代理（需要 gsettings / org.gnome.system.proxy）。\
-请手动将 HTTP/HTTPS 代理设为 127.0.0.1:端口，或改用增强抓包",
+请手动将 HTTP/HTTPS 代理设为 127.0.0.1:端口",
     )?;
     Ok(())
 }
@@ -173,14 +173,21 @@ pub fn capture_bypass_domains(domains: &[String]) -> Vec<String> {
         .iter()
         .filter(|domain| {
             let domain = domain.trim().to_ascii_lowercase();
-            !matches!(
+            matches!(
                 domain.as_str(),
-                "localhost" | "127.0.0.1" | "127.0.0.0/8" | "::1" | "0.0.0.0" | "<local>"
-            ) && !domain.starts_with("127.")
+                "*.local"
+                    | "169.254.0.0/16"
+                    | "10.0.0.0/8"
+                    | "172.16.0.0/12"
+                    | "192.168.0.0/16"
+            )
         })
         .cloned()
         .collect::<Vec<_>>();
-    // 保留本机回环绕过，避免系统组件自环；抓本机流量请用显式目标或增强抓包
+    // 抓包期间不能继承上游代理的域名白名单；关闭时会从快照恢复。
+    filtered.sort_by_key(|domain| domain.to_ascii_lowercase());
+    filtered.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    // Linux 桌面组件通常需要保留本机回环绕过。
     for essential in ["localhost", "127.0.0.0/8", "::1"] {
         if !filtered
             .iter()

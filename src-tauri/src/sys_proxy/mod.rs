@@ -836,19 +836,20 @@ fn capture_bypass_domains(domains: &[String]) -> Vec<String> {
         .iter()
         .filter(|domain| {
             let domain = domain.trim().to_ascii_lowercase();
-            !matches!(
+            matches!(
                 domain.as_str(),
-                "localhost"
-                    | "*.localhost"
-                    | "127.0.0.1"
-                    | "127.0.0.0/8"
-                    | "::1"
-                    | "0.0.0.0"
-                    | "<local>"
-            ) && !domain.starts_with("127.")
+                "*.local"
+                    | "169.254.0.0/16"
+                    | "10.0.0.0/8"
+                    | "172.16.0.0/12"
+                    | "192.168.0.0/16"
+            )
         })
         .cloned()
         .collect::<Vec<_>>();
+    // 抓包期间不能继承 Clash/VPN 的域名白名单，否则目标业务请求会绕过 PulseCap。
+    filtered.sort_by_key(|domain| domain.to_ascii_lowercase());
+    filtered.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     // Chromium/Edge 默认强制绕过回环地址；该特殊规则用于撤销隐式绕过。
     if !filtered
         .iter()

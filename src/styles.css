@@ -3841,12 +3841,6 @@ textarea:focus {
 
 .pc-debug-tree {
   overscroll-behavior: contain;
-  contain: layout paint;
-}
-
-.pc-debug-tree .pc-tree-child {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 32px;
 }
 
 /* 接口名固定单行省略，避免滚动时文字重排闪烁 */

@@ -2,7 +2,6 @@ mod cert;
 mod cloud_sync;
 mod commands;
 mod deepseek;
-mod enhanced_capture;
 mod har;
 mod pcas_server;
 mod process_utils;
@@ -15,7 +14,6 @@ mod token_generator;
 mod workspace;
 mod workspace_commands;
 
-pub use enhanced_capture::run_helper as run_enhanced_helper;
 pub use sys_proxy::run_helper as run_system_proxy_helper;
 
 use crate::cert::CertAuthority;
@@ -60,9 +58,6 @@ pub fn run() {
             commands::enable_system_proxy,
             commands::disable_system_proxy,
             commands::restore_system_proxy_safe,
-            commands::enable_enhanced_capture,
-            commands::disable_enhanced_capture,
-            commands::restore_enhanced_capture_safe,
             commands::list_sessions,
             commands::get_session,
             commands::clear_sessions,
@@ -193,7 +188,6 @@ pub fn run() {
                         // 锁被占用时再试一次阻塞锁
                         state.sys_proxy.lock().force_restore_on_exit();
                     }
-                    state.enhanced_capture.lock().request_stop();
                     if let Some(tx) = state.shutdown_tx.lock().take() {
                         let _ = tx.send(true);
                     }

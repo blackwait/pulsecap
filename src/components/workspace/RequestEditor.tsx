@@ -56,6 +56,7 @@ export function RequestEditor(props: {
 }) {
   const [tab, setTab] = useState<EditorTab>("body");
   const d = props.draft;
+  const inheritParentPreRequestOperations = d.inherit_parent_pre_request_operations ?? true;
   useEffect(() => {
     if (props.focusTab) setTab(props.focusTab);
   }, [props.focusTab, props.focusTabVersion]);
@@ -172,7 +173,12 @@ export function RequestEditor(props: {
           label="Schema"
           count={schemaFieldCount(d.schema) || undefined}
         />
-        <Tab active={tab === "pre"} onClick={() => setTab("pre")} label="前置操作" dot={!!d.pre_request_script || d.pre_request_operations.length > 0} />
+        <Tab
+          active={tab === "pre"}
+          onClick={() => setTab("pre")}
+          label="前置操作"
+          dot={!inheritParentPreRequestOperations || !!d.pre_request_script || d.pre_request_operations.length > 0}
+        />
         <Tab active={tab === "settings"} onClick={() => setTab("settings")} label="设置" />
       </div>
 
@@ -234,7 +240,11 @@ export function RequestEditor(props: {
             scripts={props.scripts ?? []}
             legacyScript={d.pre_request_script}
             inheritedGroups={props.inheritedPreRequestGroups}
+            inheritParent={inheritParentPreRequestOperations}
             onChange={(pre_request_operations) => props.onChange({ pre_request_operations })}
+            onInheritParentChange={(inherit_parent_pre_request_operations) =>
+              props.onChange({ inherit_parent_pre_request_operations })
+            }
             onOpenScriptLibrary={() => props.onOpenScriptLibrary?.("pre")}
             onClearLegacy={() => props.onChange({ pre_request_script: "" })}
           />
@@ -1299,30 +1309,6 @@ function BodyEditor(props: {
     });
   };
 
-  const formatRawJsonIfNeeded = () => {
-    if (b.mode !== "raw") return;
-    if (!isJsonContentType(b.content_type) && !formatJsonBodyText(b.text)) return;
-    const formatted = tryFormatJson(b.text);
-    if (formatted && formatted !== b.text) {
-      props.onChange({ ...b, text: formatted });
-    }
-  };
-
-  const rawContentType = b.mode === "raw" ? b.content_type : "";
-  const rawText = b.mode === "raw" ? b.text : "";
-
-  useEffect(() => {
-    if (b.mode !== "raw") return;
-    const timer = window.setTimeout(() => {
-      const formatted = formatJsonBodyText(rawText, rawContentType);
-      if (formatted && formatted !== rawText) {
-        props.onChange({ mode: "raw", content_type: rawContentType, text: formatted });
-      }
-    }, 350);
-    return () => window.clearTimeout(timer);
-    // Auto-format after typing settles without interrupting incomplete JSON input.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [b.mode, rawContentType, rawText]);
   const bodyChoices = [
     { key: "multipart", label: "form-data", active: b.mode === "multipart", run: () => props.onChange({ mode: "multipart" as const, fields: [] }) },
     { key: "url", label: "x-www-form-urlencoded", active: b.mode === "url_encoded", run: () => props.onChange({ mode: "url_encoded" as const, fields: [] }) },
@@ -1407,7 +1393,6 @@ function BodyEditor(props: {
               placeholder='{"page": 1, "size": 20}'
               value={b.text}
               onChange={(text) => props.onChange({ ...b, text })}
-              onBlur={formatRawJsonIfNeeded}
             />
             {b.content_type.toLowerCase().includes("json") && props.requestFields.length > 0 && (
               <aside className="w-[220px] shrink-0 border-l border-line-soft overflow-auto bg-black/[0.06]">

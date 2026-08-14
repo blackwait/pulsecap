@@ -50,7 +50,6 @@ import type {
   WorkspaceTree,
 } from "../../workspaceTypes";
 import { defaultRequestOptions, emptyTree, isDynamicVariable } from "../../workspaceTypes";
-import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type TreeNodeKind = RenameKind;
 
@@ -136,24 +135,6 @@ function hasJsonPathValue(value: unknown, path: string): boolean {
   return current !== null && current !== undefined && current !== "";
 }
 
-
-function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
-  const body = api.body;
-  if (!body || typeof body !== "object") return api;
-  if (body.mode === "raw" && typeof body.text === "string") {
-    const formatted = formatJsonBodyText(body.text, body.content_type);
-    if (formatted && formatted !== body.text) {
-      return { ...api, body: { ...body, text: formatted } };
-    }
-  }
-  if (body.mode === "graph_ql" && typeof body.variables === "string") {
-    const formatted = tryFormatJson(body.variables);
-    if (formatted && formatted !== body.variables) {
-      return { ...api, body: { ...body, variables: formatted } };
-    }
-  }
-  return api;
-}
 
 export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
@@ -403,11 +384,10 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
       }
       try {
         const item = await api.wsGetApi(id);
-        const draft = formatApiDraftJsonBodies(item);
         const tab: OpenTab = {
           apiId: id,
           key: `api:${id}`,
-          draft,
+          draft: item,
           dirty: false,
           response: null,
           error: null,
@@ -1081,7 +1061,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
       }
       try {
         const saved = await api.wsSaveApi({ ...tab.draft, name });
-        patchTab(tab.key, { draft: formatApiDraftJsonBodies(saved), dirty: false });
+        patchTab(tab.key, { draft: saved, dirty: false });
         await reload();
         setSuccessAlert("修改成功");
       } catch (e) {
@@ -1225,6 +1205,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
           d.pre_request_script,
           d.test_script,
           d.pre_request_operations,
+          d.inherit_parent_pre_request_operations,
         );
         patchTab(tab.key, {
           loading: false,
@@ -1362,6 +1343,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
       options: defaultRequestOptions,
       description: "",
       pre_request_script: "",
+      inherit_parent_pre_request_operations: true,
       pre_request_operations: [],
       test_script: "",
       java_ref: null,
@@ -1407,6 +1389,7 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
         options: request.options ?? defaultRequestOptions,
         description: "",
         pre_request_script: "",
+        inherit_parent_pre_request_operations: false,
         pre_request_operations: [],
         test_script: "",
         java_ref: null,
@@ -1499,63 +1482,68 @@ export const WorkspacePage = memo(function WorkspacePage(props: { onToast: (msg:
           </div>
 
           <div className="flex-1 min-h-0">
-            {sidebarView === "tree" ? <CollectionTree
-              tree={tree}
-              activeApiId={active?.apiId ?? null}
-              onOpenApi={openApi}
-              onCreateProject={onCreateProject}
-              onCreateCollection={onCreateCollection}
-              onImport={(file) => void onImportFile(file)}
-              onImportCurl={() => setCurlImportOpen(true)}
-              onQuickRequest={createQuickRequest}
-              reveal={treeReveal}
-              onCreateFolder={onCreateFolder}
-              onCreateApi={onCreateApi}
-              onRenameApi={(id) => beginRename("api", id)}
-              onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
-              onContext={onContext}
-              onMoveApi={async (id, collectionId, folderId, targetIndex) => {
-                try {
-                  await api.wsMoveApi(id, collectionId, folderId, targetIndex);
-                  await reload();
-                } catch (error) {
-                  props.onToast(String(error));
-                  await reload();
-                }
-              }}
-              onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
-                try {
-                  await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
-                  await reload();
-                } catch (error) {
-                  props.onToast(String(error));
-                  await reload();
-                }
-              }}
-              onMoveCollection={async (id, targetIndex) => {
-                try {
-                  await api.wsMoveCollection(id, targetIndex);
-                  await reload();
-                } catch (error) {
-                  props.onToast(String(error));
-                  await reload();
-                }
-              }}
-            /> : <HistoryPanel
-              items={history}
-              query={historyQuery}
-              loading={historyLoading}
-              onQueryChange={setHistoryQuery}
-              onRefresh={() => void loadHistory()}
-              onOpen={openHistory}
-              onResend={(entry) => void resendHistory(entry)}
-              onClear={() => {
-                if (!window.confirm("清空全部请求历史？")) return;
-                void api.wsClearHistory()
-                  .then(() => setHistory([]))
-                  .catch((error) => props.onToast(String(error)));
-              }}
-            />}
+            <div className={`h-full min-h-0 ${sidebarView === "tree" ? "" : "hidden"}`}>
+              <CollectionTree
+                tree={tree}
+                activeApiId={active?.apiId ?? null}
+                onOpenApi={openApi}
+                onCreateProject={onCreateProject}
+                onCreateCollection={onCreateCollection}
+                onImport={(file) => void onImportFile(file)}
+                onImportCurl={() => setCurlImportOpen(true)}
+                onQuickRequest={createQuickRequest}
+                reveal={treeReveal}
+                onCreateFolder={onCreateFolder}
+                onCreateApi={onCreateApi}
+                onRenameApi={(id) => beginRename("api", id)}
+                onDeleteApi={(id) => runTreeAction(() => deleteNode("api", id))}
+                onContext={onContext}
+                onMoveApi={async (id, collectionId, folderId, targetIndex) => {
+                  try {
+                    await api.wsMoveApi(id, collectionId, folderId, targetIndex);
+                    await reload();
+                  } catch (error) {
+                    props.onToast(String(error));
+                    await reload();
+                  }
+                }}
+                onMoveFolder={async (id, collectionId, parentId, targetIndex) => {
+                  try {
+                    await api.wsMoveFolder(id, collectionId, parentId, targetIndex);
+                    await reload();
+                  } catch (error) {
+                    props.onToast(String(error));
+                    await reload();
+                  }
+                }}
+                onMoveCollection={async (id, targetIndex) => {
+                  try {
+                    await api.wsMoveCollection(id, targetIndex);
+                    await reload();
+                  } catch (error) {
+                    props.onToast(String(error));
+                    await reload();
+                  }
+                }}
+              />
+            </div>
+            <div className={`h-full min-h-0 ${sidebarView === "history" ? "" : "hidden"}`}>
+              <HistoryPanel
+                items={history}
+                query={historyQuery}
+                loading={historyLoading}
+                onQueryChange={setHistoryQuery}
+                onRefresh={() => void loadHistory()}
+                onOpen={openHistory}
+                onResend={(entry) => void resendHistory(entry)}
+                onClear={() => {
+                  if (!window.confirm("清空全部请求历史？")) return;
+                  void api.wsClearHistory()
+                    .then(() => setHistory([]))
+                    .catch((error) => props.onToast(String(error)));
+                }}
+              />
+            </div>
           </div>
         </aside>
 

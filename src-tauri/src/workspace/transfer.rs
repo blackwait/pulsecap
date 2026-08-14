@@ -1003,6 +1003,9 @@ fn parse_curl(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle
     // 否则导入到带默认认证的集合后，发送器会额外注入 Authorization/API Key，
     // 破坏原请求的签名上下文。
     api.auth = Some(auth.unwrap_or(AuthSpec::None));
+    // 同理，完整 cURL 不应继承项目或集合的前置操作。签名脚本可能覆盖
+    // cURL 自带的 timestamp、nonce、sign，导致原本有效的签名失效。
+    api.inherit_parent_pre_request_operations = false;
     // cURL 默认不跟随重定向，与工作台默认值不同，因此始终保存请求选项。
     api.options = Some(options);
     Ok(ImportBundle {

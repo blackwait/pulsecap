@@ -1762,6 +1762,7 @@ impl WorkspaceStore {
                         options: None,
                         description: source.description.clone(),
                         pre_request_script: String::new(),
+                        inherit_parent_pre_request_operations: true,
                         pre_request_operations: Vec::new(),
                         test_script: String::new(),
                         rpc: source.rpc.clone(),

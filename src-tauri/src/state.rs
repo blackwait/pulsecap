@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 use crate::cert::CertAuthority;
-use crate::enhanced_capture::EnhancedCaptureController;
 use crate::rules::RuleEngine;
 use crate::store::SessionStore;
 use crate::sys_proxy::SystemProxyController;
@@ -12,7 +11,6 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::cookie::Jar;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, AtomicU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -54,10 +52,6 @@ pub struct ProxyStatus {
     pub listen_addr: String,
     pub system_proxy: bool,
     pub system_proxy_pending: bool,
-    pub enhanced_capture: bool,
-    pub enhanced_capture_pending: bool,
-    pub enhanced_capture_supported: bool,
-    pub enhanced_capture_message: Option<String>,
     pub session_count: usize,
     pub capturing: bool,
     pub cert_ready: bool,
@@ -73,11 +67,6 @@ pub struct AppState {
     pub ca: Arc<CertAuthority>,
     pub rules: Arc<RuleEngine>,
     pub sys_proxy: Mutex<SystemProxyController>,
-    pub enhanced_capture: Mutex<EnhancedCaptureController>,
-    /// 增强抓包启动前的默认接口索引；代理上游绑定该接口以避免再次进入 TUN。
-    pub upstream_interface_index: AtomicU32,
-    /// 代理进程为增强抓包分配的本机 SOCKS 接入端口，0 表示代理尚未就绪。
-    pub enhanced_capture_port: AtomicU16,
     pub running: AtomicBool,
     pub capturing: AtomicBool,
     pub proxy_handle: Mutex<Option<JoinHandle<()>>>,
@@ -116,9 +105,6 @@ impl AppState {
             ca: Arc::new(ca),
             rules: Arc::new(rules),
             sys_proxy: Mutex::new(SystemProxyController::with_app_dir(&app_dir)),
-            enhanced_capture: Mutex::new(EnhancedCaptureController::with_app_dir(&app_dir)),
-            upstream_interface_index: AtomicU32::new(0),
-            enhanced_capture_port: AtomicU16::new(0),
             running: AtomicBool::new(false),
             capturing: AtomicBool::new(true),
             proxy_handle: Mutex::new(None),
@@ -147,18 +133,12 @@ impl AppState {
         let settings = self.settings.lock().clone();
         let rules = self.rules.snapshot();
         let system_proxy = self.sys_proxy.lock();
-        let mut enhanced_capture = self.enhanced_capture.lock();
-        enhanced_capture.refresh();
         ProxyStatus {
             running: self.is_running(),
             port: settings.port,
             listen_addr: settings.listen_addr,
             system_proxy: system_proxy.is_enabled(),
             system_proxy_pending: system_proxy.is_pending(),
-            enhanced_capture: enhanced_capture.is_enabled(),
-            enhanced_capture_pending: enhanced_capture.is_pending(),
-            enhanced_capture_supported: enhanced_capture.is_supported(),
-            enhanced_capture_message: enhanced_capture.message(),
             session_count: self.store.len(),
             capturing: self.is_capturing(),
             cert_ready: true,

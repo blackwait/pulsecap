@@ -41,10 +41,6 @@ const emptyStatus: ProxyStatus = {
   listen_addr: "0.0.0.0",
   system_proxy: false,
   system_proxy_pending: false,
-  enhanced_capture: false,
-  enhanced_capture_pending: false,
-  enhanced_capture_supported: false,
-  enhanced_capture_message: null,
   session_count: 0,
   capturing: true,
   cert_ready: false,
@@ -132,10 +128,6 @@ function sameProxyStatus(left: ProxyStatus, right: ProxyStatus) {
     left.listen_addr === right.listen_addr &&
     left.system_proxy === right.system_proxy &&
     left.system_proxy_pending === right.system_proxy_pending &&
-    left.enhanced_capture === right.enhanced_capture &&
-    left.enhanced_capture_pending === right.enhanced_capture_pending &&
-    left.enhanced_capture_supported === right.enhanced_capture_supported &&
-    left.enhanced_capture_message === right.enhanced_capture_message &&
     left.session_count === right.session_count &&
     left.capturing === right.capturing &&
     left.cert_ready === right.cert_ready &&
@@ -481,44 +473,6 @@ export default function App() {
       );
     } catch (e) {
       showToast(`系统代理失败: ${e}`);
-    }
-  };
-
-  const onToggleEnhancedCapture = async () => {
-    if (!status.enhanced_capture_supported) {
-      showToast(status.enhanced_capture_message || "当前平台不支持增强抓包");
-      return;
-    }
-    try {
-      const s = status.enhanced_capture || status.enhanced_capture_pending
-        ? await api.disableEnhancedCapture()
-        : await api.enableEnhancedCapture();
-      setStatus(s);
-      showToast(
-        s.enhanced_capture_message
-          || (s.enhanced_capture || s.enhanced_capture_pending
-            ? s.running
-              ? "增强抓包已开启"
-              : "增强抓包将在代理启动后生效"
-            : "增强抓包已关闭"),
-      );
-    } catch (e) {
-      try {
-        setStatus(await api.getProxyStatus());
-      } catch {
-        // 保留当前状态，错误信息仍会展示给用户。
-      }
-      showToast(`增强抓包失败: ${e}`);
-    }
-  };
-
-  const onRestoreEnhancedCapture = async () => {
-    try {
-      const s = await api.restoreEnhancedCaptureSafe();
-      setStatus(s);
-      showToast(s.enhanced_capture_message || "已安全恢复增强抓包网络配置");
-    } catch (e) {
-      showToast(`恢复增强抓包失败: ${e}`);
     }
   };
 
@@ -967,8 +921,6 @@ export default function App() {
               status={status}
               onToggleSsl={() => void onToggleSsl()}
               onToggleSystemProxy={onToggleSystemProxy}
-              onToggleEnhancedCapture={onToggleEnhancedCapture}
-              onRestoreEnhancedCapture={onRestoreEnhancedCapture}
               onStart={onStart}
               onStop={onStop}
               onToggleCapture={onToggleCapture}

@@ -74,10 +74,6 @@ export interface ProxyStatus {
   listen_addr: string;
   system_proxy: boolean;
   system_proxy_pending: boolean;
-  enhanced_capture: boolean;
-  enhanced_capture_pending: boolean;
-  enhanced_capture_supported: boolean;
-  enhanced_capture_message: string | null;
   session_count: number;
   capturing: boolean;
   cert_ready: boolean;

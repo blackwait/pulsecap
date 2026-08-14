@@ -1422,6 +1422,7 @@ pub async fn ws_send_request(
     run_tests: Option<bool>,
     pre_request_script: Option<String>,
     pre_request_operations: Option<Vec<PreRequestOperation>>,
+    inherit_parent_pre_request_operations: Option<bool>,
     test_script: Option<String>,
 ) -> Result<ResponseResult, String> {
     send_workspace_request(
@@ -1431,6 +1432,7 @@ pub async fn ws_send_request(
         api_id,
         pre_request_script,
         pre_request_operations,
+        inherit_parent_pre_request_operations,
         test_script,
         run_tests.unwrap_or(true),
     )
@@ -1474,6 +1476,7 @@ async fn send_workspace_request(
     api_id: Option<String>,
     draft_pre_request_script: Option<String>,
     draft_pre_request_operations: Option<Vec<PreRequestOperation>>,
+    draft_inherit_parent_pre_request_operations: Option<bool>,
     draft_test_script: Option<String>,
     run_tests: bool,
 ) -> Result<ResponseResult, String> {
@@ -1496,10 +1499,20 @@ async fn send_workspace_request(
             .map(|item| item.pre_request_operations.clone())
             .unwrap_or_default()
     });
-    let mut pre_request_scripts = state
-        .workspace
-        .inherited_pre_request_scripts(collection_id.as_deref())
-        .map_err(|error| error.to_string())?;
+    let inherit_parent_pre_request_operations = draft_inherit_parent_pre_request_operations
+        .unwrap_or_else(|| {
+            api.as_ref()
+                .map(|item| item.inherit_parent_pre_request_operations)
+                .unwrap_or(true)
+        });
+    let mut pre_request_scripts = if inherit_parent_pre_request_operations {
+        state
+            .workspace
+            .inherited_pre_request_scripts(collection_id.as_deref())
+            .map_err(|error| error.to_string())?
+    } else {
+        Vec::new()
+    };
     pre_request_scripts.extend(
         state
             .workspace
@@ -1712,6 +1725,7 @@ async fn run_collection_registered(
                 spec,
                 Some(api.collection_id.clone()),
                 Some(api.id.clone()),
+                None,
                 None,
                 None,
                 None,

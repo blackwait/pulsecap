@@ -16,9 +16,7 @@ import {
   Power,
   Radio,
   Search,
-  ScanLine,
   Shield,
-  Undo2,
 } from "lucide-react";
 import type { ProxyStatus, SessionSummary } from "../types";
 import { loadHostPins, toggleHostPin, PINS_EVENT } from "../lib/hostPins";
@@ -302,8 +300,6 @@ export function DebugToolbar(props: {
   status: ProxyStatus;
   onToggleSsl: () => void;
   onToggleSystemProxy: () => void;
-  onToggleEnhancedCapture: () => void;
-  onRestoreEnhancedCapture: () => void;
   onStart: () => void;
   onStop: () => void;
   onToggleCapture: () => void;
@@ -348,41 +344,6 @@ export function DebugToolbar(props: {
             : status.system_proxy_pending
               ? "系统代理待启动"
               : "系统代理"}
-        </button>
-
-        <button
-          onClick={props.onToggleEnhancedCapture}
-          disabled={!status.enhanced_capture_supported}
-          className={
-            status.enhanced_capture
-              ? "pc-btn-secondary is-active-green"
-              : status.enhanced_capture_pending
-                ? "pc-btn-secondary is-pending"
-                : "pc-btn-secondary"
-          }
-          title={
-            status.enhanced_capture_message
-              || (status.enhanced_capture_supported
-                ? "增强抓包可接入不遵循系统代理的应用流量"
-                : "当前平台不支持增强抓包")
-          }
-        >
-          <ScanLine size={12} />
-          {status.enhanced_capture
-            ? "增强 ON"
-            : status.enhanced_capture_pending
-              ? "增强待启动"
-              : "增强抓包"}
-        </button>
-
-        <button
-          onClick={props.onRestoreEnhancedCapture}
-          disabled={!status.enhanced_capture_supported}
-          className="pc-btn-ghost !w-7 !px-0"
-          title="安全恢复增强抓包相关网络配置"
-          aria-label="安全恢复增强抓包"
-        >
-          <Undo2 size={12} />
         </button>
 
         <button

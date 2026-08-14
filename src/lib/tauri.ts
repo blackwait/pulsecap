@@ -141,10 +141,6 @@ export async function getProxyStatus(): Promise<ProxyStatus> {
       listen_addr: "0.0.0.0",
       system_proxy: false,
       system_proxy_pending: false,
-      enhanced_capture: false,
-      enhanced_capture_pending: false,
-      enhanced_capture_supported: false,
-      enhanced_capture_message: "增强抓包仅在桌面客户端中可用",
       session_count: 28,
       capturing: true,
       cert_ready: true,
@@ -167,18 +163,6 @@ export async function disableSystemProxy(): Promise<ProxyStatus> {
 
 export async function restoreSystemProxySafe(): Promise<ProxyStatus> {
   return call("restore_system_proxy_safe");
-}
-
-export async function enableEnhancedCapture(): Promise<ProxyStatus> {
-  return call("enable_enhanced_capture");
-}
-
-export async function disableEnhancedCapture(): Promise<ProxyStatus> {
-  return call("disable_enhanced_capture");
-}
-
-export async function restoreEnhancedCaptureSafe(): Promise<ProxyStatus> {
-  return call("restore_enhanced_capture_safe");
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
@@ -796,6 +780,7 @@ export async function wsSendRequest(
   preRequestScript?: string,
   testScript?: string,
   preRequestOperations?: PreRequestOperation[],
+  inheritParentPreRequestOperations?: boolean,
 ): Promise<ResponseResult> {
   return call("ws_send_request", {
     spec,
@@ -804,6 +789,7 @@ export async function wsSendRequest(
     runTests,
     preRequestScript,
     preRequestOperations,
+    inheritParentPreRequestOperations,
     testScript,
   });
 }

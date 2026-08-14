@@ -42,7 +42,9 @@ export function PreRequestOperationsEditor(props: {
   scripts: ScriptLibraryItem[];
   legacyScript?: string;
   inheritedGroups?: InheritedOperationGroup[];
+  inheritParent?: boolean;
   onChange: (operations: PreRequestOperation[]) => void;
+  onInheritParentChange?: (inherit: boolean) => void;
   onOpenScriptLibrary: () => void;
   onClearLegacy?: () => void;
   compact?: boolean;
@@ -83,7 +85,22 @@ export function PreRequestOperationsEditor(props: {
 
   return (
     <div className={props.compact ? "space-y-3" : "min-h-full bg-[#fafbff] px-4 py-4"}>
-      {inheritedGroups.length > 0 ? (
+      {props.inheritParent !== undefined && props.onInheritParentChange ? (
+        <div className="mb-3 flex min-h-10 items-center gap-3 border-b border-[#e2e6ee] pb-3">
+          <button
+            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${props.inheritParent ? "bg-[#0f766e]" : "bg-[#c8ced8]"}`}
+            onClick={() => props.onInheritParentChange?.(!props.inheritParent)}
+            title={props.inheritParent ? "关闭父级前置操作继承" : "启用父级前置操作继承"}
+            aria-label={props.inheritParent ? "关闭父级前置操作继承" : "启用父级前置操作继承"}
+          >
+            <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${props.inheritParent ? "left-[18px]" : "left-0.5"}`} />
+          </button>
+          <span className="text-[11px] font-semibold text-[#344054]">继承项目和集合的前置操作</span>
+          <span className="ml-auto text-[10px] text-[#98a2b3]">{props.inheritParent ? "已启用" : "已关闭"}</span>
+        </div>
+      ) : null}
+
+      {props.inheritParent !== false && inheritedGroups.length > 0 ? (
         <section className="mb-3 space-y-2">
           <div className="text-[11px] font-semibold text-[#667085]">继承的前置操作</div>
           {inheritedGroups.map((group) => (

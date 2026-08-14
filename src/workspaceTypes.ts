@@ -275,6 +275,7 @@ export interface ApiItem {
   options?: RequestOptions | null;
   description: string;
   pre_request_script: string;
+  inherit_parent_pre_request_operations: boolean;
   pre_request_operations: PreRequestOperation[];
   test_script: string;
   rpc?: RpcSpec | null;
