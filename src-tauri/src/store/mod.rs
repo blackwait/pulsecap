@@ -70,7 +70,9 @@ fn decode_content_encoding(headers: &[HeaderPair], body: &[u8]) -> Vec<u8> {
                 "gzip" | "x-gzip" => read_all(GzDecoder::new(decoded.as_slice())),
                 "br" => read_all(Decompressor::new(decoded.as_slice(), 4096)),
                 "deflate" => decode_deflate(&decoded),
-                "zstd" | "zst" => zstd::stream::decode_all(decoded.as_slice()).ok(),
+                "zstd" | "zst" => zstd::Decoder::new(decoded.as_slice())
+                    .ok()
+                    .and_then(read_all),
                 _ => None,
             };
             match result {
@@ -115,10 +117,18 @@ fn decode_deflate(body: &[u8]) -> Option<Vec<u8>> {
     read_all(ZlibDecoder::new(body)).or_else(|| read_all(DeflateDecoder::new(body)))
 }
 
+/// 单层解码结果上限：防 zip bomb（几 KB 的压缩体可膨胀到 GB 级）
+/// 把整个代理内存打爆；超限视为解码失败，回退保留原始正文。
+const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+
 fn read_all(mut reader: impl Read) -> Option<Vec<u8>> {
     let mut output = Vec::new();
-    reader.read_to_end(&mut output).ok()?;
-    if output.is_empty() {
+    reader
+        .by_ref()
+        .take((MAX_DECODED_BYTES + 1) as u64)
+        .read_to_end(&mut output)
+        .ok()?;
+    if output.is_empty() || output.len() > MAX_DECODED_BYTES {
         return None;
     }
     Some(output)
@@ -641,20 +651,25 @@ impl SessionStore {
     }
 
     pub fn set_request_body(&self, id: &str, body: bytes::Bytes) -> Option<SessionSummary> {
-        let mut g = self.inner.write();
-        let limit = g.body_limit;
-        let rec = g.map.get_mut(id)?;
-        let decoded = decode_content_encoding(&rec.detail.req_headers, &body);
+        // 解压与抓包编码可能处理数 MB 数据，先在读锁外完成，避免长时间占写锁阻塞其他会话
+        let (req_headers, limit) = {
+            let g = self.inner.read();
+            let rec = g.map.get(id)?;
+            (rec.detail.req_headers.clone(), g.body_limit)
+        };
+        let decoded = decode_content_encoding(&req_headers, &body);
         let truncated = decoded.len() > limit;
         let slice = if truncated {
             &decoded[..limit]
         } else {
             &decoded
         };
+        let captured = capture_body(&req_headers, slice);
+        let mut g = self.inner.write();
+        let rec = g.map.get_mut(id)?;
         rec.detail.req_body_truncated = truncated;
         rec.detail.req_size = body.len() as u64;
-        (rec.detail.req_body_text, rec.detail.req_body_b64) =
-            capture_body(&rec.detail.req_headers, slice);
+        (rec.detail.req_body_text, rec.detail.req_body_b64) = captured;
         Some(rec.detail.summary())
     }
 
@@ -666,9 +681,8 @@ impl SessionStore {
         body: bytes::Bytes,
         total_ms: f64,
     ) -> Option<SessionSummary> {
-        let mut g = self.inner.write();
-        let limit = g.body_limit;
-        let rec = g.map.get_mut(id)?;
+        // 解压与抓包编码可能处理数 MB 数据，先在写锁外完成
+        let limit = self.inner.read().body_limit;
         let decoded = decode_content_encoding(&res_headers, &body);
         let truncated = decoded.len() > limit;
         let slice = if truncated {
@@ -678,6 +692,9 @@ impl SessionStore {
         };
         let res_content_type = content_type(&res_headers);
         let res_body_kind = classify_response_body(&res_headers, slice);
+        let captured = capture_body(&res_headers, slice);
+        let mut g = self.inner.write();
+        let rec = g.map.get_mut(id)?;
         rec.detail.status = Some(status);
         rec.detail.res_size = body.len() as u64;
         rec.detail.res_content_type = res_content_type;
@@ -687,8 +704,7 @@ impl SessionStore {
         rec.detail.timings.ttfb_ms = Some(total_ms);
         rec.detail.res_headers = res_headers;
         rec.detail.res_body_truncated = truncated;
-        (rec.detail.res_body_text, rec.detail.res_body_b64) =
-            capture_body(&rec.detail.res_headers, slice);
+        (rec.detail.res_body_text, rec.detail.res_body_b64) = captured;
         Some(rec.detail.summary())
     }
 

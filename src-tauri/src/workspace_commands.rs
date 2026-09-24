@@ -78,7 +78,7 @@ pub async fn ws_send_rpc(spec: RpcSpec, timeout_ms: Option<u64>) -> Result<RpcRe
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_grpc_import_proto(sources: Vec<ProtoSource>) -> Result<GrpcSchema, String> {
     protocols::import_proto(sources).map_err(|error| format!("{error:#}"))
 }
@@ -89,7 +89,7 @@ pub struct GrpcWorkspaceImportResult {
     pub api_ids: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_import_grpc_schema(
     state: State<Arc<AppState>>,
     schema: GrpcSchema,
@@ -151,12 +151,12 @@ pub async fn ws_grpc_reflect(endpoint: String, timeout_ms: u64) -> Result<GrpcSc
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_get_tree(state: State<Arc<AppState>>) -> WorkspaceTree {
     state.workspace.tree()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_search_workspace(
     state: State<Arc<AppState>>,
     collection_id: Option<String>,
@@ -172,7 +172,7 @@ pub fn ws_search_workspace(
     .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_replace_workspace(
     state: State<Arc<AppState>>,
     collection_id: Option<String>,
@@ -195,7 +195,7 @@ pub fn ws_replace_workspace(
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_export_workspace_backup(
     state: State<Arc<AppState>>,
     collection_id: String,
@@ -205,7 +205,7 @@ pub fn ws_export_workspace_backup(
     write_workspace_export(&state, "pulsecap.json", &content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_import_workspace_backup(
     state: State<Arc<AppState>>,
     content: String,
@@ -239,22 +239,22 @@ pub async fn ws_stop_mock_server(state: State<'_, Arc<AppState>>) -> Result<bool
     Ok(registry.stop().await)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_get_mock_status(state: State<Arc<AppState>>) -> MockServerStatus {
     state.mock_registry.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_list_mock_logs(state: State<Arc<AppState>>) -> Vec<MockRequestLog> {
     state.mock_registry.logs()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_clear_mock_logs(state: State<Arc<AppState>>) -> usize {
     state.mock_registry.clear_logs()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_export_collection_docs(
     state: State<Arc<AppState>>,
     collection_id: String,
@@ -292,7 +292,7 @@ pub fn ws_export_collection_docs(
     write_workspace_export(&state, extension, &content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_import_content(
     state: State<Arc<AppState>>,
     format: String,
@@ -307,7 +307,7 @@ pub fn ws_import_content(
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_import_curl(
     state: State<Arc<AppState>>,
     content: String,
@@ -320,7 +320,7 @@ pub fn ws_import_curl(
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_export_collection(
     state: State<Arc<AppState>>,
     collection_id: String,
@@ -365,7 +365,7 @@ pub fn ws_export_collection(
     write_workspace_export(&state, extension, &content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_export_request(
     state: State<Arc<AppState>>,
     api_id: String,
@@ -381,7 +381,7 @@ pub fn ws_export_request(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_generate_code_snippets(
     state: State<Arc<AppState>>,
     api_id: String,
@@ -405,7 +405,7 @@ fn write_workspace_export(
     Ok(path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_sessions_to_requests(
     state: State<Arc<AppState>>,
     session_ids: Vec<String>,
@@ -685,7 +685,7 @@ fn is_auto_capture_collection(name: &str) -> bool {
             .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_match_session_to_api(
     state: State<Arc<AppState>>,
     session_id: String,
@@ -962,7 +962,7 @@ fn json_field_paths(value: &serde_json::Value) -> std::collections::HashSet<Stri
     output
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_get_api(state: State<Arc<AppState>>, id: String) -> Result<ApiItem, String> {
     state
         .workspace
@@ -970,7 +970,7 @@ pub fn ws_get_api(state: State<Arc<AppState>>, id: String) -> Result<ApiItem, St
         .ok_or_else(|| "接口不存在".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_create_project(
     state: State<Arc<AppState>>,
     name: String,
@@ -981,7 +981,7 @@ pub fn ws_create_project(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_rename_project(
     state: State<Arc<AppState>>,
     id: String,
@@ -993,7 +993,7 @@ pub fn ws_rename_project(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_project(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1001,7 +1001,7 @@ pub fn ws_delete_project(state: State<Arc<AppState>>, id: String) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_script(
     state: State<Arc<AppState>>,
     script: ScriptLibraryItem,
@@ -1012,7 +1012,7 @@ pub fn ws_save_script(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_script(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1020,7 +1020,7 @@ pub fn ws_delete_script(state: State<Arc<AppState>>, id: String) -> Result<(), S
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_reorder_scripts(
     state: State<Arc<AppState>>,
     project_id: Option<String>,
@@ -1032,7 +1032,7 @@ pub fn ws_reorder_scripts(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_set_pre_request_script(
     state: State<Arc<AppState>>,
     scope: String,
@@ -1045,7 +1045,7 @@ pub fn ws_set_pre_request_script(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_set_pre_request_operations(
     state: State<Arc<AppState>>,
     scope: String,
@@ -1058,7 +1058,7 @@ pub fn ws_set_pre_request_operations(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_create_collection(
     state: State<Arc<AppState>>,
     name: String,
@@ -1073,7 +1073,7 @@ pub fn ws_create_collection(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_rename_collection(
     state: State<Arc<AppState>>,
     id: String,
@@ -1085,7 +1085,7 @@ pub fn ws_rename_collection(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_move_collection(
     state: State<Arc<AppState>>,
     id: String,
@@ -1097,7 +1097,7 @@ pub fn ws_move_collection(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_collection(
     state: State<Arc<AppState>>,
     collection: Collection,
@@ -1108,7 +1108,7 @@ pub fn ws_save_collection(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_collection(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1116,7 +1116,7 @@ pub fn ws_delete_collection(state: State<Arc<AppState>>, id: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_create_folder(
     state: State<Arc<AppState>>,
     collection_id: String,
@@ -1129,7 +1129,7 @@ pub fn ws_create_folder(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_rename_folder(
     state: State<Arc<AppState>>,
     id: String,
@@ -1141,7 +1141,7 @@ pub fn ws_rename_folder(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_folder(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1149,7 +1149,7 @@ pub fn ws_delete_folder(state: State<Arc<AppState>>, id: String) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_create_api(
     state: State<Arc<AppState>>,
     collection_id: String,
@@ -1164,17 +1164,17 @@ pub fn ws_create_api(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_api(state: State<Arc<AppState>>, api: ApiItem) -> Result<ApiItem, String> {
     state.workspace.save_api(api).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_apis(state: State<Arc<AppState>>, ids: Vec<String>) -> Result<usize, String> {
     state.workspace.delete_apis(&ids).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_move_api(
     state: State<Arc<AppState>>,
     id: String,
@@ -1188,7 +1188,7 @@ pub fn ws_move_api(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_move_folder(
     state: State<Arc<AppState>>,
     id: String,
@@ -1202,7 +1202,7 @@ pub fn ws_move_folder(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_duplicate_api(
     state: State<Arc<AppState>>,
     id: String,
@@ -1215,7 +1215,7 @@ pub fn ws_duplicate_api(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_duplicate_folder(
     state: State<Arc<AppState>>,
     id: String,
@@ -1228,7 +1228,7 @@ pub fn ws_duplicate_folder(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_duplicate_collection(
     state: State<Arc<AppState>>,
     id: String,
@@ -1239,7 +1239,7 @@ pub fn ws_duplicate_collection(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_environment(
     state: State<Arc<AppState>>,
     env: Environment,
@@ -1250,7 +1250,7 @@ pub fn ws_save_environment(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_environment(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1258,7 +1258,7 @@ pub fn ws_delete_environment(state: State<Arc<AppState>>, id: String) -> Result<
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_set_active_env(state: State<Arc<AppState>>, id: Option<String>) -> Result<(), String> {
     state
         .workspace
@@ -1266,7 +1266,7 @@ pub fn ws_set_active_env(state: State<Arc<AppState>>, id: Option<String>) -> Res
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_globals(state: State<Arc<AppState>>, globals: Vec<EnvVar>) -> Result<(), String> {
     state
         .workspace
@@ -1275,7 +1275,7 @@ pub fn ws_save_globals(state: State<Arc<AppState>>, globals: Vec<EnvVar>) -> Res
 }
 
 /// 返回当前生效的变量表，供前端做 {{var}} 高亮与未定义提示。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_resolve_vars(
     state: State<Arc<AppState>>,
     collection_id: Option<String>,
@@ -1283,7 +1283,7 @@ pub fn ws_resolve_vars(
     state.workspace.resolve_vars(collection_id.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_list_history(
     state: State<Arc<AppState>>,
     query: String,
@@ -1295,17 +1295,17 @@ pub fn ws_list_history(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_clear_history(state: State<Arc<AppState>>) -> Result<usize, String> {
     state.workspace.clear_history().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_list_cookies(state: State<Arc<AppState>>) -> Result<Vec<StoredCookie>, String> {
     state.workspace.list_cookies().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_save_cookie(
     state: State<Arc<AppState>>,
     cookie: StoredCookie,
@@ -1318,7 +1318,7 @@ pub fn ws_save_cookie(
     Ok(saved)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_delete_cookie(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
     state
         .workspace
@@ -1327,14 +1327,14 @@ pub fn ws_delete_cookie(state: State<Arc<AppState>>, id: String) -> Result<(), S
     state.refresh_cookie_jar().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_clear_cookies(state: State<Arc<AppState>>) -> Result<usize, String> {
     let removed = state.workspace.clear_cookies().map_err(|e| e.to_string())?;
     state.refresh_cookie_jar().map_err(|e| e.to_string())?;
     Ok(removed)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_get_pcas_config(state: State<Arc<AppState>>) -> crate::pcas_server::PcasServerConfig {
     crate::pcas_server::PcasServerConfig {
         address: format!("http://127.0.0.1:{}", crate::pcas_server::PCAS_PORT),
@@ -1343,7 +1343,7 @@ pub fn ws_get_pcas_config(state: State<Arc<AppState>>) -> crate::pcas_server::Pc
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_preview_pcas_import(
     state: State<Arc<AppState>>,
     document: PcasDocument,
@@ -1354,7 +1354,7 @@ pub fn ws_preview_pcas_import(
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_apply_pcas_import(
     state: State<Arc<AppState>>,
     request: PcasApplyRequest,
@@ -1389,6 +1389,8 @@ pub async fn ws_open_source(
         .ok_or_else(|| "集合缺少 Java 项目路径".to_string())?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
+        // 本地 IDEA 桥接，绝不走环境变量代理
+        .no_proxy()
         .build()
         .map_err(|error| error.to_string())?;
     let payload = serde_json::to_string(&serde_json::json!({
@@ -1464,7 +1466,7 @@ pub async fn ws_oauth2_refresh(auth: AuthSpec) -> Result<AuthSpec, String> {
         .map_err(|error| format!("{error:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_oauth2_cancel(flow_id: String) -> bool {
     crate::workspace::oauth2::cancel(&flow_id)
 }
@@ -1828,7 +1830,7 @@ async fn run_collection_registered(
     Ok(report)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_cancel_runner(state: State<Arc<AppState>>, run_id: String) -> bool {
     let (running, exec_id) = state.runner_registry.cancel(&run_id);
     if !running {
@@ -1840,7 +1842,7 @@ pub fn ws_cancel_runner(state: State<Arc<AppState>>, run_id: String) -> bool {
     true
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_export_runner_report(
     state: State<Arc<AppState>>,
     report: RunnerReport,
@@ -1862,7 +1864,7 @@ pub fn ws_export_runner_report(
     Ok(path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_runner_cli_command(
     state: State<Arc<AppState>>,
     mut config: RunnerConfig,
@@ -2159,12 +2161,12 @@ fn changed_variables(
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_cancel_request(state: State<Arc<AppState>>, exec_id: String) -> bool {
     state.exec_registry.cancel(&exec_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ws_cancel_all_requests(state: State<Arc<AppState>>) -> usize {
     state.exec_registry.cancel_all()
 }

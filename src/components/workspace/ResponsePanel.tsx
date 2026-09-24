@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Loader2, Terminal, XCircle } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ResponseResult } from "../../workspaceTypes";
-import { CodeTextEditor } from "./CodeTextEditor";
+import { isFindHotkey } from "../search/useSmartFind";
+import { CodeTextEditor, type SmartFindHandle } from "./CodeTextEditor";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "diff";
@@ -80,6 +81,11 @@ export function ResponsePanel(props: {
             </span>
             <span className="tabular-nums">{(r.timings.total_ms / 1000).toFixed(2)}s</span>
             <span className="tabular-nums">{formatSize(r.body_size)}</span>
+            {r.body_truncated && (
+              <span className="rounded-[9px] bg-amber-50 px-2 py-0.5 text-amber-600" title="响应体超过截断阈值，仅保留前部分">
+                已截断
+              </span>
+            )}
           </div>
         }
       />
@@ -340,6 +346,7 @@ function sniffImageMimeFromB64(b64?: string | null): string | null {
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
   const [mode, setMode] = useState<"json" | "raw">("json");
+  const findRef = useRef<SmartFindHandle>(null);
 
   const contentType =
     r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
@@ -472,7 +479,15 @@ function BodyView(props: { response: ResponseResult }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div
+      className="flex h-full min-h-0 flex-col bg-white"
+      onKeyDownCapture={(event) => {
+        if (!isFindHotkey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        findRef.current?.openFind();
+      }}
+    >
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line-soft px-4">
         <button
           className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "json" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
@@ -492,11 +507,21 @@ function BodyView(props: { response: ResponseResult }) {
         >
           Raw
         </button>
+        <button
+          type="button"
+          className="ml-auto inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-[#667085] hover:bg-[#f3f5f9]"
+          title="搜索正文（Ctrl/Cmd+F）"
+          onClick={() => findRef.current?.openFind()}
+        >
+          <Search size={13} />
+          搜索
+        </button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden font-mono text-[12px] leading-relaxed">
         <CodeTextEditor
+          ref={findRef}
           ariaLabel="响应正文编辑器"
-          language={isJson ? "json" : "text"}
+          language={isJson && mode === "json" ? "json" : "text"}
           value={editorText}
           onChange={setEditorText}
           readOnly
@@ -508,28 +533,6 @@ function BodyView(props: { response: ResponseResult }) {
           }}
         />
       </div>
-    </div>
-  );
-}
-
-
-function JsonVisualize(props: { text: string }) {
-  let value: unknown;
-  try {
-    value = JSON.parse(props.text);
-  } catch {
-    return <div className="pc-empty h-full">响应不是有效 JSON</div>;
-  }
-  return <div className="p-3 font-mono text-[11px]"><JsonNode name="$" value={value} depth={0} /></div>;
-}
-
-function JsonNode(props: { name: string; value: unknown; depth: number }) {
-  const complex = typeof props.value === "object" && props.value !== null;
-  return (
-    <div style={{ paddingLeft: props.depth * 14 }} className="border-b border-line-soft/50 py-1">
-      <span className="text-[#0f766e]">{props.name}</span>
-      {!complex ? <span className="ml-2 text-[#344054]">{JSON.stringify(props.value)}</span> : <span className="ml-2 text-[#98a2b3]">{Array.isArray(props.value) ? `[${props.value.length}]` : `{${Object.keys(props.value as object).length}}`}</span>}
-      {complex ? Object.entries(props.value as Record<string, unknown>).map(([name, value]) => <JsonNode key={name} name={name} value={value} depth={props.depth + 1} />) : null}
     </div>
   );
 }

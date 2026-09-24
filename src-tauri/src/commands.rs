@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_proxy_status(state: State<Arc<AppState>>) -> ProxyStatus {
     state.status()
 }
@@ -99,7 +99,7 @@ pub async fn stop_proxy(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn enable_system_proxy(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -120,7 +120,7 @@ pub fn enable_system_proxy(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn disable_system_proxy(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -136,7 +136,7 @@ pub fn disable_system_proxy(
 }
 
 /// 紧急恢复：无论 UI 状态如何，都尝试关掉我们留下的系统代理
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_system_proxy_safe(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -147,12 +147,12 @@ pub fn restore_system_proxy_safe(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_sessions(state: State<Arc<AppState>>) -> Vec<crate::store::SessionSummary> {
     state.store.list()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDetail, String> {
     state
         .store
@@ -160,14 +160,14 @@ pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDet
         .ok_or_else(|| "session not found".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_sessions(app: AppHandle, state: State<Arc<AppState>>) -> Result<(), String> {
     state.store.clear();
     let _ = app.emit("proxy://status", state.status());
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_sessions(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -178,7 +178,7 @@ pub fn remove_sessions(
     Ok(n)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_capturing(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -190,12 +190,12 @@ pub fn set_capturing(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(state: State<Arc<AppState>>) -> AppSettings {
     state.settings.lock().clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_settings(
     state: State<Arc<AppState>>,
     settings: AppSettings,
@@ -205,24 +205,24 @@ pub fn set_settings(
     Ok(settings)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_root_cert(state: State<Arc<AppState>>) -> Result<String, String> {
     // 仅确保文件存在并返回路径；打开目录请用 reveal_cert_dir
     state.ca.ensure_export_files().map_err(|e| e.to_string())?;
     Ok(state.ca.cert_path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_cert_pem(state: State<Arc<AppState>>) -> String {
     state.ca.root_cert_pem.clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_cert_fingerprint(state: State<Arc<AppState>>) -> String {
     state.ca.fingerprint_sha256.clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_cert_install_status(
     state: State<Arc<AppState>>,
 ) -> Result<crate::cert::install::CertInstallStatus, String> {
@@ -230,27 +230,27 @@ pub fn get_cert_install_status(
 }
 
 /// 一键安装并信任本机根 CA（macOS 会弹系统密码框）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_root_cert(
     state: State<Arc<AppState>>,
 ) -> Result<crate::cert::install::CertInstallStatus, String> {
     crate::cert::install::install_and_trust(&state.ca).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn uninstall_root_cert(
     state: State<Arc<AppState>>,
 ) -> Result<crate::cert::install::CertInstallStatus, String> {
     crate::cert::install::uninstall(&state.ca).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_root_cert_keychain(state: State<Arc<AppState>>) -> Result<String, String> {
     crate::cert::install::open_in_keychain(&state.ca).map_err(|e| e.to_string())
 }
 
 /// format: pem | der | cer | crt；dest_dir 为空则写到下载目录
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_root_cert_file(
     state: State<Arc<AppState>>,
     format: String,
@@ -260,7 +260,7 @@ pub fn export_root_cert_file(
     crate::cert::install::export_cert_file(&state.ca, &format, dir).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     state.ca.ensure_export_files().map_err(|e| e.to_string())?;
     let dir = state.ca.cert_dir.display().to_string();
@@ -268,7 +268,7 @@ pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     Ok(dir)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal_app_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     let dir = state.app_dir.display().to_string();
     reveal_directory(&state.app_dir)?;
@@ -332,7 +332,7 @@ pub struct LanInfo {
     pub android_url: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_lan_info(state: State<Arc<AppState>>) -> LanInfo {
     let ips = list_lan_ips();
     let port = state.settings.lock().port;
@@ -347,7 +347,7 @@ pub fn get_lan_info(state: State<Arc<AppState>>) -> LanInfo {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, String> {
     let detail = state
         .store
@@ -371,12 +371,12 @@ pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, S
     Ok(cmd)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_rules(state: State<Arc<AppState>>) -> RuleSet {
     state.rules.snapshot()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_rules(
     app: AppHandle,
     state: State<Arc<AppState>>,
@@ -387,7 +387,7 @@ pub fn save_rules(
     Ok(rules)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_har(state: State<Arc<AppState>>, ids: Option<Vec<String>>) -> Result<String, String> {
     let har_json = har::export_har(&state.store, ids);
     let text = serde_json::to_string_pretty(&har_json).map_err(|e| e.to_string())?;
@@ -399,7 +399,7 @@ pub fn export_har(state: State<Arc<AppState>>, ids: Option<Vec<String>>) -> Resu
     Ok(path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_har_text(
     state: State<Arc<AppState>>,
     ids: Option<Vec<String>>,
@@ -408,7 +408,7 @@ pub fn export_har_text(
     serde_json::to_string_pretty(&har_json).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_session_content(
     state: State<Arc<AppState>>,
     ids: Vec<String>,
@@ -521,7 +521,7 @@ fn csv_cell(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn diagnose_capture(state: State<Arc<AppState>>) -> Result<serde_json::Value, String> {
     let status = state.status();
     let ips = list_lan_ips();

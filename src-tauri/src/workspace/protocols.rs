@@ -148,11 +148,24 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 单条协议消息的保存上限，防止超大帧占满内存并撑爆 IPC。
+const MAX_MESSAGE_DATA_BYTES: usize = 1024 * 1024;
+
 fn record(direction: &str, kind: &str, data: impl Into<String>) -> ProtocolMessage {
+    let data = data.into();
+    let data = if data.len() > MAX_MESSAGE_DATA_BYTES {
+        let mut end = MAX_MESSAGE_DATA_BYTES;
+        while end > 0 && !data.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…（已截断，共 {} 字节）", &data[..end], data.len())
+    } else {
+        data
+    };
     ProtocolMessage {
         direction: direction.into(),
         kind: kind.into(),
-        data: data.into(),
+        data,
         timestamp_ms: now_ms(),
     }
 }
@@ -300,6 +313,8 @@ pub async fn sse(spec: SseSpec) -> Result<ProtocolResult> {
     let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 300_000));
     let client = reqwest::Client::builder()
         .connect_timeout(timeout)
+        // 不继承进程环境变量中的代理，避免开着系统代理时自我回环或走失效代理
+        .no_proxy()
         .build()?;
     let mut request = client.get(&spec.url).header("Accept", "text/event-stream");
     for (name, value) in &spec.headers {
@@ -325,6 +340,10 @@ pub async fn sse(spec: SseSpec) -> Result<ProtocolResult> {
             break;
         };
         buffer.push_str(&String::from_utf8_lossy(&chunk));
+        anyhow::ensure!(
+            buffer.len() <= 10 * 1024 * 1024,
+            "SSE 事件流缓冲超过 10 MB（服务端未发送事件分隔符）"
+        );
         while let Some(index) = buffer.find("\n\n").or_else(|| buffer.find("\r\n\r\n")) {
             let separator_len = if buffer[index..].starts_with("\r\n\r\n") {
                 4
@@ -480,16 +499,18 @@ pub async fn reflect_grpc(endpoint: String, timeout_ms: u64) -> Result<GrpcSchem
             ),
         ),
     };
+    let timeout = Duration::from_millis(timeout_ms.clamp(100, 300_000));
     let outbound = futures_util::stream::iter([request]);
-    let response = tokio::time::timeout(
-        Duration::from_millis(timeout_ms.clamp(100, 300_000)),
-        client.server_reflection_info(outbound),
-    )
-    .await
-    .context("gRPC 反射请求超时")??;
+    let response = tokio::time::timeout(timeout, client.server_reflection_info(outbound))
+        .await
+        .context("gRPC 反射请求超时")??;
     let mut stream = response.into_inner();
     let mut services = Vec::new();
-    while let Some(item) = stream.message().await? {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while let Some(item) = tokio::time::timeout_at(deadline, stream.message())
+        .await
+        .context("gRPC 反射流读取超时")??
+    {
         if let Some(tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse::ListServicesResponse(list)) = item.message_response {
             services.extend(list.service.into_iter().map(|service| GrpcService {
                 name: service.name,
@@ -517,7 +538,7 @@ pub async fn reflect_grpc(endpoint: String, timeout_ms: u64) -> Result<GrpcSchem
         });
     }
     let response = tokio::time::timeout(
-        Duration::from_millis(timeout_ms.clamp(100, 300_000)),
+        timeout,
         client.server_reflection_info(futures_util::stream::iter(descriptor_requests)),
     )
     .await
@@ -525,7 +546,11 @@ pub async fn reflect_grpc(endpoint: String, timeout_ms: u64) -> Result<GrpcSchem
     let mut stream = response.into_inner();
     let mut descriptors = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    while let Some(item) = stream.message().await? {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while let Some(item) = tokio::time::timeout_at(deadline, stream.message())
+        .await
+        .context("gRPC 描述符反射流读取超时")??
+    {
         if let Some(
             tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse::FileDescriptorResponse(files),
         ) = item.message_response
@@ -656,6 +681,7 @@ fn encode_grpc_requests(
         vec![value]
     };
     anyhow::ensure!(!values.is_empty(), "gRPC 流式请求至少需要一条消息");
+    anyhow::ensure!(values.len() <= 1000, "gRPC 流式请求最多 1000 条消息");
     values
         .into_iter()
         .enumerate()

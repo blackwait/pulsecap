@@ -1,15 +1,23 @@
 #![allow(dead_code)]
 pub mod install;
 use anyhow::{anyhow, Context, Result};
+use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
     KeyUsagePurpose, SanType,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use time::OffsetDateTime;
+
+/// 站点叶子证书缓存上限；防大量不同 host 时无限增长。
+const CERT_CACHE_MAX: usize = 512;
+
+/// host -> (叶子证书 DER, 私钥 DER)
+type CertCacheEntry = (Vec<u8>, Vec<u8>);
 
 #[derive(Clone)]
 pub struct CertAuthority {
@@ -20,6 +28,9 @@ pub struct CertAuthority {
     pub cert_path: PathBuf,
     key_pair: Arc<KeyPair>,
     root_cert: Arc<Certificate>,
+    /// host -> (叶子证书 DER, 私钥 DER)。不缓存时每次 TLS 握手都要生成
+    /// 新密钥对并签证书，高并发抓包时 CPU 与建连延迟都吃不消。
+    cert_cache: Arc<Mutex<HashMap<String, CertCacheEntry>>>,
 }
 
 impl CertAuthority {
@@ -120,6 +131,7 @@ impl CertAuthority {
             cert_path,
             key_pair: Arc::new(key_pair),
             root_cert: Arc::new(root_cert),
+            cert_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         // 确保 PEM / DER 双格式可导出
         let _ = ca.ensure_export_files();
@@ -177,6 +189,9 @@ impl CertAuthority {
     }
 
     pub fn issue_for_host(&self, host: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+        if let Some(cached) = self.cert_cache.lock().get(host) {
+            return Ok(cached.clone());
+        }
         let mut params = CertificateParams::new(vec![host.to_string()])?;
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host);
@@ -198,7 +213,14 @@ impl CertAuthority {
 
         let key_pair = KeyPair::generate()?;
         let cert = params.signed_by(&key_pair, self.root_cert.as_ref(), self.key_pair.as_ref())?;
-        Ok((cert.der().to_vec(), key_pair.serialize_der()))
+        let pair = (cert.der().to_vec(), key_pair.serialize_der());
+        let mut cache = self.cert_cache.lock();
+        // 简单容量控制：超限整体清空重建，避免引入 LRU 复杂度
+        if cache.len() >= CERT_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(host.to_string(), pair.clone());
+        Ok(pair)
     }
 }
 

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, memo } from "react";
-import { Copy, FileDown, Check } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, memo, forwardRef } from "react";
+import { Copy, FileDown, Check, Search } from "lucide-react";
 import type { HeaderPair, SessionDetail } from "../types";
 import { writeClipboard } from "../lib/clipboard";
-import { CodeTextEditor } from "./workspace/CodeTextEditor";
+import { SearchableTextarea } from "./search/SearchableTextarea";
+import { isFindHotkey } from "./search/useSmartFind";
+import { CodeTextEditor, type SmartFindHandle } from "./workspace/CodeTextEditor";
 
 type ReqPaneTab = "headers" | "body" | "cookies" | "raw";
 type ResPaneTab = "headers" | "body" | "timing" | "raw";
@@ -509,48 +511,37 @@ function CodePane(props: { title?: string; text: string; json?: boolean }) {
  * JSON 统一由 CodeMirror 管理选区，避免全选后方向键把选区扩展到页面其他区域。
  * 非 JSON 文本使用 textarea，选区同样被控件自身限制。
  */
-function EditableCode(props: { text: string; json?: boolean }) {
-  const areaRef = useRef<HTMLTextAreaElement>(null);
-  const [focused, setFocused] = useState(false);
+const EditableCode = forwardRef<SmartFindHandle, { text: string; json?: boolean }>(
+  function EditableCode(props, ref) {
+    const [focused, setFocused] = useState(false);
 
-  const onKeyDownArea = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const meta = e.metaKey || e.ctrlKey;
-    if (meta && (e.key === "a" || e.key === "A")) {
-      e.preventDefault();
-      areaRef.current?.select();
-    }
-  };
-
-  return (
-    <div className={`pc-code-box flex-1 min-h-0 ${focused ? "pc-code-box-focus" : ""}`}>
-      {props.json ? (
-        <CodeTextEditor
-          value={props.text}
-          onChange={() => {
-            /* readOnly */
-          }}
-          language="json"
-          ariaLabel="JSON 响应体"
-          readOnly
-        />
-      ) : (
-        <textarea
-          ref={areaRef}
-          className="pc-code-pre pc-code-textarea"
-          spellCheck={false}
-          readOnly
-          value={props.text}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={onKeyDownArea}
-          onChange={() => {
-            /* readOnly：避免受控告警 */
-          }}
-        />
-      )}
-    </div>
-  );
-}
+    return (
+      <div className={`pc-code-box flex-1 min-h-0 ${focused ? "pc-code-box-focus" : ""}`}>
+        {props.json ? (
+          <CodeTextEditor
+            ref={ref}
+            value={props.text}
+            onChange={() => {
+              /* readOnly */
+            }}
+            language="json"
+            ariaLabel="JSON 响应体"
+            readOnly
+          />
+        ) : (
+          <SearchableTextarea
+            ref={ref}
+            className="pc-code-pre pc-code-textarea"
+            ariaLabel="响应正文"
+            value={props.text}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+          />
+        )}
+      </div>
+    );
+  },
+);
 
 
 function b64ToBytes(b64: string, maxBytes = 0): Uint8Array | null {
@@ -881,6 +872,7 @@ function BodyBlock(props: {
           ? "hex"
           : "raw";
   const [view, setView] = useState<BodyView>(defaultView);
+  const findRef = useRef<SmartFindHandle>(null);
   useEffect(() => {
     setView(defaultView);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1026,9 +1018,19 @@ function BodyBlock(props: {
     hex: "Hex",
     preview: isSse ? "Preview" : "预览",
   };
+  const textView = view === "json" || view === "raw" || view === "hex" || (isSse && view === "preview");
 
   return (
-    <div className="space-y-2 min-h-0 flex-1 h-full flex flex-col overflow-hidden">
+    <div
+      className="space-y-2 min-h-0 flex-1 h-full flex flex-col overflow-hidden"
+      onKeyDownCapture={(event) => {
+        if (!textView) return;
+        if (!isFindHotkey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        findRef.current?.openFind();
+      }}
+    >
       {props.truncated ? (
         <div className="pc-chip text-amber-200 border-amber-500/30 bg-amber-500/10 shrink-0">
           内容已截断（超过 body 限额）
@@ -1052,7 +1054,18 @@ function BodyBlock(props: {
           {props.size ? ` · ${formatBytes(props.size)}` : ""}
         </span>
         {view !== "preview" || isSse ? (
-          <div className="pc-body-view-copy">
+          <div className="pc-body-view-copy flex items-center gap-1">
+            {textView ? (
+              <button
+                type="button"
+                className="pc-btn-ghost h-6 px-1.5"
+                title="搜索正文（Ctrl/Cmd+F）"
+                onClick={() => findRef.current?.openFind()}
+              >
+                <Search size={12} />
+                <span className="text-2xs">搜索</span>
+              </button>
+            ) : null}
             <CopyBtn text={current} />
           </div>
         ) : null}
@@ -1206,6 +1219,7 @@ function BodyBlock(props: {
           </div>
         ) : (
           <EditableCode
+            ref={findRef}
             text={current}
             json={view === "json" && canJson}
           />

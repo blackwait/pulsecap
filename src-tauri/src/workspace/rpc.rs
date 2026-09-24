@@ -176,12 +176,16 @@ async fn invoke_bridge(
         );
     }
     let stdout = String::from_utf8(output.stdout).context("Dubbo Bridge 输出不是 UTF-8")?;
-    let line = stdout
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .context("Dubbo Bridge 没有返回结果")?;
-    let mut response: RpcResponseResult =
-        serde_json::from_str(line).context("Dubbo Bridge 返回 JSON 无效")?;
+    // Bridge 协议是 JSON Lines，但 Dubbo 日志框架可能往 stdout 混入日志行，
+    // 取首个能解析为结果的行，而不是机械地取第一行/最后一行。
+    let mut response: Option<RpcResponseResult> = None;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        if let Ok(parsed) = serde_json::from_str::<RpcResponseResult>(line) {
+            response = Some(parsed);
+            break;
+        }
+    }
+    let mut response = response.context("Dubbo Bridge 没有返回有效结果")?;
     if response.elapsed_ms == 0 {
         response.elapsed_ms = started.elapsed().as_millis() as u64;
     }

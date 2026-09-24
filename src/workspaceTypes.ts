@@ -160,6 +160,7 @@ export interface ResponseResult {
   sent_url: string;
   sent_headers: HeaderPair[];
   sent_body_preview?: string | null;
+  body_truncated?: boolean;
   tests: ScriptTestResult[];
   script_logs: ScriptLog[];
   script_error?: string | null;

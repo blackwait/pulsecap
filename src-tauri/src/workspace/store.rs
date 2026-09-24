@@ -133,13 +133,12 @@ const DEFAULT_GLOBAL_PARAMETERS: &[(&str, &str, bool, bool)] = &[
     ("business", "YPZP", true, false),
     ("Content-Type", "application/json", true, false),
     ("Cookie", "", true, false),
-    (
-        "token",
-        "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjE4OTczODYsImV4cCI6MTc3MjI2NTM4NiwiZGF0YSI6eyJzaW5nbGUiOiJNTVFaNDZWU1JNTTVSWFRQIiwidWlkIjoyNTQyOTMyNSwiYnVzaW5lc3MiOiIxIiwic3lzdGVtX3R5cGUiOiJhbmRyb2lkIiwibWluaV90b2tlbiI6Ik1NUVo0NlZTUk1NNVJYVFAiLCJpZCI6MjU0MjkzMjUsInV1aWQiOjI1NDI5MzI1fSwidG9rZW4iOnsicmVnUnQiOiJhbmRyb2lkIiwidGVuYW50S2V5IjoiWVBaUCIsInRlbmFudElkIjoyNTQyOTMyNSwicGFja2FnZU5hbWUiOiJpby5kY2xvdWQuSDU3NkU2Q0M3IiwidXNlcklkIjoyNTQyOTMyNSwidG9rZW4iOiJNTVFaNDZWU1JNTTVSWFRQIn19.aeYWTVnBlCgyuF0QFsIxTvu-tPAm3iHQD10cTrjK0AM",
-        true,
-        true,
-    ),
+    ("token", "", false, true),
 ];
+
+/// 旧版本种子数据写入过一条真实 JWT；仅保留 header.payload 前缀用于匹配清除
+/// （不含签名段，本身不是可用凭据），不影响用户自填的 token。
+const LEGACY_SEEDED_TOKEN_PREFIX: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjE4OTczODYsImV4cCI6MTc3MjI2NTM4NiwiZGF0YSI6eyJzaW5nbGUiOiJNTVFaNDZWU1JNTTVSWFRQIiwidWlkIjoyNTQyOTMyNSwiYnVzaW5lc3MiOiIxIiwic3lzdGVtX3R5cGUiOiJhbmRyb2lkIiwibWluaV90b2tlbiI6Ik1NUVo0NlZTUk1NNVJYVFAiLCJpZCI6MjU0MjkzMjUsInV1aWQiOjI1NDI5MzI1fSwidG9rZW4iOnsicmVnUnQiOiJhbmRyb2lkIiwidGVuYW50S2V5IjoiWVBaUCIsInRlbmFudElkIjoyNTQyOTMyNSwicGFja2FnZU5hbWUiOiJpby5kY2xvdWQuSDU3NkU2Q0M3IiwidXNlcklkIjoyNTQyOTMyNSwidG9rZW4iOiJNTVFaNDZWU1JNTTVSWFRQIn19";
 const DEFAULT_SIGNATURE_SCRIPT: &str = r#"const CryptoJS = require("crypto-js");
 
 function stringifyObj(value) {
@@ -240,6 +239,7 @@ impl WorkspaceStore {
         seed_default_environments(&mut conn)?;
         seed_default_global_parameters(&mut conn)?;
         seed_default_signature_scripts(&mut conn)?;
+        scrub_legacy_seeded_token(&mut conn)?;
 
         let data = load_snapshot(&conn)?;
         Ok(Self {
@@ -319,8 +319,9 @@ impl WorkspaceStore {
     }
 
     pub fn replace_snapshot(&self, data: WorkspaceData) -> anyhow::Result<()> {
+        let mut guard = self.inner.write();
         persist_snapshot(&mut self.db.lock(), &data)?;
-        *self.inner.write() = data;
+        *guard = data;
         Ok(())
     }
 
@@ -911,14 +912,21 @@ impl WorkspaceStore {
     }
 
     pub fn rename_collection(&self, id: &str, name: String) -> anyhow::Result<()> {
-        let mut g = self.inner.write();
-        if let Some(index) = g.collections.iter().position(|c| c.id == id) {
-            let mut collection = g.collections[index].clone();
-            collection.name = name;
-            collection.updated_at = now_ms();
-            upsert_collection(&self.db.lock(), &collection)?;
-            g.collections[index] = collection;
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("集合名称不能为空");
         }
+        let mut g = self.inner.write();
+        let index = g
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .context("集合不存在")?;
+        let mut collection = g.collections[index].clone();
+        collection.name = name.to_string();
+        collection.updated_at = now_ms();
+        upsert_collection(&self.db.lock(), &collection)?;
+        g.collections[index] = collection;
         Ok(())
     }
 
@@ -1006,13 +1014,20 @@ impl WorkspaceStore {
     }
 
     pub fn rename_folder(&self, id: &str, name: String) -> anyhow::Result<()> {
-        let mut g = self.inner.write();
-        if let Some(index) = g.folders.iter().position(|f| f.id == id) {
-            let mut folder = g.folders[index].clone();
-            folder.name = name;
-            upsert_folder(&self.db.lock(), &folder)?;
-            g.folders[index] = folder;
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("文件夹名称不能为空");
         }
+        let mut g = self.inner.write();
+        let index = g
+            .folders
+            .iter()
+            .position(|f| f.id == id)
+            .context("文件夹不存在")?;
+        let mut folder = g.folders[index].clone();
+        folder.name = name.to_string();
+        upsert_folder(&self.db.lock(), &folder)?;
+        g.folders[index] = folder;
         Ok(())
     }
 
@@ -1814,15 +1829,16 @@ impl WorkspaceStore {
     }
 
     /// 插件同步的批量入口：在单个事务内替换快照。
-    #[allow(dead_code)]
+    /// 全程持有写锁，否则克隆-修改-回写之间插入的其他写入会被快照覆盖（丢失更新）。
     pub fn with_data_mut<F, R>(&self, f: F) -> anyhow::Result<R>
     where
         F: FnOnce(&mut WorkspaceData) -> R,
     {
-        let mut next = self.inner.read().clone();
+        let mut guard = self.inner.write();
+        let mut next = guard.clone();
         let result = f(&mut next);
         persist_snapshot(&mut self.db.lock(), &next)?;
-        *self.inner.write() = next;
+        *guard = next;
         Ok(result)
     }
 }
@@ -1885,6 +1901,28 @@ fn seed_default_global_parameters(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction()?;
     set_meta(&tx, "globals", &globals)?;
     set_meta(&tx, DEFAULT_GLOBAL_PARAMETERS_SEED_KEY, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 清除旧种子版本写入的真实 JWT：按前缀匹配清空并停用，保留用户自填的 token。
+fn scrub_legacy_seeded_token(conn: &mut Connection) -> anyhow::Result<()> {
+    let mut globals: Vec<EnvVar> = load_meta(conn, "globals")?.unwrap_or_default();
+    let mut changed = false;
+    for item in &mut globals {
+        if item.name.eq_ignore_ascii_case("token")
+            && item.value.starts_with(LEGACY_SEEDED_TOKEN_PREFIX)
+        {
+            item.value.clear();
+            item.enabled = false;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    set_meta(&tx, "globals", &globals)?;
     tx.commit()?;
     Ok(())
 }

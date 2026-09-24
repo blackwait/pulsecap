@@ -4414,3 +4414,200 @@ textarea:focus {
   object-fit: contain;
   border-radius: 6px;
 }
+
+/* 正文智能搜索：覆盖 CodeMirror 默认 Ctrl+F 面板 */
+.pc-smart-find-host {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.pc-smart-find {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 24;
+  display: flex;
+  max-width: calc(100% - 16px);
+  min-width: min(420px, calc(100% - 16px));
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px 7px;
+  border: 1px solid #d8c3a6;
+  border-radius: 12px;
+  background: rgba(255, 253, 248, 0.96);
+  box-shadow: 0 10px 28px rgba(42, 28, 12, 0.12);
+  backdrop-filter: blur(10px);
+}
+
+.pc-smart-find-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pc-smart-find-icon {
+  flex: none;
+  color: #8a7a66;
+}
+
+.pc-smart-find-input {
+  min-width: 140px;
+  flex: 1 1 180px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: #16120d;
+  font-size: 12px;
+  outline: none;
+}
+
+.pc-smart-find-input::placeholder {
+  color: #9a8b78;
+}
+
+.pc-smart-find-count,
+.pc-smart-find-chip,
+.pc-smart-find-scope,
+.pc-smart-find-icon-btn,
+.pc-smart-find-fab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #655848;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pc-smart-find-count {
+  min-width: 52px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-smart-find-chip {
+  gap: 3px;
+  padding: 0 6px;
+}
+
+.pc-smart-find-scope {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid #eadbc9;
+  background: #fffaf2;
+}
+
+.pc-smart-find-icon-btn {
+  width: 24px;
+  padding: 0;
+}
+
+.pc-smart-find-count:hover,
+.pc-smart-find-chip:hover,
+.pc-smart-find-icon-btn:hover,
+.pc-smart-find-fab:hover {
+  background: #f2e5d3;
+  color: #16120d;
+}
+
+.pc-smart-find-chip.is-on,
+.pc-smart-find-count:focus-visible,
+.pc-smart-find-chip:focus-visible,
+.pc-smart-find-icon-btn:focus-visible,
+.pc-smart-find-scope:focus-visible,
+.pc-smart-find-fab:focus-visible {
+  background: #ead09f;
+  border-color: #caa66d;
+  color: #16120d;
+  outline: none;
+}
+
+.cm-panels.cm-panels-top,
+.cm-panel.cm-search {
+  display: none !important;
+}
+
+.pc-smart-find-hint {
+  padding: 0 2px;
+  color: #8a7a66;
+  font-size: 10px;
+}
+
+.pc-smart-find-hits {
+  display: flex;
+  max-height: 220px;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+  padding-top: 2px;
+  border-top: 1px solid #eadbc9;
+}
+
+.pc-smart-find-hit {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1.1fr) minmax(0, 1.4fr);
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #16120d;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pc-smart-find-hit:hover,
+.pc-smart-find-hit.is-active {
+  background: #f2e5d3;
+}
+
+.pc-smart-find-hit-kind {
+  color: #8a7a66;
+  font-size: 10px;
+}
+
+.pc-smart-find-hit-path,
+.pc-smart-find-hit-preview {
+  overflow: hidden;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-smart-find-hit-path {
+  color: #0f766e;
+}
+
+.pc-smart-find-hit-preview {
+  color: #655848;
+}
+
+.pc-smart-find-fab {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 12;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #eadbc9;
+  background: rgba(255, 253, 248, 0.92);
+  box-shadow: 0 6px 16px rgba(42, 28, 12, 0.08);
+}
+
+.pc-code-box .pc-smart-find-host,
+.pc-response-body-viewport .pc-smart-find-host {
+  height: 100%;
+}

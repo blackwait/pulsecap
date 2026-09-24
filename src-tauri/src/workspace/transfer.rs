@@ -2394,7 +2394,7 @@ pub fn export_postman(collection: &Collection, folders: &[FolderItem], apis: &[A
         },
         "variable": collection.variables.iter().map(|(key, value)| json!({ "key": key, "value": value })).collect::<Vec<_>>(),
         "auth": collection.auth.as_ref().and_then(postman_auth_export),
-        "item": postman_export_level(&collection.id, None, folders, apis)
+        "item": postman_export_level(&collection.id, None, folders, apis, 0)
     })
 }
 
@@ -2403,7 +2403,12 @@ fn postman_export_level(
     parent_id: Option<&str>,
     folders: &[FolderItem],
     apis: &[ApiItem],
+    depth: usize,
 ) -> Vec<Value> {
+    // 损坏的备份数据可能出现 parent_id 自引用/成环，深度截断避免无限递归
+    if depth > MAX_IMPORT_DEPTH {
+        return Vec::new();
+    }
     let mut nodes: Vec<(i32, Value)> = folders
         .iter()
         .filter(|folder| {
@@ -2415,7 +2420,7 @@ fn postman_export_level(
                 json!({
                     "name": folder.name,
                     "description": folder.description,
-                    "item": postman_export_level(collection_id, Some(&folder.id), folders, apis)
+                    "item": postman_export_level(collection_id, Some(&folder.id), folders, apis, depth + 1)
                 }),
             )
         })

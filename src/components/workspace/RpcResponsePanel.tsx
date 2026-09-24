@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { AlertCircle, Braces, CheckCircle2, Loader2, Paperclip } from "lucide-react";
 import type { ApiSchema, FieldDoc, RpcResponseResult } from "../../workspaceTypes";
+import { SearchableTextarea } from "../search/SearchableTextarea";
 import { CodeTextEditor } from "./CodeTextEditor";
 
 type RpcResponseTab = "body" | "schema" | "attachments";
@@ -33,7 +34,7 @@ export function RpcResponsePanel(props: {
       <ResponseTab active={tab === "schema"} onClick={() => setTab("schema")} icon={<Braces size={12} />} label={`响应结构 ${responseFields.length}`} />
       <ResponseTab active={tab === "attachments"} onClick={() => setTab("attachments")} icon={<Paperclip size={12} />} label={`Attachments ${Object.keys(response.attachments).length}`} />
     </div>
-    <div className={`min-h-0 flex-1 ${tab === "body" && returnValue.isJson ? "overflow-hidden" : "overflow-auto"}`}>
+    <div className={`min-h-0 flex-1 ${tab === "body" ? "overflow-hidden" : "overflow-auto"}`}>
       {tab === "body" ? (
         returnValue.isJson ? (
           <CodeTextEditor
@@ -45,7 +46,11 @@ export function RpcResponsePanel(props: {
             lineNumbers={false}
           />
         ) : (
-          <pre className={`whitespace-pre-wrap break-words p-4 font-mono text-[12px] leading-relaxed ${response.success ? "text-ink-secondary" : "text-rose-600"}`}>{returnValue.text}</pre>
+          <SearchableTextarea
+            className={`pc-code-pre pc-code-textarea whitespace-pre-wrap break-words p-4 font-mono text-[12px] leading-relaxed ${response.success ? "text-ink-secondary" : "text-rose-600"}`}
+            ariaLabel="RPC 返回数据"
+            value={returnValue.text}
+          />
         )
       ) : null}
       {tab === "schema" ? <ResponseSchema fields={responseFields} /> : null}

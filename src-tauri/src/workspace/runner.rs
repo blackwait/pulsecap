@@ -259,6 +259,16 @@ pub fn select_apis(
 }
 
 fn append_folder_apis(tree: &WorkspaceTree, folder_id: &str, selected: &mut Vec<ApiSummary>) {
+    let mut visited = std::collections::HashSet::from([folder_id.to_string()]);
+    append_folder_apis_inner(tree, folder_id, selected, &mut visited);
+}
+
+fn append_folder_apis_inner(
+    tree: &WorkspaceTree,
+    folder_id: &str,
+    selected: &mut Vec<ApiSummary>,
+    visited: &mut std::collections::HashSet<String>,
+) {
     let mut children: Vec<_> = tree
         .folders
         .iter()
@@ -266,7 +276,9 @@ fn append_folder_apis(tree: &WorkspaceTree, folder_id: &str, selected: &mut Vec<
         .collect();
     children.sort_by_key(|folder| (folder.sort, folder.name.clone()));
     for child in children {
-        append_folder_apis(tree, &child.id, selected);
+        if visited.insert(child.id.clone()) {
+            append_folder_apis_inner(tree, &child.id, selected, visited);
+        }
     }
     let collection_id = tree
         .folders

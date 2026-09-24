@@ -171,11 +171,19 @@ fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow
     let jar = Jar::default();
     for cookie in cookies.iter().filter(|cookie| cookie.enabled) {
         let scheme = if cookie.secure { "https" } else { "http" };
-        let url = url::Url::parse(&format!(
+        // 单条 Cookie 非法（domain/path 拼不出合法 URL）时跳过即可，
+        // 不能让整个应用启动失败（AppState::new 依赖本函数）。
+        let url = match url::Url::parse(&format!(
             "{scheme}://{}{}",
             cookie.domain.trim_start_matches('.'),
             cookie.path
-        ))?;
+        )) {
+            Ok(url) => url,
+            Err(error) => {
+                tracing::warn!("跳过非法 Cookie {}：{error}", cookie.name);
+                continue;
+            }
+        };
         let mut text = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
         if !cookie.host_only {
             text.push_str(&format!("; Domain={}", cookie.domain));

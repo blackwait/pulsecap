@@ -9,6 +9,64 @@
   </head>
   <body class="bg-surface-0 text-ink-primary antialiased">
     <div id="root"></div>
+    <script>
+      // 启动看门狗：JS bundle 加载失败或 React 未挂载时，给出可操作的兜底界面，
+      // 避免 Tauri WebView 渲染异常后出现永久白屏。
+      (function () {
+        var bootError = null;
+        window.addEventListener(
+          "error",
+          function (e) {
+            var t = e.target;
+            if (t && t !== window && (t.src || t.href)) {
+              bootError = "资源加载失败: " + (t.src || t.href);
+            } else {
+              bootError =
+                (e.error && (e.error.stack || e.error.message)) || e.message || String(e);
+            }
+          },
+          true,
+        );
+        window.addEventListener("unhandledrejection", function (e) {
+          bootError =
+            (e.reason && (e.reason.stack || e.reason.message)) || String(e.reason);
+        });
+        window.setTimeout(function () {
+          var root = document.getElementById("root");
+          if (!root || root.childElementCount > 0) return;
+          var box = document.createElement("div");
+          box.style.cssText =
+            "position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;" +
+            "align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;" +
+            "background:#f7f3ea;color:#3b3325;font:14px/1.6 -apple-system,'PingFang SC',sans-serif";
+          var title = document.createElement("div");
+          title.style.cssText = "font-size:18px;font-weight:600";
+          title.textContent = "PulseCap 未能正常启动";
+          var tip = document.createElement("div");
+          tip.style.cssText = "font-size:13px;opacity:.75";
+          tip.textContent = "界面脚本未执行或资源加载失败，请点击「重新加载」；若反复出现请重启应用。";
+          var detail = document.createElement("pre");
+          detail.style.cssText =
+            "max-width:720px;max-height:200px;overflow:auto;margin:0;padding:12px;font-size:11px;" +
+            "line-height:1.5;text-align:left;white-space:pre-wrap;word-break:break-all;" +
+            "background:rgba(0,0,0,.06);border-radius:8px";
+          detail.textContent = bootError ? String(bootError).slice(0, 2000) : "未捕获到具体错误信息";
+          var btn = document.createElement("button");
+          btn.style.cssText =
+            "padding:8px 20px;font-size:13px;font-weight:600;color:#fff;background:#b4552d;" +
+            "border:none;border-radius:8px;cursor:pointer";
+          btn.textContent = "重新加载";
+          btn.onclick = function () {
+            window.location.reload();
+          };
+          box.appendChild(title);
+          box.appendChild(tip);
+          box.appendChild(detail);
+          box.appendChild(btn);
+          document.body.appendChild(box);
+        }, 10000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
