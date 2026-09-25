@@ -201,14 +201,7 @@ fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow
                 continue;
             }
         };
-        // 剔除 ; \r \n，避免字段值拼出畸形/注入的 Cookie 串
-        let sanitize = |s: &str| s.replace([';', '\r', '\n'], "");
-        let mut text = format!(
-            "{}={}; Path={}",
-            sanitize(&cookie.name),
-            sanitize(&cookie.value),
-            sanitize(&cookie.path)
-        );
+        let mut text = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
         if !cookie.host_only {
             text.push_str(&format!("; Domain={}", sanitize(&cookie.domain)));
         }

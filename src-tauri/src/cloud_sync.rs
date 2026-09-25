@@ -110,13 +110,13 @@ struct ApiResponse {
     data: Option<serde_json::Value>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_get_settings(state: State<Arc<AppState>>) -> CloudSyncSettings {
     let config = load_config(&config_path(&state)).unwrap_or_default();
     CloudSyncSettings::from(&config)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_save_settings(
     state: State<Arc<AppState>>,
     server_url: String,
@@ -149,7 +149,7 @@ pub async fn cloud_login(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_logout(state: State<Arc<AppState>>) -> Result<CloudSyncSettings, String> {
     let path = config_path(&state);
     let mut config = load_config(&path).unwrap_or_default();
@@ -502,6 +502,13 @@ fn load_config(path: &Path) -> Result<CloudSyncConfig> {
 
 fn save_config(path: &Path, config: &CloudSyncConfig) -> Result<()> {
     std::fs::write(path, serde_json::to_vec_pretty(config)?).context("无法保存云同步配置")?;
+    // 文件包含登录 token，与 token-redis.json / deepseek-api-key 保持一致收紧权限
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .context("无法收紧云同步配置权限")?;
+    }
     Ok(())
 }
 

@@ -5,6 +5,7 @@ import {
   indexJson,
   type FindMatch,
   type FindOptions,
+  type FindResult,
   type FindScope,
 } from "../../lib/smartFind";
 
@@ -75,9 +76,11 @@ export function useSmartFind(args: { text: string; json: boolean; readOnly?: boo
     );
   }, [caseSensitive, regex, wholeWord, scope]);
 
+  // JSON 索引与匹配扫描都只在搜索条打开时执行，
+  // 避免大响应体在每次渲染时被全量解析
   const sourceIndex = useMemo(
-    () => (args.json ? indexJson(args.text) : null),
-    [args.json, args.text],
+    () => (open && args.json ? indexJson(args.text) : null),
+    [open, args.json, args.text],
   );
   const jsonReady = !!sourceIndex?.ok;
   const canFilter = !!args.readOnly && jsonReady && !!query.trim();
@@ -93,9 +96,12 @@ export function useSmartFind(args: { text: string; json: boolean; readOnly?: boo
     return sourceIndex;
   }, [filteredText, jsonReady, sourceIndex]);
 
-  const result = useMemo(
-    () => findMatches(displayText, options, displayIndex),
-    [displayIndex, displayText, options],
+  const result = useMemo<FindResult>(
+    () =>
+      open
+        ? findMatches(displayText, options, displayIndex)
+        : { matches: [], error: null, truncated: false },
+    [open, displayIndex, displayText, options],
   );
 
   useEffect(() => {

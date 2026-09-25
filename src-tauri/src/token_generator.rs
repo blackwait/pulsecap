@@ -133,13 +133,13 @@ pub struct TokenRedisConfigInput {
     pub db: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn token_get_redis_settings(state: State<Arc<AppState>>) -> TokenRedisSettings {
     to_settings(load_config(&state.app_dir))
 }
 
 /// 保存 Redis 配置（不测连）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn token_save_redis_config(
     state: State<Arc<AppState>>,
     config: TokenRedisConfigInput,

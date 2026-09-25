@@ -288,6 +288,8 @@ async fn exchange_token(
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
+        // 不继承进程环境变量中的代理，避免开着系统代理时自我回环或走失效代理
+        .no_proxy()
         .build()?;
     let mut request = client
         .post(endpoint)
@@ -563,7 +565,8 @@ fn unix_time_secs() -> u64 {
 
 #[cfg(target_os = "macos")]
 fn open_browser(url: &str) -> anyhow::Result<()> {
-    Command::new("open").arg(url).spawn()?.wait()?;
+    // 只负责拉起浏览器，wait() 会阻塞 tokio worker，与 windows/linux 分支行为保持一致
+    Command::new("open").arg(url).spawn()?;
     Ok(())
 }
 

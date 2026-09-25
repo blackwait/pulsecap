@@ -242,20 +242,20 @@ function lastPathKey(path: string): string | undefined {
 
 function annotateWithJsonPath(matches: FindMatch[], spans: JsonSpan[]) {
   if (!spans.length) return;
+  // spans 与 matches 都按文档位置升序且互不重叠，双指针推进即可，
+  // 避免对每个 match 全量扫描 spans 的 O(matches × spans) 复杂度
+  let spanIndex = 0;
   for (const match of matches) {
-    let covering: JsonSpan | undefined;
-    let nearest: JsonSpan | undefined;
-    for (const span of spans) {
-      if (span.from <= match.from && match.to <= span.to) {
-        if (!covering || span.to - span.from < covering.to - covering.from) covering = span;
-      }
-      if (span.from <= match.from) nearest = span;
+    while (spanIndex + 1 < spans.length && spans[spanIndex + 1].from <= match.from) {
+      spanIndex += 1;
     }
-    const hit = covering ?? nearest;
-    if (!hit) continue;
-    if (!match.path) match.path = hit.path;
-    if (match.kind === "text") match.kind = hit.kind;
-    if (covering) match.preview = clipPreview(hit.text);
+    const hit = spans[spanIndex];
+    if (hit.from > match.from) continue;
+    const covering = match.to <= hit.to ? hit : undefined;
+    const target = covering ?? hit;
+    if (!match.path) match.path = target.path;
+    if (match.kind === "text") match.kind = target.kind;
+    if (covering) match.preview = clipPreview(covering.text);
   }
 }
 

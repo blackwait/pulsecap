@@ -81,6 +81,11 @@ export function ResponsePanel(props: {
             </span>
             <span className="tabular-nums">{(r.timings.total_ms / 1000).toFixed(2)}s</span>
             <span className="tabular-nums">{formatSize(r.body_size)}</span>
+            {r.body_truncated && (
+              <span className="rounded-[9px] bg-amber-50 px-2 py-0.5 text-amber-600" title="响应体超过截断阈值，仅保留前部分">
+                已截断
+              </span>
+            )}
           </div>
         }
       />
@@ -528,28 +533,6 @@ function BodyView(props: { response: ResponseResult }) {
           }}
         />
       </div>
-    </div>
-  );
-}
-
-
-function JsonVisualize(props: { text: string }) {
-  let value: unknown;
-  try {
-    value = JSON.parse(props.text);
-  } catch {
-    return <div className="pc-empty h-full">响应不是有效 JSON</div>;
-  }
-  return <div className="p-3 font-mono text-[11px]"><JsonNode name="$" value={value} depth={0} /></div>;
-}
-
-function JsonNode(props: { name: string; value: unknown; depth: number }) {
-  const complex = typeof props.value === "object" && props.value !== null;
-  return (
-    <div style={{ paddingLeft: props.depth * 14 }} className="border-b border-line-soft/50 py-1">
-      <span className="text-[#0f766e]">{props.name}</span>
-      {!complex ? <span className="ml-2 text-[#344054]">{JSON.stringify(props.value)}</span> : <span className="ml-2 text-[#98a2b3]">{Array.isArray(props.value) ? `[${props.value.length}]` : `{${Object.keys(props.value as object).length}}`}</span>}
-      {complex ? Object.entries(props.value as Record<string, unknown>).map(([name, value]) => <JsonNode key={name} name={name} value={value} depth={props.depth + 1} />) : null}
     </div>
   );
 }

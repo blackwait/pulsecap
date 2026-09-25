@@ -331,6 +331,9 @@ pub struct ResponseResult {
     pub sent_url: String,
     pub sent_headers: Vec<HeaderPair>,
     pub sent_body_preview: Option<String>,
+    /// 响应体超过保存上限被截断；body_size 仍是实际接收的字节数。
+    #[serde(default)]
+    pub body_truncated: bool,
     #[serde(default)]
     pub tests: Vec<ScriptTestResult>,
     #[serde(default)]
@@ -1067,11 +1070,7 @@ async fn execute_ntlm_bound_inner(
                 )
                 .map_err(|error| anyhow::anyhow!("NTLM challenge 处理失败: {error}"))?;
             store_response_cookies(&jar, first.headers(), &url);
-            first
-                .into_body()
-                .collect()
-                .await
-                .map_err(|error| anyhow::anyhow!("读取 NTLM challenge 响应失败: {error}"))?;
+            collect_body_capped(first.into_body()).await?;
             if auto_cookie {
                 headers.remove(reqwest::header::COOKIE);
                 if let Some(value) = jar.cookies(&url) {
@@ -1099,12 +1098,7 @@ async fn execute_ntlm_bound_inner(
         let response_headers = response.headers().clone();
         store_response_cookies(&jar, &response_headers, &url);
         let cookies = parse_set_cookie(&response_headers);
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?
-            .to_bytes();
+        let (bytes, received) = collect_body_capped(response.into_body()).await?;
         let total = started.elapsed();
         let res_headers = collect_headers(&response_headers);
         let (body_text, body_b64) = prepare_captured_body(&res_headers, &bytes);
@@ -1119,7 +1113,7 @@ async fn execute_ntlm_bound_inner(
             cookies,
             body_text,
             body_b64,
-            body_size: bytes.len() as u64,
+            body_size: received,
             timings: ResponseTimings {
                 ttfb_ms: ttfb.as_secs_f64() * 1000.0,
                 download_ms: total.saturating_sub(ttfb).as_secs_f64() * 1000.0,
@@ -1130,6 +1124,7 @@ async fn execute_ntlm_bound_inner(
             sent_url: url.to_string(),
             sent_headers,
             sent_body_preview: body_preview,
+            body_truncated: received > bytes.len() as u64,
             tests: Vec::new(),
             script_logs: Vec::new(),
             script_error: None,
@@ -1181,6 +1176,49 @@ fn parse_set_cookie(headers: &HeaderMap) -> Vec<CookieItem> {
         out.push(item);
     }
     out
+}
+
+/// 工作台响应体收集上限：防止超大响应（如下载几 GB 文件）把进程内存打爆。
+/// 超过部分只计数不落内存，body_size 记录实际接收的字节数。
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+/// 收集 NTLM 通道（hyper 原生连接）的响应体。
+/// 返回 (截断后保存的字节, 实际接收总字节数)。
+async fn collect_body_capped(mut body: hyper::body::Incoming) -> anyhow::Result<(Bytes, u64)> {
+    let mut collected = Vec::new();
+    let mut total = 0_u64;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        total += data.len() as u64;
+        let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(collected.len());
+        if remaining > 0 {
+            collected.extend_from_slice(&data[..data.len().min(remaining)]);
+        }
+    }
+    Ok((Bytes::from(collected), total))
+}
+
+/// 收集 reqwest 通道的响应体，语义与 `collect_body_capped` 相同。
+async fn collect_reqwest_body_capped(
+    response: &mut reqwest::Response,
+) -> anyhow::Result<(Bytes, u64)> {
+    let mut collected = Vec::new();
+    let mut total = 0_u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?
+    {
+        total += chunk.len() as u64;
+        let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(collected.len());
+        if remaining > 0 {
+            collected.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        }
+    }
+    Ok((Bytes::from(collected), total))
 }
 
 fn collect_headers(headers: &HeaderMap) -> Vec<HeaderPair> {
@@ -1747,10 +1785,7 @@ pub async fn execute(
     let remote_ip = response.remote_addr().map(|a| a.to_string());
     let final_url = response.url().to_string();
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| anyhow::anyhow!("读取响应体失败: {e}"))?;
+    let (bytes, received) = collect_reqwest_body_capped(&mut response).await?;
     let total = started.elapsed();
 
     // 先取出来，避免 MutexGuard 的临时借用活到函数尾表达式之后
@@ -1768,7 +1803,7 @@ pub async fn execute(
         cookies,
         body_text,
         body_b64,
-        body_size: bytes.len() as u64,
+        body_size: received,
         timings: ResponseTimings {
             ttfb_ms: ttfb.as_secs_f64() * 1000.0,
             download_ms: (total.saturating_sub(ttfb)).as_secs_f64() * 1000.0,
@@ -1779,6 +1814,7 @@ pub async fn execute(
         sent_url,
         sent_headers,
         sent_body_preview: body_preview,
+        body_truncated: received > bytes.len() as u64,
         tests: Vec::new(),
         script_logs: Vec::new(),
         script_error: None,

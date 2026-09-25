@@ -35,7 +35,7 @@ pub struct DeepSeekMockResult {
     pub body: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn deepseek_get_settings(state: State<Arc<AppState>>) -> DeepSeekSettings {
     DeepSeekSettings {
         configured: read_api_key(&key_path(&state)).is_ok(),
@@ -43,7 +43,7 @@ pub fn deepseek_get_settings(state: State<Arc<AppState>>) -> DeepSeekSettings {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn deepseek_save_api_key(
     state: State<Arc<AppState>>,
     api_key: String,
@@ -124,6 +124,8 @@ pub async fn deepseek_generate_json_mock(
     });
     let response = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
+        // 不继承进程环境变量中的代理，避免开着系统代理时自我回环或走失效代理
+        .no_proxy()
         .build()
         .map_err(|error| error.to_string())?
         .post(DEEPSEEK_API_URL)

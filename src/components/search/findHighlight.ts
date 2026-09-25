@@ -23,9 +23,11 @@ export const findHighlightField = StateField.define<DecorationSet>({
       const incoming = effect.value
         .filter((item) => item.to > item.from)
         .sort((a, b) => a.from - b.from || Number(b.active) - Number(a.active) || a.to - b.to);
+      // 输入已按 from 升序，只与最后一个保留项比较即可判重叠，避免 O(n²) 全量扫描
       const unique: FindHighlight[] = [];
       for (const item of incoming) {
-        if (unique.some((seen) => item.from < seen.to && item.to > seen.from)) continue;
+        const last = unique[unique.length - 1];
+        if (last && item.from < last.to) continue;
         unique.push(item);
       }
       const marks = unique.map((item) => (item.active ? activeMark : matchMark).range(item.from, item.to));

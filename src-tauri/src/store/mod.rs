@@ -659,11 +659,11 @@ impl SessionStore {
     }
 
     pub fn set_request_body(&self, id: &str, body: bytes::Bytes) -> Option<SessionSummary> {
-        // 解压/编码是重操作，先取读锁拿到 req_headers，在写锁外完成计算
-        let (limit, req_headers) = {
+        // 解压与抓包编码可能处理数 MB 数据，先在读锁外完成，避免长时间占写锁阻塞其他会话
+        let (req_headers, limit) = {
             let g = self.inner.read();
             let rec = g.map.get(id)?;
-            (g.body_limit, rec.detail.req_headers.clone())
+            (rec.detail.req_headers.clone(), g.body_limit)
         };
         let decoded = decode_content_encoding(&req_headers, &body);
         let truncated = decoded.len() > limit;
@@ -672,14 +672,12 @@ impl SessionStore {
         } else {
             &decoded
         };
-        let (text, b64) = capture_body(&req_headers, slice);
-
+        let captured = capture_body(&req_headers, slice);
         let mut g = self.inner.write();
         let rec = g.map.get_mut(id)?;
         rec.detail.req_body_truncated = truncated;
         rec.detail.req_size = body.len() as u64;
-        rec.detail.req_body_text = text;
-        rec.detail.req_body_b64 = b64;
+        (rec.detail.req_body_text, rec.detail.req_body_b64) = captured;
         Some(rec.detail.summary())
     }
 
@@ -691,7 +689,7 @@ impl SessionStore {
         body: bytes::Bytes,
         total_ms: f64,
     ) -> Option<SessionSummary> {
-        // 解压 + 类型识别 + base64 全部在写锁外完成，避免高并发下阻塞 list()/get()
+        // 解压与抓包编码可能处理数 MB 数据，先在写锁外完成
         let limit = self.inner.read().body_limit;
         let decoded = decode_content_encoding(&res_headers, &body);
         let truncated = decoded.len() > limit;
@@ -702,8 +700,7 @@ impl SessionStore {
         };
         let res_content_type = content_type(&res_headers);
         let res_body_kind = classify_response_body(&res_headers, slice);
-        let (res_body_text, res_body_b64) = capture_body(&res_headers, slice);
-
+        let captured = capture_body(&res_headers, slice);
         let mut g = self.inner.write();
         let rec = g.map.get_mut(id)?;
         rec.detail.status = Some(status);
@@ -715,8 +712,7 @@ impl SessionStore {
         rec.detail.timings.ttfb_ms = Some(total_ms);
         rec.detail.res_headers = res_headers;
         rec.detail.res_body_truncated = truncated;
-        rec.detail.res_body_text = res_body_text;
-        rec.detail.res_body_b64 = res_body_b64;
+        (rec.detail.res_body_text, rec.detail.res_body_b64) = captured;
         Some(rec.detail.summary())
     }
 

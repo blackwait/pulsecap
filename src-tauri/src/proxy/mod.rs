@@ -15,14 +15,14 @@ use hyper_util::rt::TokioIo;
 use rustls::ServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::sync::watch;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use uuid::Uuid;
 
 type BoxBody = http_body_util::Full<Bytes>;
@@ -776,6 +776,21 @@ async fn handle_http(
     }
 }
 
+/// 上游 HTTPS 连接器：根证书与 ClientConfig 全局只构建一次，
+/// 避免每个请求重复拷贝 webpki 根并重建配置。
+fn upstream_tls_connector() -> &'static TlsConnector {
+    static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut client_config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        TlsConnector::from(Arc::new(client_config))
+    })
+}
+
 async fn forward_request(
     method: Method,
     uri: Uri,
@@ -801,17 +816,10 @@ async fn forward_request(
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
 
     if https {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut client_config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
         // SNI should use logical host
         let server_name = rustls_pki_types::ServerName::try_from(logical_host.clone())
             .map_err(|e| anyhow!("sni: {e}"))?;
-        let tls = connector.connect(server_name, stream).await?;
+        let tls = upstream_tls_connector().connect(server_name, stream).await?;
         let io = TokioIo::new(tls);
         let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
         tokio::spawn(async move {
@@ -887,11 +895,8 @@ fn header_pairs(map: &HeaderMap) -> Vec<HeaderPair> {
     map.iter()
         .map(|(k, v)| HeaderPair {
             name: k.to_string(),
-            // 非 UTF-8 header 值做 lossy 兜底，避免抓包记录里整段值被清空
-            value: v
-                .to_str()
-                .map(str::to_string)
-                .unwrap_or_else(|_| String::from_utf8_lossy(v.as_bytes()).to_string()),
+            // 非 UTF-8 头值（如 latin-1 cookie）用有损转换保留内容而不是丢成空串
+            value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
             ..Default::default()
         })
         .collect()

@@ -493,8 +493,9 @@ impl SystemProxyController {
                 if looks_like_pulsecap(&c) {
                     let _ = run_networksetup(&["-setwebproxystate", &c.service, "off"]);
                     let _ = run_networksetup(&["-setsecurewebproxystate", &c.service, "off"]);
-                    // 无快照但残留是我们的：环境变量也一并清掉
-                    restore_proxy_env(&[]);
+                    // 无快照时只清理指向本代理的环境变量，
+                    // 避免误删用户为其他代理工具设置的变量
+                    clear_env_proxy_to(&c.web_server, c.web_port.parse().unwrap_or(0));
                 }
             }
             self.clear_marker();
@@ -1057,6 +1058,45 @@ fn apply_env_proxy(host: &str, port: u16) {
     }
     env_set("NO_PROXY", &no_proxy);
     env_set("no_proxy", &no_proxy);
+}
+
+/// 仅清理指向指定 host:port 的代理环境变量。
+/// 用于无备份快照时清理我们自己的残留，不会动用户为其他代理工具设置的变量。
+#[cfg(target_os = "macos")]
+fn clear_env_proxy_to(host: &str, port: u16) {
+    if port == 0 {
+        return;
+    }
+    for key in PROXY_ENV_KEYS {
+        let Some(value) = env_get(key) else {
+            continue;
+        };
+        if env_value_points_to(&value, host, port) {
+            env_unset(key);
+        }
+    }
+}
+
+/// 判断代理环境变量值是否指向指定的 host:port，
+/// 兼容 "http://h:p"、"h:p"、"socks5://h:p" 等写法。
+#[cfg(target_os = "macos")]
+fn env_value_points_to(value: &str, host: &str, port: u16) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let normalized = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("http://{value}")
+    };
+    let Ok(url) = url::Url::parse(&normalized) else {
+        return false;
+    };
+    url.host_str()
+        .map(|h| h.eq_ignore_ascii_case(host))
+        .unwrap_or(false)
+        && url.port_or_known_default() == Some(port)
 }
 
 /// 按开启前的备份还原代理环境变量；备份里没有的 key 直接 unset。

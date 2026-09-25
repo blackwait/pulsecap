@@ -190,8 +190,10 @@ export function CollectionTree(props: {
       const next = new Set(current);
       let collectionId: string | undefined;
       const expandFolder = (folderId: string | null | undefined) => {
+        const visited = new Set<string>();
         let folder = props.tree.folders.find((item) => item.id === folderId);
-        while (folder) {
+        while (folder && !visited.has(folder.id)) {
+          visited.add(folder.id);
           next.delete(folder.id);
           collectionId = folder.collection_id;
           folder = folder.parent_id ? props.tree.folders.find((item) => item.id === folder?.parent_id) : undefined;
@@ -326,8 +328,10 @@ export function CollectionTree(props: {
       for (const api of props.tree.apis) {
         if (!matched.has(api.id)) continue;
         expand(api.collection_id);
+        const visited = new Set<string>();
         let folderId: string | null | undefined = api.folder_id;
-        while (folderId) {
+        while (folderId && !visited.has(folderId)) {
+          visited.add(folderId);
           expand(folderId);
           folderId = treeIndex.folderById.get(folderId)?.parent_id;
         }

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -102,9 +102,14 @@ export const CodeTextEditor = forwardRef<
   const viewRef = useRef<EditorView | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [viewTick, setViewTick] = useState(0);
+  // looksLikeJson 会全量 JSON.parse，缓存结果避免每次渲染重复解析大文本
+  const jsonLike = useMemo(
+    () => props.language === "json" || looksLikeJson(props.value),
+    [props.language, props.value],
+  );
   const find = useSmartFind({
     text: props.value,
-    json: props.language === "json" || looksLikeJson(props.value),
+    json: jsonLike,
     readOnly: !!props.readOnly,
   });
 

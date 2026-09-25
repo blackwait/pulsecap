@@ -2,8 +2,8 @@
 //! 
 //! 这个模块提供 TUN 设备与现有代理服务器的深度整合
 //! 
-//! 使用方式:
-//! ```rust
+//! 使用方式（示意，尚未接入）:
+//! ```text
 //! let (tx, rx) = mpsc::channel(100);
 //! let mut engine = FullMitmEngine::new(tun_device, tx, proxy_port);
 //! engine.run().await?;
