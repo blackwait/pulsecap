@@ -3,6 +3,7 @@ mod cloud_sync;
 mod commands;
 mod deepseek;
 mod har;
+mod mitm_engine;
 mod pcas_server;
 mod process_utils;
 mod proxy;
@@ -11,6 +12,8 @@ mod state;
 mod store;
 mod sys_proxy;
 mod token_generator;
+pub mod tunnel;
+pub use tunnel::{run_tunnel_mitm, TunnelMode};
 mod workspace;
 mod workspace_commands;
 

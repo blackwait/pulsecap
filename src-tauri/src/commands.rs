@@ -197,12 +197,74 @@ pub fn get_settings(state: State<Arc<AppState>>) -> AppSettings {
 
 #[tauri::command]
 pub fn set_settings(
+    app: AppHandle,
     state: State<Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    *state.settings.lock() = settings.clone();
+    // 运行中修改监听地址/端口，监听器仍在旧地址上；
+    // 若此时开启系统代理会指向死端口导致整机断网，因此自动热重启监听器。
+    let old = std::mem::replace(&mut *state.settings.lock(), settings.clone());
     state.save_settings().map_err(|e| e.to_string())?;
+    let need_restart = state.is_running()
+        && (old.port != settings.port || old.listen_addr != settings.listen_addr);
+    if need_restart {
+        let state_arc = state.inner().clone();
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = restart_proxy_listener(state_arc, app2.clone()).await {
+                let _ = app2.emit("proxy://error", format!("监听地址切换失败: {error}"));
+            }
+        });
+    }
     Ok(settings)
+}
+
+/// 后台重启代理监听器；若系统代理处于开启态，把它重指到新端口。
+async fn restart_proxy_listener(state: Arc<AppState>, app: AppHandle) -> Result<(), String> {
+    // 锁守卫必须先落到具名绑定再 await，parking_lot 的 MutexGuard 非 Send
+    let shutdown = state.shutdown_tx.lock().take();
+    if let Some(tx) = shutdown {
+        let _ = tx.send(true);
+    }
+    let old_handle = state.proxy_handle.lock().take();
+    if let Some(handle) = old_handle {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        handle.abort();
+    }
+
+    let (tx, rx) = watch::channel(false);
+    let (startup_tx, startup_rx) = oneshot::channel();
+    let state2 = state.clone();
+    let app2 = app.clone();
+    let handle = tokio::spawn(async move {
+        let result =
+            proxy::start_proxy_server(state2.clone(), app2.clone(), rx, startup_tx).await;
+        if let Err(e) = result {
+            let _ = app2.emit("proxy://error", format!("proxy stopped: {e:#}"));
+        }
+        state2.running.store(false, Ordering::SeqCst);
+        let _ = app2.emit("proxy://status", state2.status());
+    });
+    *state.shutdown_tx.lock() = Some(tx);
+    *state.proxy_handle.lock() = Some(handle);
+
+    match tokio::time::timeout(std::time::Duration::from_secs(3), startup_rx).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(message))) => return Err(message),
+        _ => return Err("代理重启超时".into()),
+    }
+
+    // 系统代理若仍指向旧端口，重新写到新端口，保证抓包不中断
+    if state.sys_proxy.lock().is_enabled() {
+        let port = state.settings.lock().port;
+        state
+            .sys_proxy
+            .lock()
+            .enable("127.0.0.1", port)
+            .map_err(|e| format!("系统代理重定向到新端口失败: {e:#}"))?;
+    }
+    let _ = app.emit("proxy://status", state.status());
+    Ok(())
 }
 
 #[tauri::command]
@@ -353,7 +415,12 @@ pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, S
         .store
         .get(&id)
         .ok_or_else(|| "session not found".to_string())?;
-    let mut cmd = format!("curl -X {} '{}'", detail.method, detail.url);
+    // URL 同样要转义单引号，否则含 ' 的 URL 会生成语法损坏的 cURL
+    let mut cmd = format!(
+        "curl -X {} '{}'",
+        detail.method,
+        detail.url.replace('\'', "'\\''")
+    );
     for h in &detail.req_headers {
         let name = h.name.to_ascii_lowercase();
         if name == "content-length" || name == "host" {

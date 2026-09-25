@@ -445,6 +445,9 @@ fn restore_local_workspace_fields(local: &WorkspaceData, incoming: &mut Workspac
 
 fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
+        // 云同步是 PulseCap 自身基础设施，不继承系统代理/代理环境变量，
+        // 否则开着系统代理时请求会回到自己的抓包端口形成自我回环。
+        .no_proxy()
         .timeout(Duration::from_secs(15))
         .user_agent("PulseCap/0.2 CloudSync")
         .build()?)

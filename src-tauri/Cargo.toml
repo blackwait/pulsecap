@@ -80,6 +80,8 @@ protox = "0.7"
 regex = "1"
 redis = { version = "0.27", features = ["tokio-comp"] }
 libc = "0.2"
+tun2 = { version = "3.0", features = ["tokio"] }
+ipnet = "2.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [

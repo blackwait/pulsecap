@@ -18,7 +18,7 @@ pub fn export_har(store: &SessionStore, ids: Option<Vec<String>>) -> Value {
             "version": "1.2",
             "creator": {
                 "name": "PulseCap",
-                "version": "0.2.0"
+                "version": "0.2.1"
             },
             "pages": [],
             "entries": entries
@@ -29,6 +29,13 @@ pub fn export_har(store: &SessionStore, ids: Option<Vec<String>>) -> Value {
 fn session_to_entry(s: &SessionDetail) -> Value {
     let started = ms_to_iso(s.started_at);
     let time = s.timings.total_ms.unwrap_or(0.0);
+    // hyper Debug 格式是 HTTP/2.0 / HTTP/3.0，HAR 规范要 HTTP/2 / HTTP/3
+    let http_version = match s.http_version.as_deref() {
+        Some("HTTP/2.0") => "HTTP/2",
+        Some("HTTP/3.0") => "HTTP/3",
+        Some(other) if !other.is_empty() => other,
+        _ => "HTTP/1.1",
+    };
     let req_headers: Vec<Value> = s
         .req_headers
         .iter()
@@ -57,7 +64,7 @@ fn session_to_entry(s: &SessionDetail) -> Value {
         "request": {
             "method": s.method,
             "url": s.url,
-            "httpVersion": if s.protocol.contains("HTTPS") || s.protocol.contains("HTTP") { "HTTP/1.1" } else { "HTTP/1.1" },
+            "httpVersion": http_version,
             "cookies": [],
             "headers": req_headers,
             "queryString": query,
@@ -71,7 +78,7 @@ fn session_to_entry(s: &SessionDetail) -> Value {
         "response": {
             "status": status,
             "statusText": status_text,
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": http_version,
             "cookies": [],
             "headers": res_headers,
             "content": {

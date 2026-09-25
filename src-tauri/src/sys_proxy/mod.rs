@@ -52,6 +52,10 @@ pub struct ProxySnapshot {
     /// 我们开启时使用的目标，便于识别“残留是我们设的”
     pub owned_host: String,
     pub owned_port: u16,
+    /// 开启前用户已有的代理环境变量（key -> value），关闭时按原样还原；
+    /// 不在列表中的 key 表示原本未设置，关闭时 unset。
+    #[serde(default)]
+    pub env_backup: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -138,6 +142,7 @@ impl SystemProxyController {
         // 只在第一次开启时拍快照，避免覆盖用户原始配置
         if self.snapshot.is_none() {
             let mut snap = read_snapshot(&service)?;
+            snap.env_backup = capture_proxy_env();
             // 若当前已经是我们自己的端口，不要把“自己”当原始快照
             if is_our_proxy(&snap, host, port) {
                 // 尝试读 marker 里的旧快照
@@ -224,6 +229,11 @@ impl SystemProxyController {
                 "macOS 全局代理未生效，系统仍未把 Edge 流量切换到 {host}:{port}"
             ));
         }
+
+        // 系统代理只影响读取 System Configuration 的应用（CFNetwork/Chromium 网络栈）；
+        // AI 工具内置 CLI（Rust/Go/Python 等）不读系统代理，只认 HTTP_PROXY 类环境变量，
+        // 因此向 GUI 会话注入环境变量，让之后启动的进程也经过 PulseCap。
+        apply_env_proxy(host, port);
 
         self.enabled = true;
         self.pending = false;
@@ -320,12 +330,13 @@ impl SystemProxyController {
                         || (snap.owned_port != 0
                             && (c.web_port == snap.owned_port.to_string()
                                 || c.secure_port == snap.owned_port.to_string()))
-                            || looks_like_pulsecap(c)
+                            || looks_like_pulsecap_on(c, snap.owned_port)
                 })
                 .unwrap_or(self.enabled);
 
         if should_restore || self.enabled {
             restore_snapshot(&snap)?;
+            restore_proxy_env(&snap.env_backup);
         }
 
         self.enabled = false;
@@ -349,7 +360,7 @@ impl SystemProxyController {
                             || (snap.owned_port != 0
                                 && (c.web_port == snap.owned_port.to_string()
                                     || c.secure_port == snap.owned_port.to_string()))
-                            || looks_like_pulsecap(c)
+                            || looks_like_pulsecap_on(c, snap.owned_port)
                     })
                     .unwrap_or(self.enabled);
             if should_restore || self.enabled {
@@ -376,11 +387,18 @@ impl SystemProxyController {
         #[cfg(target_os = "macos")]
         {
             self.pending = false;
+            // 先取 owned_port，disable() 会清空 snapshot
+            let owned_port = self
+                .snapshot
+                .as_ref()
+                .map(|s| s.owned_port)
+                .or_else(|| self.load_marker().map(|m| m.owned_port))
+                .unwrap_or(0);
             let _ = self.disable();
             // 再扫一遍：若 Wi-Fi 仍指向常见抓包端口且无监听，强制 off
             if let Ok(service) = primary_network_service() {
                 if let Ok(cur) = read_snapshot(&service) {
-                    if looks_like_pulsecap(&cur)
+                    if looks_like_pulsecap_on(&cur, owned_port)
                         && !port_is_listening(cur.web_port.parse().unwrap_or(0))
                     {
                         let _ = run_networksetup(&["-setwebproxystate", &service, "off"]);
@@ -451,7 +469,10 @@ impl SystemProxyController {
         let orphan = if let Some(ref m) = marker {
             current
                 .as_ref()
-                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .map(|c| {
+                    is_our_proxy(c, &m.owned_host, m.owned_port)
+                        || looks_like_pulsecap_on(c, m.owned_port)
+                })
                 .unwrap_or(true)
         } else {
             current
@@ -466,11 +487,14 @@ impl SystemProxyController {
         if orphan {
             if let Some(m) = marker {
                 restore_snapshot(&m)?;
+                restore_proxy_env(&m.env_backup);
             } else if let Some(c) = current {
                 // 无快照：直接关掉 HTTP/HTTPS 代理，避免整机断网
                 if looks_like_pulsecap(&c) {
                     let _ = run_networksetup(&["-setwebproxystate", &c.service, "off"]);
                     let _ = run_networksetup(&["-setsecurewebproxystate", &c.service, "off"]);
+                    // 无快照但残留是我们的：环境变量也一并清掉
+                    restore_proxy_env(&[]);
                 }
             }
             self.clear_marker();
@@ -489,7 +513,10 @@ impl SystemProxyController {
         let orphan = if let Some(ref m) = marker {
             current
                 .as_ref()
-                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .map(|c| {
+                    is_our_proxy(c, &m.owned_host, m.owned_port)
+                        || looks_like_pulsecap_on(c, m.owned_port)
+                })
                 .unwrap_or(true)
         } else {
             current
@@ -617,11 +644,20 @@ fn is_our_proxy(snap: &ProxySnapshot, host: &str, port: u16) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn looks_like_pulsecap(snap: &ProxySnapshot) -> bool {
-    // PulseCap 默认 9080；也兼容设置里改过的本机回环代理
+    looks_like_pulsecap_on(snap, 0)
+}
+
+/// owned_port 为快照里记录的「我们开启时使用的端口」；
+/// 用户改过端口后仍要能识别残留，不能只认默认 9080。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn looks_like_pulsecap_on(snap: &ProxySnapshot, owned_port: u16) -> bool {
     let is_loopback = |s: &str| s == "127.0.0.1" || s == "localhost" || s.is_empty();
-    let web = snap.web_enabled && is_loopback(&snap.web_server) && snap.web_port == "9080";
+    let owned = owned_port.to_string();
+    let our_port =
+        |p: &str| p == "9080" || (owned_port != 0 && p == owned.as_str());
+    let web = snap.web_enabled && is_loopback(&snap.web_server) && our_port(&snap.web_port);
     let secure =
-        snap.secure_enabled && is_loopback(&snap.secure_server) && snap.secure_port == "9080";
+        snap.secure_enabled && is_loopback(&snap.secure_server) && our_port(&snap.secure_port);
     web || secure
 }
 
@@ -757,6 +793,7 @@ fn read_snapshot(service: &str) -> Result<ProxySnapshot> {
         proxy_mode: String::new(),
         owned_host: String::new(),
         owned_port: 0,
+        env_backup: Vec::new(),
     })
 }
 
@@ -941,6 +978,98 @@ fn run_networksetup(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// 需要注入/还原的代理环境变量（大小写两套，不同工具约定不同）。
+#[cfg(target_os = "macos")]
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+#[cfg(target_os = "macos")]
+fn env_get(key: &str) -> Option<String> {
+    let out = Command::new("launchctl").args(["getenv", key]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(target_os = "macos")]
+fn env_set(key: &str, value: &str) {
+    let result = Command::new("launchctl")
+        .args(["setenv", key, value])
+        .output();
+    match result {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => tracing::warn!(
+            "launchctl setenv {key} 失败: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(error) => tracing::warn!("launchctl setenv {key} 失败: {error}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn env_unset(key: &str) {
+    let result = Command::new("launchctl").args(["unsetenv", key]).output();
+    match result {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => tracing::warn!(
+            "launchctl unsetenv {key} 失败: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(error) => tracing::warn!("launchctl unsetenv {key} 失败: {error}"),
+    }
+}
+
+/// 拍下开启前用户已有的代理环境变量，供关闭时还原。
+#[cfg(target_os = "macos")]
+fn capture_proxy_env() -> Vec<(String, String)> {
+    PROXY_ENV_KEYS
+        .iter()
+        .filter_map(|key| env_get(key).map(|value| (key.to_string(), value)))
+        .collect()
+}
+
+/// 向 GUI 会话注入代理环境变量（仅对注入后新启动的进程生效）。
+/// NO_PROXY 与系统代理 bypass 保持一致，避免 CLI 工具访问本机/内网时断网。
+#[cfg(target_os = "macos")]
+fn apply_env_proxy(host: &str, port: u16) {
+    let proxy = format!("http://{host}:{port}");
+    let mut no_proxy = "localhost,127.0.0.1,::1,*.local,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+        .to_string();
+    // 保留用户原有 NO_PROXY 的自定义排除项
+    if let Some(existing) = env_get("NO_PROXY").or_else(|| env_get("no_proxy")) {
+        no_proxy = format!("{existing},{no_proxy}");
+    }
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        env_set(key, &proxy);
+    }
+    for key in ["http_proxy", "https_proxy", "all_proxy"] {
+        env_set(key, &proxy);
+    }
+    env_set("NO_PROXY", &no_proxy);
+    env_set("no_proxy", &no_proxy);
+}
+
+/// 按开启前的备份还原代理环境变量；备份里没有的 key 直接 unset。
+#[cfg(target_os = "macos")]
+fn restore_proxy_env(backup: &[(String, String)]) {
+    for key in PROXY_ENV_KEYS {
+        match backup.iter().find(|(k, _)| k == key) {
+            Some((_, value)) => env_set(key, value),
+            None => env_unset(key),
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_networksetup_capture(args: &[&str]) -> Result<String> {
     let out = Command::new("networksetup").args(args).output()?;
@@ -1017,6 +1146,7 @@ fn read_windows_snapshot() -> Result<ProxySnapshot> {
         proxy_mode: String::new(),
         owned_host: String::new(),
         owned_port: 0,
+        env_backup: Vec::new(),
     })
 }
 

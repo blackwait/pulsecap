@@ -59,6 +59,11 @@ const emptyLan: LanInfo = {
   android_url: "",
 };
 
+// 预编译的正则：protocol 过滤会对每个会话执行，避免每行每次渲染重复编译
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i;
+const MEDIA_EXT_RE = /\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i;
+const BINARY_EXT_RE = /\.(bin|dat|wasm|exe|dmg|zip|gz|7z|rar|apk|pdf|woff2?|ttf|otf)(\?|$)/i;
+
 function uid() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   return `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -405,13 +410,13 @@ export default function App() {
             if (!(bodyKind === "html" || (!bodyKind && (path.endsWith(".html") || path.endsWith(".htm") || url.includes("text/html"))))) return false;
             break;
           case "图片":
-            if (!(bodyKind === "image" || (!bodyKind && (/\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(path) || /\.(png|jpe?g|gif|webp|avif|heic|svg|ico|bmp|tiff?)(\?|$)/i.test(url))))) return false;
+            if (!(bodyKind === "image" || (!bodyKind && (IMAGE_EXT_RE.test(path) || IMAGE_EXT_RE.test(url))))) return false;
             break;
           case "媒体":
-            if (!(bodyKind === "media" || (!bodyKind && (/\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(path) || /\.(mp4|webm|mkv|mp3|m4a|aac|flac|ogg|oga|wav|mov|m3u8|mpd)(\?|$)/i.test(url))))) return false;
+            if (!(bodyKind === "media" || (!bodyKind && (MEDIA_EXT_RE.test(path) || MEDIA_EXT_RE.test(url))))) return false;
             break;
           case "二进制":
-            if (!(bodyKind === "binary" || (!bodyKind && /\.(bin|dat|wasm|exe|dmg|zip|gz|7z|rar|apk|pdf|woff2?|ttf|otf)(\?|$)/i.test(path)))) return false;
+            if (!(bodyKind === "binary" || (!bodyKind && BINARY_EXT_RE.test(path)))) return false;
             break;
           default:
             if (p !== protoFilter.toLowerCase()) return false;

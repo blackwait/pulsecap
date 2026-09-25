@@ -84,6 +84,15 @@ impl RuleEngine {
         self.inner.read().clone()
     }
 
+    /// 只取启用计数，避免 status() 每次全量克隆 RuleSet
+    pub fn counts(&self) -> (usize, usize) {
+        let g = self.inner.read();
+        (
+            g.hosts.iter().filter(|h| h.enabled).count(),
+            g.rewrites.iter().filter(|r| r.enabled).count(),
+        )
+    }
+
     pub fn save(&self, set: RuleSet) -> anyhow::Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;

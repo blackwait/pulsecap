@@ -86,6 +86,8 @@ pub struct AppState {
     /// IDEA 插件配对 token，仅存本机应用数据目录。
     pub pcas_token: String,
     pub pcas_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
+    /// 网卡 IP 枚举缓存：status()/代理请求判定每请求都会查，直接走系统调用太贵
+    lan_ips_cache: Mutex<(std::time::Instant, Vec<String>)>,
 }
 
 impl AppState {
@@ -118,7 +120,21 @@ impl AppState {
             cookie_jar: RwLock::new(cookie_jar),
             pcas_token,
             pcas_shutdown_tx: Mutex::new(None),
+            lan_ips_cache: Mutex::new((
+                std::time::Instant::now() - std::time::Duration::from_secs(60),
+                Vec::new(),
+            )),
         })
+    }
+
+    /// 30s 内复用网卡枚举结果；切网时最迟 30s 自动刷新
+    pub fn lan_ips(&self) -> Vec<String> {
+        let mut cache = self.lan_ips_cache.lock();
+        if cache.0.elapsed() > std::time::Duration::from_secs(30) {
+            cache.1 = list_lan_ips();
+            cache.0 = std::time::Instant::now();
+        }
+        cache.1.clone()
     }
 
     pub fn is_running(&self) -> bool {
@@ -131,7 +147,8 @@ impl AppState {
 
     pub fn status(&self) -> ProxyStatus {
         let settings = self.settings.lock().clone();
-        let rules = self.rules.snapshot();
+        // 每请求都会 emit status：用 counts() 代替 snapshot() 全量克隆规则
+        let (host_rule_count, rewrite_rule_count) = self.rules.counts();
         let system_proxy = self.sys_proxy.lock();
         ProxyStatus {
             running: self.is_running(),
@@ -142,9 +159,9 @@ impl AppState {
             session_count: self.store.len(),
             capturing: self.is_capturing(),
             cert_ready: true,
-            lan_ips: list_lan_ips(),
-            host_rule_count: rules.hosts.iter().filter(|h| h.enabled).count(),
-            rewrite_rule_count: rules.rewrites.iter().filter(|r| r.enabled).count(),
+            lan_ips: self.lan_ips(),
+            host_rule_count,
+            rewrite_rule_count,
             ssl_enabled: settings.ssl_enabled,
         }
     }
@@ -171,16 +188,32 @@ fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow
     let jar = Jar::default();
     for cookie in cookies.iter().filter(|cookie| cookie.enabled) {
         let scheme = if cookie.secure { "https" } else { "http" };
-        let url = url::Url::parse(&format!(
+        // 单条 Cookie 非法（domain/path 拼不出合法 URL）时跳过即可，
+        // 不能让整个应用启动失败（AppState::new 依赖本函数）。
+        let url = match url::Url::parse(&format!(
             "{scheme}://{}{}",
             cookie.domain.trim_start_matches('.'),
             cookie.path
-        ))?;
-        let mut text = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
+        )) {
+            Ok(url) => url,
+            Err(error) => {
+                tracing::warn!("跳过非法 Cookie {}：{error}", cookie.name);
+                continue;
+            }
+        };
+        // 剔除 ; \r \n，避免字段值拼出畸形/注入的 Cookie 串
+        let sanitize = |s: &str| s.replace([';', '\r', '\n'], "");
+        let mut text = format!(
+            "{}={}; Path={}",
+            sanitize(&cookie.name),
+            sanitize(&cookie.value),
+            sanitize(&cookie.path)
+        );
         if !cookie.host_only {
-            text.push_str(&format!("; Domain={}", cookie.domain));
+            text.push_str(&format!("; Domain={}", sanitize(&cookie.domain)));
         }
         if let Some(expires) = cookie.expires.as_deref().filter(|value| !value.is_empty()) {
+            let expires = sanitize(expires);
             if expires.to_ascii_lowercase().starts_with("max-age=") {
                 text.push_str(&format!("; {expires}"));
             } else {

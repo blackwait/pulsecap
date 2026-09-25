@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Loader2, Terminal, XCircle } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ResponseResult } from "../../workspaceTypes";
-import { CodeTextEditor } from "./CodeTextEditor";
+import { isFindHotkey } from "../search/useSmartFind";
+import { CodeTextEditor, type SmartFindHandle } from "./CodeTextEditor";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "diff";
@@ -340,6 +341,7 @@ function sniffImageMimeFromB64(b64?: string | null): string | null {
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
   const [mode, setMode] = useState<"json" | "raw">("json");
+  const findRef = useRef<SmartFindHandle>(null);
 
   const contentType =
     r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
@@ -472,7 +474,15 @@ function BodyView(props: { response: ResponseResult }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div
+      className="flex h-full min-h-0 flex-col bg-white"
+      onKeyDownCapture={(event) => {
+        if (!isFindHotkey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        findRef.current?.openFind();
+      }}
+    >
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line-soft px-4">
         <button
           className={`rounded-[7px] px-2 py-1 text-[12px] font-semibold ${mode === "json" ? "bg-[#f3f5f9] text-[#344054] shadow-sm" : "text-[#667085] hover:bg-[#f3f5f9]"}`}
@@ -492,11 +502,21 @@ function BodyView(props: { response: ResponseResult }) {
         >
           Raw
         </button>
+        <button
+          type="button"
+          className="ml-auto inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-[#667085] hover:bg-[#f3f5f9]"
+          title="搜索正文（Ctrl/Cmd+F）"
+          onClick={() => findRef.current?.openFind()}
+        >
+          <Search size={13} />
+          搜索
+        </button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden font-mono text-[12px] leading-relaxed">
         <CodeTextEditor
+          ref={findRef}
           ariaLabel="响应正文编辑器"
-          language={isJson ? "json" : "text"}
+          language={isJson && mode === "json" ? "json" : "text"}
           value={editorText}
           onChange={setEditorText}
           readOnly

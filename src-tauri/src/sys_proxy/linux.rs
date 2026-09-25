@@ -41,6 +41,7 @@ pub fn read_snapshot() -> Result<ProxySnapshot> {
         additional_services: Vec::new(),
         owned_host: String::new(),
         owned_port: 0,
+        env_backup: Vec::new(),
     })
 }
 

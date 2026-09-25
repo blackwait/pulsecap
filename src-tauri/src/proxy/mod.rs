@@ -16,7 +16,7 @@ use rustls::ServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +26,11 @@ use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 type BoxBody = http_body_util::Full<Bytes>;
+
+/// 上游整体 I/O 超时（发送请求 + 读取完整响应）。
+/// 防止上游建连成功但永不回包导致 tokio 任务与 socket 无限堆积；
+/// 120s 覆盖绝大多数慢接口，SSE/长轮询场景由客户端自身 keep-alive 保证。
+const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 struct ProxyContext {
@@ -174,20 +179,49 @@ fn strip_host_port(raw: &str) -> &str {
     host
 }
 
-/// 请求目标是否为代理自身（局域网 IP / localhost / 监听地址）
-fn is_local_helper_request(req: &Request<Incoming>, ctx: &ProxyContext) -> bool {
-    let host = req.uri().host().map(|h| h.to_string()).or_else(|| {
-        req.headers()
-            .get(HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(|h| strip_host_port(h).to_string())
-    });
+/// 从 authority（`host:port` / `[v6]:port`）中取端口；无端口时返回 None
+fn authority_port(authority: &str) -> Option<u16> {
+    let raw = authority.trim();
+    if let Some(rest) = raw.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[end + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse().ok());
+        }
+        return None;
+    }
+    raw.rsplit_once(':')
+        .and_then(|(_, p)| p.trim().parse().ok())
+}
 
-    let Some(host) = host else {
+/// 请求目标是否为代理自身（局域网 IP / localhost / 监听地址）
+/// 注意：必须校验目标端口等于代理监听端口，
+/// 否则经代理访问本机其它服务（如 http://localhost:3000/api）会被误劫持为安装页。
+fn is_local_helper_request(req: &Request<Incoming>, ctx: &ProxyContext) -> bool {
+    let authority = req
+        .uri()
+        .authority()
+        .map(|a| a.as_str().to_string())
+        .or_else(|| {
+            req.headers()
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(|h| h.to_string())
+        });
+
+    let Some(authority) = authority else {
         // 无 Host：视为直连代理端口
         return true;
     };
 
+    // 代理自身一定是 http；目标是本机其它端口的服务时应放行走转发
+    let target_port = authority_port(&authority).unwrap_or(80);
+    let proxy_port = ctx.state.settings.lock().port;
+    if target_port != proxy_port {
+        return false;
+    }
+
+    let host = strip_host_port(&authority);
     let host = host.trim().trim_matches(|c| c == '[' || c == ']');
     let lower = host.to_ascii_lowercase();
     if matches!(
@@ -206,7 +240,8 @@ fn is_local_helper_request(req: &Request<Incoming>, ctx: &ProxyContext) -> bool 
         return true;
     }
 
-    crate::state::list_lan_ips()
+    ctx.state
+        .lan_ips()
         .iter()
         .any(|ip| ip.eq_ignore_ascii_case(host))
 }
@@ -271,7 +306,7 @@ fn html_response(body: String) -> Response<BoxBody> {
 
 fn setup_page(ctx: &ProxyContext, path: &str) -> Response<BoxBody> {
     let port = ctx.state.settings.lock().port;
-    let ips = crate::state::list_lan_ips();
+    let ips = ctx.state.lan_ips();
     let ip = ips.first().cloned().unwrap_or_else(|| "电脑IP".into());
     let focus = match path {
         "/ios" => "ios",
@@ -349,14 +384,16 @@ async fn handle_connect(
         return Ok(text_response(StatusCode::BAD_REQUEST, "missing authority"));
     }
 
-    let host = authority
-        .rsplit_once(':')
-        .map(|(h, _)| h.to_string())
-        .unwrap_or_else(|| authority.clone());
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, p)| p.parse().ok())
-        .unwrap_or(443);
+    // IPv6 authority 形如 [::1]:443，先按括号剥离再做 host:port 拆分
+    let host = if authority.starts_with('[') {
+        strip_host_port(&authority).to_string()
+    } else {
+        authority
+            .rsplit_once(':')
+            .map(|(h, _)| h.to_string())
+            .unwrap_or_else(|| authority.clone())
+    };
+    let port: u16 = authority_port(&authority).unwrap_or(443);
 
     let ssl_enabled = {
         let settings = ctx.state.settings.lock();
@@ -557,9 +594,9 @@ async fn handle_http(
     }
 
     let (parts, body) = req.into_parts();
-    let body_bytes = match body.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
+    let body_bytes = match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, body.collect()).await {
+        Ok(Ok(c)) => c.to_bytes(),
+        Ok(Err(e)) => {
             if capturing {
                 if let Some(s) = ctx.store.finish_err(
                     &id,
@@ -570,6 +607,21 @@ async fn handle_http(
                 }
             }
             return Ok(text_response(StatusCode::BAD_GATEWAY, "bad request body"));
+        }
+        Err(_) => {
+            if capturing {
+                if let Some(s) = ctx.store.finish_err(
+                    &id,
+                    format!("客户端请求体读取超时（{}s）", UPSTREAM_IO_TIMEOUT.as_secs()),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                ) {
+                    let _ = ctx.app.emit("proxy://session_upsert", s);
+                }
+            }
+            return Ok(text_response(
+                StatusCode::REQUEST_TIMEOUT,
+                "request body read timeout",
+            ));
         }
     };
     if capturing {
@@ -609,11 +661,7 @@ async fn handle_http(
     }
 
     // Hosts rewrite for connect target
-    let mut upstream_uri = if parts.uri.scheme().is_some() {
-        url.parse::<Uri>().unwrap_or(parts.uri.clone())
-    } else {
-        url.parse::<Uri>().unwrap_or(parts.uri.clone())
-    };
+    let mut upstream_uri = url.parse::<Uri>().unwrap_or(parts.uri.clone());
     if let Some(h) = upstream_uri.host() {
         let mapped = ctx.state.rules.resolve_host(h);
         if mapped != h {
@@ -635,28 +683,49 @@ async fn handle_http(
     }
 
     // rebuild headers map from possibly rewritten pairs
+    // 用 from_bytes 而非 from_str：HeaderValue 允许 obs-text（0x80-0xFF），
+    // from_str 会丢弃含中文/非 ASCII 的 header。
     let mut header_map = HeaderMap::new();
     for h in &req_headers {
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(h.name.as_bytes()),
-            HeaderValue::from_str(&h.value),
+            HeaderValue::from_bytes(h.value.as_bytes()),
         ) {
             header_map.append(name, val);
         }
     }
     // also keep original non-listed? already from rewritten list
 
-    match forward_request(
-        method,
-        upstream_uri,
-        header_map,
-        body_bytes,
-        https,
-        &ctx.state,
+    let upstream_result = tokio::time::timeout(
+        UPSTREAM_IO_TIMEOUT,
+        forward_request(
+            method,
+            upstream_uri,
+            header_map,
+            body_bytes,
+            https,
+            &ctx.state,
+        ),
     )
-    .await
-    {
-        Ok((status, res_headers_map, res_body)) => {
+    .await;
+
+    match upstream_result {
+        Err(_) => {
+            if capturing {
+                if let Some(s) = ctx.store.finish_err(
+                    &id,
+                    format!("上游响应超时（{}s）", UPSTREAM_IO_TIMEOUT.as_secs()),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                ) {
+                    let _ = ctx.app.emit("proxy://session_upsert", s);
+                }
+            }
+            Ok(text_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream response timeout",
+            ))
+        }
+        Ok(Ok((status, res_headers_map, res_body))) => {
             let mut res_headers = header_pairs(&res_headers_map);
             ctx.state
                 .rules
@@ -677,7 +746,7 @@ async fn handle_http(
             for h in &res_headers {
                 if let (Ok(name), Ok(val)) = (
                     HeaderName::from_bytes(h.name.as_bytes()),
-                    HeaderValue::from_str(&h.value),
+                    HeaderValue::from_bytes(h.value.as_bytes()),
                 ) {
                     if hop_by_hop(&name) {
                         continue;
@@ -689,7 +758,7 @@ async fn handle_http(
                 .body(Full::new(res_body))
                 .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             if capturing {
                 if let Some(s) = ctx.store.finish_err(
                     &id,
@@ -755,7 +824,13 @@ async fn forward_request(
             }
             builder = builder.header(k, v);
         }
-        builder = builder.header(HOST, &logical_host);
+        // 非标准端口时 Host 必须带端口，否则部分上游会路由错 vhost
+        let host_value = if port == 443 {
+            logical_host.clone()
+        } else {
+            format!("{logical_host}:{port}")
+        };
+        builder = builder.header(HOST, &host_value);
         if !headers.contains_key(CONTENT_LENGTH) {
             builder = builder.header(CONTENT_LENGTH, body.len());
         }
@@ -812,7 +887,11 @@ fn header_pairs(map: &HeaderMap) -> Vec<HeaderPair> {
     map.iter()
         .map(|(k, v)| HeaderPair {
             name: k.to_string(),
-            value: v.to_str().unwrap_or("").to_string(),
+            // 非 UTF-8 header 值做 lossy 兜底，避免抓包记录里整段值被清空
+            value: v
+                .to_str()
+                .map(str::to_string)
+                .unwrap_or_else(|_| String::from_utf8_lossy(v.as_bytes()).to_string()),
             ..Default::default()
         })
         .collect()
