@@ -7,13 +7,41 @@ use std::time::Duration;
 use tauri::State;
 
 const DEEPSEEK_API_URL: &str = "https://api.deepseek.com/chat/completions";
-const DEEPSEEK_MODEL: &str = "deepseek-v4-flash";
+/// 默认模型：官方稳定型号，不硬编码猜测型号；可在设置中改为 deepseek-reasoner 等。
+const DEFAULT_MODEL: &str = "deepseek-chat";
 const KEY_FILE: &str = "deepseek-api-key";
+const SETTINGS_FILE: &str = "deepseek-settings.json";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeepSeekSettings {
     pub configured: bool,
-    pub model: &'static str,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DeepSeekModelConfig {
+    model: String,
+}
+
+impl Default for DeepSeekModelConfig {
+    fn default() -> Self {
+        Self {
+            model: DEFAULT_MODEL.into(),
+        }
+    }
+}
+
+fn settings_path(state: &AppState) -> PathBuf {
+    state.app_dir.join(SETTINGS_FILE)
+}
+
+fn load_model(state: &AppState) -> String {
+    std::fs::read_to_string(settings_path(state))
+        .ok()
+        .and_then(|text| serde_json::from_str::<DeepSeekModelConfig>(&text).ok())
+        .map(|config| config.model)
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_MODEL.into())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -35,8 +63,34 @@ pub struct DeepSeekMockResult {
 pub fn deepseek_get_settings(state: State<Arc<AppState>>) -> DeepSeekSettings {
     DeepSeekSettings {
         configured: read_api_key(&key_path(&state)).is_ok(),
-        model: DEEPSEEK_MODEL,
+        model: load_model(&state),
     }
+}
+
+/// 保存模型名（如 deepseek-chat / deepseek-reasoner）。
+///
+/// @author duanwei
+#[tauri::command]
+pub fn deepseek_save_model(
+    state: State<Arc<AppState>>,
+    model: String,
+) -> Result<DeepSeekSettings, String> {
+    let model = model.trim();
+    if model.is_empty() || model.len() > 64 || !model.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+        return Err("模型名无效（仅允许字母数字、-、.，最长 64）".into());
+    }
+    let config = DeepSeekModelConfig {
+        model: model.to_string(),
+    };
+    std::fs::write(
+        settings_path(&state),
+        serde_json::to_vec_pretty(&config).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DeepSeekSettings {
+        configured: read_api_key(&key_path(&state)).is_ok(),
+        model: model.to_string(),
+    })
 }
 
 #[tauri::command]
@@ -72,7 +126,7 @@ pub fn deepseek_save_api_key(
     }
     Ok(DeepSeekSettings {
         configured: !api_key.is_empty(),
-        model: DEEPSEEK_MODEL,
+        model: load_model(&state),
     })
 }
 
@@ -94,6 +148,7 @@ pub async fn deepseek_generate_json_mock(
             .map_err(|error| format!("当前 Body 不是合法 JSON：{error}"))?
     };
     let api_key = read_api_key(&key_path(&state)).map_err(|_| "请先在设置中配置 DeepSeek API Key".to_string())?;
+    let model = load_model(&state);
     let schema = serde_json::to_value(&input.request_fields).map_err(|error| error.to_string())?;
     let user_prompt = serde_json::to_string_pretty(&serde_json::json!({
         "api_name": input.api_name,
@@ -102,7 +157,7 @@ pub async fn deepseek_generate_json_mock(
     }))
     .map_err(|error| error.to_string())?;
     let payload = serde_json::json!({
-        "model": DEEPSEEK_MODEL,
+        "model": model,
         "stream": false,
         "temperature": 0.7,
         "response_format": { "type": "json_object" },
@@ -134,7 +189,10 @@ pub async fn deepseek_generate_json_mock(
             .ok()
             .and_then(|value| value.pointer("/error/message").and_then(|item| item.as_str()).map(str::to_string))
             .unwrap_or_else(|| body.chars().take(300).collect());
-        return Err(format!("DeepSeek 返回 HTTP {}：{message}", status.as_u16()));
+        return Err(format!(
+            "DeepSeek 返回 HTTP {}（模型 {model}）：{message}",
+            status.as_u16()
+        ));
     }
     let response: serde_json::Value =
         serde_json::from_str(&body).map_err(|error| format!("DeepSeek 响应格式错误：{error}"))?;

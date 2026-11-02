@@ -23,6 +23,7 @@ import {
   cloudSaveSettings,
   deepSeekGetSettings,
   deepSeekSaveApiKey,
+  deepSeekSaveModel,
   DEFAULT_CLOUD_SERVER_URL,
   wsGetPcasConfig,
 } from "../lib/tauri";
@@ -31,6 +32,7 @@ import { applyCloudPreferences, collectCloudPreferences } from "../lib/cloudPref
 const defaultCloudSettings: CloudSyncSettings = {
   server_url: DEFAULT_CLOUD_SERVER_URL,
   project_name: "pulsecap.workspace",
+  require_https: false,
   username: "",
   logged_in: false,
   last_sync_at: null,
@@ -49,14 +51,16 @@ export function SettingsPage(props: {
   const [pcas, setPcas] = useState<PcasServerConfig | null>(null);
   const [deepSeek, setDeepSeek] = useState<DeepSeekSettings>({
     configured: false,
-    model: "deepseek-v4-flash",
+    model: "deepseek-chat",
   });
+  const [deepSeekModel, setDeepSeekModel] = useState("deepseek-chat");
   const [deepSeekApiKey, setDeepSeekApiKey] = useState("");
   const [deepSeekBusy, setDeepSeekBusy] = useState(false);
   const [deepSeekStatus, setDeepSeekStatus] = useState("");
   const [cloud, setCloud] = useState<CloudSyncSettings>(defaultCloudSettings);
   const [serverUrl, setServerUrl] = useState(defaultCloudSettings.server_url);
   const [projectName, setProjectName] = useState(defaultCloudSettings.project_name);
+  const [requireHttps, setRequireHttps] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [cloudStatus, setCloudStatus] = useState("");
@@ -65,12 +69,18 @@ export function SettingsPage(props: {
 
   useEffect(() => {
     void wsGetPcasConfig().then(setPcas).catch(() => setPcas(null));
-    void deepSeekGetSettings().then(setDeepSeek).catch(() => undefined);
+    void deepSeekGetSettings()
+      .then((value) => {
+        setDeepSeek(value);
+        setDeepSeekModel(value.model);
+      })
+      .catch(() => undefined);
     void cloudGetSettings()
       .then((value) => {
         setCloud(value);
         setServerUrl(value.server_url);
         setProjectName(value.project_name);
+        setRequireHttps(value.require_https);
         setUsername(value.username);
       })
       .catch(() => setCloud(defaultCloudSettings));
@@ -92,7 +102,7 @@ export function SettingsPage(props: {
   };
 
   const saveCloudConnection = async () => {
-    const saved = await cloudSaveSettings(serverUrl, projectName);
+    const saved = await cloudSaveSettings(serverUrl, projectName, requireHttps);
     setCloud(saved);
     setServerUrl(saved.server_url);
     setProjectName(saved.project_name);
@@ -101,7 +111,7 @@ export function SettingsPage(props: {
   };
 
   const persistConnectionForSync = async () => {
-    const saved = await cloudSaveSettings(serverUrl, projectName);
+    const saved = await cloudSaveSettings(serverUrl, projectName, requireHttps);
     setCloud(saved);
     if (!saved.logged_in) throw new Error("请先登录云端账号");
   };
@@ -237,6 +247,21 @@ export function SettingsPage(props: {
             />
           </Field>
 
+          <CheckField
+            checked={requireHttps}
+            label="使用 HTTPS（自建服务无有效证书时请勿开启）"
+            onChange={(checked) => setRequireHttps(checked)}
+          />
+          {requireHttps && (
+            <div className="pc-sync-note">
+              <AlertTriangle size={14} />
+              <span>
+                已开启 HTTPS：http:// 明文地址将被拒绝。自建同步服务若无有效 TLS
+                证书，请关闭此开关或先为服务配置证书。
+              </span>
+            </div>
+          )}
+
           {!cloud.logged_in && (
             <div className="grid grid-cols-2 gap-3">
               <Field label="账号">
@@ -262,6 +287,7 @@ export function SettingsPage(props: {
                           projectName,
                           username,
                           password,
+                          requireHttps,
                         );
                         setCloud(loggedIn);
                         setPassword("");
@@ -310,6 +336,7 @@ export function SettingsPage(props: {
                       projectName,
                       username,
                       password,
+                      requireHttps,
                     );
                     setCloud(loggedIn);
                     setPassword("");
@@ -382,8 +409,33 @@ export function SettingsPage(props: {
               onChange={(event) => setDeepSeekApiKey(event.target.value)}
             />
           </Field>
-          <Field label="模型">
-            <input className="pc-input font-mono" value={deepSeek.model} readOnly />
+          <Field label="模型（如 deepseek-chat / deepseek-reasoner）">
+            <div className="flex items-center gap-2">
+              <input
+                className="pc-input font-mono flex-1 min-w-0"
+                value={deepSeekModel}
+                disabled={deepSeekBusy}
+                onChange={(event) => setDeepSeekModel(event.target.value)}
+              />
+              <button
+                className="pc-btn-secondary shrink-0"
+                disabled={deepSeekBusy || !deepSeekModel.trim() || deepSeekModel.trim() === deepSeek.model}
+                onClick={() => {
+                  setDeepSeekBusy(true);
+                  setDeepSeekStatus("");
+                  void deepSeekSaveModel(deepSeekModel)
+                    .then((value) => {
+                      setDeepSeek(value);
+                      setDeepSeekModel(value.model);
+                      setDeepSeekStatus(`模型已保存：${value.model}`);
+                    })
+                    .catch((error) => setDeepSeekStatus(String(error)))
+                    .finally(() => setDeepSeekBusy(false));
+                }}
+              >
+                <Save size={14} /> 保存模型
+              </button>
+            </div>
           </Field>
         </div>
         <div className="flex items-center gap-2">

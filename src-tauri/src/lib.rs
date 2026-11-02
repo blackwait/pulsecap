@@ -90,6 +90,7 @@ pub fn run() {
             generate_user_tokens,
             deepseek::deepseek_get_settings,
             deepseek::deepseek_save_api_key,
+            deepseek::deepseek_save_model,
             deepseek::deepseek_generate_json_mock,
             cloud_sync::cloud_get_settings,
             cloud_sync::cloud_save_settings,

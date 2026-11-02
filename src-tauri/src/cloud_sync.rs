@@ -19,6 +19,9 @@ const SYNC_VERSION: u32 = 1;
 struct CloudSyncConfig {
     server_url: String,
     project_name: String,
+    /// 强制 HTTPS：开启后非回环 http 地址被拒绝（自建无证书服务请勿开启）
+    #[serde(default)]
+    require_https: bool,
     #[serde(default)]
     user_id: Option<u64>,
     #[serde(default)]
@@ -34,6 +37,7 @@ impl Default for CloudSyncConfig {
         Self {
             server_url: DEFAULT_SERVER_URL.into(),
             project_name: DEFAULT_PROJECT_NAME.into(),
+            require_https: false,
             user_id: None,
             username: String::new(),
             token: String::new(),
@@ -46,6 +50,7 @@ impl Default for CloudSyncConfig {
 pub struct CloudSyncSettings {
     pub server_url: String,
     pub project_name: String,
+    pub require_https: bool,
     pub username: String,
     pub logged_in: bool,
     pub last_sync_at: Option<u64>,
@@ -56,6 +61,7 @@ impl From<&CloudSyncConfig> for CloudSyncSettings {
         Self {
             server_url: config.server_url.clone(),
             project_name: config.project_name.clone(),
+            require_https: config.require_https,
             username: config.username.clone(),
             logged_in: !config.token.trim().is_empty(),
             last_sync_at: config.last_sync_at,
@@ -121,10 +127,13 @@ pub fn cloud_save_settings(
     state: State<Arc<AppState>>,
     server_url: String,
     project_name: String,
+    require_https: Option<bool>,
 ) -> Result<CloudSyncSettings, String> {
     let path = config_path(&state);
     let mut config = load_config(&path).unwrap_or_default();
-    let normalized_server = normalize_server_url(&server_url).map_err(|error| error.to_string())?;
+    let require_https = require_https.unwrap_or(config.require_https);
+    let normalized_server =
+        normalize_server_url(&server_url, require_https).map_err(|error| error.to_string())?;
     let normalized_project =
         normalize_project_name(&project_name).map_err(|error| error.to_string())?;
     if config.server_url != normalized_server {
@@ -132,6 +141,7 @@ pub fn cloud_save_settings(
     }
     config.server_url = normalized_server;
     config.project_name = normalized_project;
+    config.require_https = require_https;
     save_config(&path, &config).map_err(|error| error.to_string())?;
     Ok(CloudSyncSettings::from(&config))
 }
@@ -143,10 +153,18 @@ pub async fn cloud_login(
     project_name: String,
     username: String,
     password: String,
+    require_https: Option<bool>,
 ) -> Result<CloudSyncSettings, String> {
-    login(state.inner(), server_url, project_name, username, password)
-        .await
-        .map_err(|error| error.to_string())
+    login(
+        state.inner(),
+        server_url,
+        project_name,
+        username,
+        password,
+        require_https,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -179,8 +197,10 @@ async fn login(
     project_name: String,
     username: String,
     password: String,
+    require_https: Option<bool>,
 ) -> Result<CloudSyncSettings> {
-    let server_url = normalize_server_url(&server_url)?;
+    let require_https = require_https.unwrap_or(false);
+    let server_url = normalize_server_url(&server_url, require_https)?;
     let project_name = normalize_project_name(&project_name)?;
     let username = username.trim();
     anyhow::ensure!(!username.is_empty(), "用户名不能为空");
@@ -203,6 +223,7 @@ async fn login(
     let config = CloudSyncConfig {
         server_url,
         project_name,
+        require_https,
         user_id: body.user_id,
         username: if body.username.trim().is_empty() {
             username.to_string()
@@ -495,11 +516,13 @@ fn authenticated_config(path: &Path) -> Result<CloudSyncConfig> {
     Ok(config)
 }
 
-fn normalize_server_url(value: &str) -> Result<String> {
+fn normalize_server_url(value: &str, require_https: bool) -> Result<String> {
     let value = value.trim().trim_end_matches('/');
     anyhow::ensure!(!value.is_empty(), "服务端地址不能为空");
     let normalized = if value.contains("://") {
         value.to_string()
+    } else if require_https {
+        format!("https://{value}")
     } else {
         format!("http://{value}")
     };
@@ -508,7 +531,6 @@ fn normalize_server_url(value: &str) -> Result<String> {
         matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
         "服务端地址仅支持 http 或 https"
     );
-    // 非回环明文 http 会明文传输账号密码与 token，给出醒目告警（自建服务兼容保留）
     if parsed.scheme() == "http" {
         let is_loopback = parsed
             .host_str()
@@ -518,6 +540,11 @@ fn normalize_server_url(value: &str) -> Result<String> {
             })
             .unwrap_or(false);
         if !is_loopback {
+            anyhow::ensure!(
+                !require_https,
+                "已开启「使用 HTTPS」：http:// 明文地址被拒绝。自建服务无证书时请关闭该开关或配置证书"
+            );
+            // 未强制时给出醒目告警（自建服务兼容保留）
             tracing::warn!(
                 "云同步使用明文 http（{}），登录密码与 token 将明文传输，建议改用 https",
                 parsed.host_str().unwrap_or_default()

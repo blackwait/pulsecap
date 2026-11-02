@@ -101,6 +101,8 @@ export interface AppSettings {
 export interface CloudSyncSettings {
   server_url: string;
   project_name: string;
+  /** 强制 HTTPS：开启后非回环 http 地址被拒绝 */
+  require_https: boolean;
   username: string;
   logged_in: boolean;
   last_sync_at?: number | null;

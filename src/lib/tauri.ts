@@ -235,6 +235,7 @@ export async function cloudGetSettings(): Promise<CloudSyncSettings> {
     return {
       server_url: DEFAULT_CLOUD_SERVER_URL,
       project_name: "pulsecap.workspace",
+      require_https: false,
       username: "",
       logged_in: false,
       last_sync_at: null,
@@ -246,8 +247,9 @@ export async function cloudGetSettings(): Promise<CloudSyncSettings> {
 export async function cloudSaveSettings(
   serverUrl: string,
   projectName: string,
+  requireHttps?: boolean,
 ): Promise<CloudSyncSettings> {
-  return call("cloud_save_settings", { serverUrl, projectName });
+  return call("cloud_save_settings", { serverUrl, projectName, requireHttps });
 }
 
 export async function cloudLogin(
@@ -255,8 +257,9 @@ export async function cloudLogin(
   projectName: string,
   username: string,
   password: string,
+  requireHttps?: boolean,
 ): Promise<CloudSyncSettings> {
-  return call("cloud_login", { serverUrl, projectName, username, password });
+  return call("cloud_login", { serverUrl, projectName, username, password, requireHttps });
 }
 
 export async function cloudLogout(): Promise<CloudSyncSettings> {
@@ -717,12 +720,17 @@ export async function wsClearHistory(): Promise<number> {
 }
 
 export async function deepSeekGetSettings(): Promise<DeepSeekSettings> {
-  if (!isTauri()) return { configured: false, model: "deepseek-v4-flash" };
+  if (!isTauri()) return { configured: false, model: "deepseek-chat" };
   return call("deepseek_get_settings");
 }
 
 export async function deepSeekSaveApiKey(apiKey: string): Promise<DeepSeekSettings> {
   return call("deepseek_save_api_key", { apiKey });
+}
+
+/** 保存 DeepSeek 模型名（如 deepseek-chat / deepseek-reasoner）。 */
+export async function deepSeekSaveModel(model: string): Promise<DeepSeekSettings> {
+  return call("deepseek_save_model", { model });
 }
 
 export async function deepSeekGenerateJsonMock(
