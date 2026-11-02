@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -107,11 +107,16 @@ export function CollectionTree(props: {
   const [drag, setDrag] = useState<DragNode | null>(null);
   const [hint, setHint] = useState<string | null>(null);
 
+  // reveal 是一次性消费：用 ref 记录已处理的版本，树数据刷新（reload）不会重放旧的展开逻辑
+  const handledRevealVersion = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!props.reveal) return;
+    const reveal = props.reveal;
+    if (!reveal) return;
+    if (handledRevealVersion.current === reveal.version) return;
+    handledRevealVersion.current = reveal.version;
     setCollapsed((current) => {
       const next = new Set(current);
-      const reveal = props.reveal;
       let collectionId: string | undefined;
       const expandFolder = (folderId: string | null | undefined) => {
         let folder = props.tree.folders.find((item) => item.id === folderId);

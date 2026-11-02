@@ -563,7 +563,10 @@ fn unix_time_secs() -> u64 {
 
 #[cfg(target_os = "macos")]
 fn open_browser(url: &str) -> anyhow::Result<()> {
-    Command::new("open").arg(url).spawn()?.wait()?;
+    // 不 wait()：避免阻塞 tokio worker；open 毫秒级返回后子进程由 spawn_and_reap 回收
+    let mut command = Command::new("open");
+    command.arg(url);
+    crate::spawn_and_reap(command);
     Ok(())
 }
 

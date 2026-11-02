@@ -67,10 +67,12 @@ fn decode_content_encoding(headers: &[HeaderPair], body: &[u8]) -> Vec<u8> {
     if !encodings.is_empty() {
         for encoding in encodings.iter().rev() {
             let result = match encoding.as_str() {
-                "gzip" | "x-gzip" => read_all(GzDecoder::new(decoded.as_slice())),
-                "br" => read_all(Decompressor::new(decoded.as_slice(), 4096)),
+                "gzip" | "x-gzip" => read_all_limited(GzDecoder::new(decoded.as_slice())),
+                "br" => read_all_limited(Decompressor::new(decoded.as_slice(), 4096)),
                 "deflate" => decode_deflate(&decoded),
-                "zstd" | "zst" => zstd::stream::decode_all(decoded.as_slice()).ok(),
+                "zstd" | "zst" => zstd::stream::read::Decoder::new(decoded.as_slice())
+                    .ok()
+                    .and_then(read_all_limited),
                 _ => None,
             };
             match result {
@@ -95,11 +97,13 @@ fn peel_compression_layers(mut body: Vec<u8>) -> Vec<u8> {
             break;
         }
         let next = if body.starts_with(&[0x1f, 0x8b]) {
-            read_all(GzDecoder::new(body.as_slice()))
+            read_all_limited(GzDecoder::new(body.as_slice()))
         } else if body.len() >= 4 && body.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-            zstd::stream::decode_all(body.as_slice()).ok()
+            zstd::stream::read::Decoder::new(body.as_slice())
+                .ok()
+                .and_then(read_all_limited)
         } else if body[0] == 0x78 && matches!(body[1], 0x01 | 0x5e | 0x9c | 0xda) {
-            read_all(ZlibDecoder::new(body.as_slice()))
+            read_all_limited(ZlibDecoder::new(body.as_slice()))
         } else {
             None
         };
@@ -112,15 +116,23 @@ fn peel_compression_layers(mut body: Vec<u8>) -> Vec<u8> {
 }
 
 fn decode_deflate(body: &[u8]) -> Option<Vec<u8>> {
-    read_all(ZlibDecoder::new(body)).or_else(|| read_all(DeflateDecoder::new(body)))
+    read_all_limited(ZlibDecoder::new(body)).or_else(|| read_all_limited(DeflateDecoder::new(body)))
 }
 
-fn read_all(mut reader: impl Read) -> Option<Vec<u8>> {
+/// 解压输出硬上限：压缩炸弹（几 KB 膨胀到 GB 级）最多解压到该值即截断。
+const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 限量读取解压流：最多读出 MAX_DECODED_BYTES，超出部分直接丢弃。
+///
+/// @author duanwei
+fn read_all_limited(reader: impl Read) -> Option<Vec<u8>> {
+    let mut limited = reader.take(MAX_DECODED_BYTES + 1);
     let mut output = Vec::new();
-    reader.read_to_end(&mut output).ok()?;
+    limited.read_to_end(&mut output).ok()?;
     if output.is_empty() {
         return None;
     }
+    output.truncate(MAX_DECODED_BYTES as usize);
     Some(output)
 }
 
@@ -356,11 +368,12 @@ pub fn prepare_captured_body(
     capture_body(headers, &decoded)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TrafficSource {
     Local,
     Android,
+    #[default]
     Unknown,
 }
 
@@ -373,12 +386,6 @@ pub enum ResponseBodyKind {
     Image,
     Media,
     Binary,
-}
-
-impl Default for TrafficSource {
-    fn default() -> Self {
-        Self::Unknown
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -495,6 +502,24 @@ pub struct SessionRecord {
     pub detail: SessionDetail,
 }
 
+/// 新建抓包会话的入参集合（避免 begin 的超长参数列表）。
+///
+/// @author duanwei
+#[derive(Debug, Clone)]
+pub struct NewSession {
+    pub id: String,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub path: String,
+    pub protocol: String,
+    pub http_version: String,
+    pub is_websocket: bool,
+    pub source: TrafficSource,
+    pub remote_ip: Option<String>,
+    pub req_headers: Vec<HeaderPair>,
+}
+
 pub struct SessionStore {
     inner: RwLock<Inner>,
 }
@@ -561,6 +586,11 @@ impl SessionStore {
         self.inner.read().order.len()
     }
 
+    /// 展示层正文缓存上限（解压后字节数），供代理捕获 tee 使用。
+    pub fn body_limit(&self) -> usize {
+        self.inner.read().body_limit
+    }
+
     pub fn list(&self) -> Vec<SessionSummary> {
         let g = self.inner.read();
         g.order
@@ -573,20 +603,20 @@ impl SessionStore {
         self.inner.read().map.get(id).map(|r| r.detail.clone())
     }
 
-    pub fn begin(
-        &self,
-        id: String,
-        method: String,
-        url: String,
-        host: String,
-        path: String,
-        protocol: String,
-        http_version: String,
-        is_websocket: bool,
-        source: TrafficSource,
-        remote_ip: Option<String>,
-        req_headers: Vec<HeaderPair>,
-    ) -> SessionSummary {
+    pub fn begin(&self, session: NewSession) -> SessionSummary {
+        let NewSession {
+            id,
+            method,
+            url,
+            host,
+            path,
+            protocol,
+            http_version,
+            is_websocket,
+            source,
+            remote_ip,
+            req_headers,
+        } = session;
         let mut g = self.inner.write();
         let index = g.next_index;
         g.next_index += 1;
@@ -641,20 +671,23 @@ impl SessionStore {
     }
 
     pub fn set_request_body(&self, id: &str, body: bytes::Bytes) -> Option<SessionSummary> {
-        let mut g = self.inner.write();
-        let limit = g.body_limit;
-        let rec = g.map.get_mut(id)?;
-        let decoded = decode_content_encoding(&rec.detail.req_headers, &body);
-        let truncated = decoded.len() > limit;
-        let slice = if truncated {
-            &decoded[..limit]
-        } else {
-            &decoded
+        // 解压/编码属 CPU 密集操作，先在读锁里取出头部与上限，锁外完成后再写回，
+        // 避免抓包高峰期长持写锁卡死列表与详情查询。
+        let (headers, limit) = {
+            let g = self.inner.read();
+            let rec = g.map.get(id)?;
+            (rec.detail.req_headers.clone(), g.body_limit)
         };
+        let decoded = decode_content_encoding(&headers, &body);
+        let truncated = decoded.len() > limit;
+        let slice = &decoded[..decoded.len().min(limit)];
+        let (text, b64) = capture_body(&headers, slice);
+
+        let mut g = self.inner.write();
+        let rec = g.map.get_mut(id)?;
         rec.detail.req_body_truncated = truncated;
         rec.detail.req_size = body.len() as u64;
-        (rec.detail.req_body_text, rec.detail.req_body_b64) =
-            capture_body(&rec.detail.req_headers, slice);
+        (rec.detail.req_body_text, rec.detail.req_body_b64) = (text, b64);
         Some(rec.detail.summary())
     }
 
@@ -666,29 +699,53 @@ impl SessionStore {
         body: bytes::Bytes,
         total_ms: f64,
     ) -> Option<SessionSummary> {
-        let mut g = self.inner.write();
-        let limit = g.body_limit;
-        let rec = g.map.get_mut(id)?;
-        let decoded = decode_content_encoding(&res_headers, &body);
-        let truncated = decoded.len() > limit;
-        let slice = if truncated {
-            &decoded[..limit]
-        } else {
-            &decoded
-        };
+        let limit = self.inner.read().body_limit;
+        self.finish_streaming_ok(
+            id,
+            status,
+            res_headers,
+            body.clone(),
+            body.len() as u64,
+            total_ms,
+            limit,
+        )
+    }
+
+    /// 流式响应落库：captured 是捕获 tee 截到的前缀（最多 limit 字节），
+    /// res_size 为上游真实总字节数；captured 小于 res_size 即标记截断。
+    ///
+    /// @author duanwei
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_streaming_ok(
+        &self,
+        id: &str,
+        status: u16,
+        res_headers: Vec<HeaderPair>,
+        captured: bytes::Bytes,
+        res_size: u64,
+        total_ms: f64,
+        limit: usize,
+    ) -> Option<SessionSummary> {
+        // 解码与类型识别在锁外完成
+        let decoded = decode_content_encoding(&res_headers, &captured);
+        let decoded_truncated = decoded.len() > limit || (res_size as usize) > captured.len();
+        let slice = &decoded[..decoded.len().min(limit)];
         let res_content_type = content_type(&res_headers);
         let res_body_kind = classify_response_body(&res_headers, slice);
+        let (text, b64) = capture_body(&res_headers, slice);
+
+        let mut g = self.inner.write();
+        let rec = g.map.get_mut(id)?;
         rec.detail.status = Some(status);
-        rec.detail.res_size = body.len() as u64;
+        rec.detail.res_size = res_size;
         rec.detail.res_content_type = res_content_type;
         rec.detail.res_body_kind = res_body_kind;
         rec.detail.ended_at = Some(now_ms());
         rec.detail.timings.total_ms = Some(total_ms);
         rec.detail.timings.ttfb_ms = Some(total_ms);
         rec.detail.res_headers = res_headers;
-        rec.detail.res_body_truncated = truncated;
-        (rec.detail.res_body_text, rec.detail.res_body_b64) =
-            capture_body(&rec.detail.res_headers, slice);
+        rec.detail.res_body_truncated = decoded_truncated;
+        (rec.detail.res_body_text, rec.detail.res_body_b64) = (text, b64);
         Some(rec.detail.summary())
     }
 

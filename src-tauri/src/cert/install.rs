@@ -375,9 +375,9 @@ pub fn uninstall(_ca: &CertAuthority) -> Result<CertInstallStatus> {
 pub fn open_in_keychain(ca: &CertAuthority) -> Result<String> {
     ca.ensure_export_files()?;
     let cert_path = ca.der_export_path().to_string_lossy().into_owned();
-    Command::new("cmd.exe")
-        .args(["/C", "start", "", cert_path.as_str()])
-        .spawn()?;
+    let mut command = Command::new("cmd.exe");
+    command.args(["/C", "start", "", cert_path.as_str()]);
+    crate::spawn_and_reap(command);
     Ok("已打开 Windows 证书导入向导".into())
 }
 
@@ -439,12 +439,16 @@ pub fn export_cert_file(
     ca.export_to(ext, &dest)?;
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg("-R").arg(&dest).spawn();
+        let mut command = Command::new("open");
+        command.arg("-R").arg(&dest);
+        crate::spawn_and_reap(command);
     }
     #[cfg(target_os = "windows")]
     {
         let selection = format!("/select,{}", dest.display());
-        let _ = Command::new("explorer.exe").arg(selection).spawn();
+        let mut command = Command::new("explorer.exe");
+        command.arg(selection);
+        crate::spawn_and_reap(command);
     }
     Ok(dest.display().to_string())
 }

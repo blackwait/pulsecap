@@ -87,11 +87,7 @@ pub fn html(collection: &Collection, folders: &[FolderItem], apis: &[ApiItem]) -
         } else if let Some(value) = line.strip_prefix("### ") {
             body.push_str(&format!("<h3>{}</h3>", escape(value)));
         } else if line.starts_with('|') {
-            let cells = line
-                .trim_matches('|')
-                .split('|')
-                .map(str::trim)
-                .collect::<Vec<_>>();
+            let cells = split_table_cells(line);
             if cells
                 .iter()
                 .all(|cell| cell.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '))
@@ -104,7 +100,8 @@ pub fn html(collection: &Collection, folders: &[FolderItem], apis: &[ApiItem]) -
             }
             body.push_str("<tr>");
             for cell in cells {
-                body.push_str(&format!("<td>{}</td>", inline_markup(cell)));
+                // 还原生成端转义的 \|，再渲染
+                body.push_str(&format!("<td>{}</td>", inline_markup(&cell.replace("\\|", "|"))));
             }
             body.push_str("</tr>");
         } else if !line.trim().is_empty() {
@@ -268,6 +265,34 @@ fn escape(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// 按 `|` 切分表格行，识别生成端的 `\|` 转义（`\|` 不当分隔符）。
+///
+/// @author duanwei
+fn split_table_cells(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.trim_matches('|').chars().collect();
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' && chars.get(index + 1) == Some(&'|') {
+            current.push('\\');
+            current.push('|');
+            index += 2;
+            continue;
+        }
+        if ch == '|' {
+            cells.push(current.trim().to_string());
+            current = String::new();
+        } else {
+            current.push(ch);
+        }
+        index += 1;
+    }
+    cells.push(current.trim().to_string());
+    cells
 }
 
 fn inline_markup(value: &str) -> String {

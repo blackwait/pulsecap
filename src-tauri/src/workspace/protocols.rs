@@ -240,7 +240,7 @@ pub async fn websocket(spec: WebSocketSpec) -> Result<ProtocolResult> {
         } else {
             text.clone()
         };
-        writer.send(Message::Text(data.clone().into())).await?;
+        writer.send(Message::Text(data.clone())).await?;
         messages.push(record("out", "text", data));
     }
 
@@ -325,6 +325,10 @@ pub async fn sse(spec: SseSpec) -> Result<ProtocolResult> {
             break;
         };
         buffer.push_str(&String::from_utf8_lossy(&chunk));
+        // 背压：服务端一直不发事件分隔符时 buffer 会无限增长，超限主动断开
+        if buffer.len() > 16 * 1024 * 1024 {
+            anyhow::bail!("SSE 缓冲超过 16MB（服务端可能未按规范分隔事件）");
+        }
         while let Some(index) = buffer.find("\n\n").or_else(|| buffer.find("\r\n\r\n")) {
             let separator_len = if buffer[index..].starts_with("\r\n\r\n") {
                 4
@@ -489,12 +493,21 @@ pub async fn reflect_grpc(endpoint: String, timeout_ms: u64) -> Result<GrpcSchem
     .context("gRPC 反射请求超时")??;
     let mut stream = response.into_inner();
     let mut services = Vec::new();
-    while let Some(item) = stream.message().await? {
+    // 反射读取整体超时 + 条数上限，防止恶意端点无限推送撑爆内存
+    let read_deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.clamp(100, 300_000));
+    loop {
+        let item = tokio::time::timeout_at(read_deadline, stream.message())
+            .await
+            .context("gRPC 反射读取超时")??;
+        let Some(item) = item else { break };
         if let Some(tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse::ListServicesResponse(list)) = item.message_response {
             services.extend(list.service.into_iter().map(|service| GrpcService {
                 name: service.name,
                 methods: Vec::new(),
             }));
+            if services.len() > 10_000 {
+                anyhow::bail!("gRPC 反射服务数超过 10000 上限");
+            }
         }
     }
     services.sort_by(|left, right| left.name.cmp(&right.name));
@@ -525,12 +538,21 @@ pub async fn reflect_grpc(endpoint: String, timeout_ms: u64) -> Result<GrpcSchem
     let mut stream = response.into_inner();
     let mut descriptors = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    while let Some(item) = stream.message().await? {
+    let mut total_bytes = 0usize;
+    loop {
+        let item = tokio::time::timeout_at(read_deadline, stream.message())
+            .await
+            .context("gRPC 描述符读取超时")??;
+        let Some(item) = item else { break };
         if let Some(
             tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse::FileDescriptorResponse(files),
         ) = item.message_response
         {
             for bytes in files.file_descriptor_proto {
+                total_bytes += bytes.len();
+                if total_bytes > 32 * 1024 * 1024 {
+                    anyhow::bail!("gRPC 描述符总大小超过 32MB 上限");
+                }
                 let descriptor = prost_types::FileDescriptorProto::decode(bytes.as_slice())?;
                 let key = descriptor.name.clone().unwrap_or_default();
                 if seen.insert(key) {
@@ -584,7 +606,7 @@ pub async fn grpc_unary(spec: GrpcSpec) -> Result<ProtocolResult> {
                 tonic::Request::new(request_messages.into_iter().next().unwrap_or_default());
             apply_grpc_metadata(&mut request, &spec.metadata)?;
             let response =
-                tokio::time::timeout(timeout, client.unary(request, path, RawCodec::default()))
+                tokio::time::timeout(timeout, client.unary(request, path, RawCodec))
                     .await
                     .context("gRPC 请求超时")??;
             let metadata = collect_grpc_metadata(response.metadata());
@@ -596,7 +618,7 @@ pub async fn grpc_unary(spec: GrpcSpec) -> Result<ProtocolResult> {
             apply_grpc_metadata(&mut request, &spec.metadata)?;
             let response = tokio::time::timeout(
                 timeout,
-                client.client_streaming(request, path, RawCodec::default()),
+                client.client_streaming(request, path, RawCodec),
             )
             .await
             .context("gRPC client streaming 请求超时")??;
@@ -610,7 +632,7 @@ pub async fn grpc_unary(spec: GrpcSpec) -> Result<ProtocolResult> {
             apply_grpc_metadata(&mut request, &spec.metadata)?;
             let response = tokio::time::timeout(
                 timeout,
-                client.server_streaming(request, path, RawCodec::default()),
+                client.server_streaming(request, path, RawCodec),
             )
             .await
             .context("gRPC server streaming 连接超时")??;
@@ -621,7 +643,7 @@ pub async fn grpc_unary(spec: GrpcSpec) -> Result<ProtocolResult> {
             apply_grpc_metadata(&mut request, &spec.metadata)?;
             let response = tokio::time::timeout(
                 timeout,
-                client.streaming(request, path, RawCodec::default()),
+                client.streaming(request, path, RawCodec),
             )
             .await
             .context("gRPC 双向流连接超时")??;

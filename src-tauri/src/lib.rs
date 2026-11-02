@@ -208,9 +208,10 @@ pub fn run() {
 
 #[tauri::command]
 async fn generate_user_tokens(
+    state: tauri::State<'_, Arc<AppState>>,
     uid: String,
 ) -> Result<token_generator::TokenGenerationResult, String> {
-    token_generator::generate(&uid).await
+    token_generator::generate(&state.app_dir, &uid).await
 }
 
 /// 无 UI 的 Collection Runner 入口，供 `pulsecap-runner` 二进制调用。
@@ -259,4 +260,16 @@ fn option_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2)
         .find(|pair| pair[0] == name)
         .map(|pair| pair[1].as_str())
+}
+
+/// 启动系统外部工具（macOS `open` / Windows `explorer`）后立即在后台回收子进程，
+/// 避免长期运行时僵尸进程堆积。
+///
+/// @author duanwei
+pub(crate) fn spawn_and_reap(mut command: std::process::Command) {
+    std::thread::spawn(move || {
+        if let Ok(mut child) = command.spawn() {
+            let _ = child.wait();
+        }
+    });
 }

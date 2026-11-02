@@ -148,7 +148,7 @@ impl RunnerRegistry {
         self.inner
             .lock()
             .get(run_id)
-            .map_or(true, |state| state.cancelled)
+            .is_none_or(|state| state.cancelled)
     }
 
     pub fn finish(&self, run_id: &str) {

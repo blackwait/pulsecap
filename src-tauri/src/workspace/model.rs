@@ -103,10 +103,11 @@ pub struct SourceRef {
 }
 
 /// 同步状态：让用户一眼看出哪些接口源码已经变了或被删了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncState {
     /// 手工创建，同步永不触碰
+    #[default]
     Manual,
     /// 与源码一致
     Synced,
@@ -132,12 +133,6 @@ pub struct PreRequestOperation {
     pub method: String,
     #[serde(default)]
     pub url: String,
-}
-
-impl Default for SyncState {
-    fn default() -> Self {
-        Self::Manual
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

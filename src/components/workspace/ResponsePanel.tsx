@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Search, Terminal, XCircle } from "lucide-react";
 import type { ApiSchema, FieldDoc, ResponseResult } from "../../workspaceTypes";
 import { CodeTextEditor } from "./CodeTextEditor";
+import { sniffImageMimeFromB64 } from "../../lib/byteSniff";
 import { formatJsonBodyText, tryFormatJson } from "../../lib/jsonFormat";
 
 type PanelTab = "body" | "cookies" | "headers" | "tests" | "sent" | "schema" | "diff";
@@ -14,6 +15,12 @@ export function ResponsePanel(props: {
   previousResponse?: ResponseResult | null;
 }) {
   const [tab, setTab] = useState<PanelTab>("body");
+
+  // Schema/Diff 页签按数据动态显示：切到无 schema/无对比的接口时回退到 Body，避免内容区空白
+  useEffect(() => {
+    if (tab === "schema" && !props.schema) setTab("body");
+    else if (tab === "diff" && !props.previousResponse) setTab("body");
+  }, [tab, props.schema, props.previousResponse]);
 
   if (props.loading) {
     return (
@@ -317,31 +324,6 @@ function TestResultsView(props: { response: ResponseResult }) {
   );
 }
 
-function sniffImageMimeFromB64(b64?: string | null): string | null {
-  if (!b64) return null;
-  try {
-    const s = b64.replace(/\s+/g, "").slice(0, 64);
-    const bin = atob(s.slice(0, s.length - (s.length % 4)));
-    const b = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
-    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
-    if (b.length >= 6) {
-      const sig = String.fromCharCode(...b.slice(0, 6));
-      if (sig === "GIF87a" || sig === "GIF89a") return "image/gif";
-    }
-    if (b.length >= 12) {
-      const riff = String.fromCharCode(...b.slice(0, 4));
-      const webp = String.fromCharCode(...b.slice(8, 12));
-      if (riff === "RIFF" && webp === "WEBP") return "image/webp";
-    }
-    if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
-  } catch {
-    /* ignore */
-  }
-  return null;
-}
-
 function BodyView(props: { response: ResponseResult }) {
   const r = props.response;
   const [mode, setMode] = useState<"json" | "raw">("json");
@@ -513,28 +495,6 @@ function BodyView(props: { response: ResponseResult }) {
           }}
         />
       </div>
-    </div>
-  );
-}
-
-
-function JsonVisualize(props: { text: string }) {
-  let value: unknown;
-  try {
-    value = JSON.parse(props.text);
-  } catch {
-    return <div className="pc-empty h-full">响应不是有效 JSON</div>;
-  }
-  return <div className="p-3 font-mono text-[11px]"><JsonNode name="$" value={value} depth={0} /></div>;
-}
-
-function JsonNode(props: { name: string; value: unknown; depth: number }) {
-  const complex = typeof props.value === "object" && props.value !== null;
-  return (
-    <div style={{ paddingLeft: props.depth * 14 }} className="border-b border-line-soft/50 py-1">
-      <span className="text-[#0f766e]">{props.name}</span>
-      {!complex ? <span className="ml-2 text-[#344054]">{JSON.stringify(props.value)}</span> : <span className="ml-2 text-[#98a2b3]">{Array.isArray(props.value) ? `[${props.value.length}]` : `{${Object.keys(props.value as object).length}}`}</span>}
-      {complex ? Object.entries(props.value as Record<string, unknown>).map(([name, value]) => <JsonNode key={name} name={name} value={value} depth={props.depth + 1} />) : null}
     </div>
   );
 }

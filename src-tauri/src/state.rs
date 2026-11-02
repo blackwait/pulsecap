@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::cert::CertAuthority;
 use crate::enhanced_capture::EnhancedCaptureController;
 use crate::rules::RuleEngine;
@@ -15,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, AtomicU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -97,6 +97,10 @@ pub struct AppState {
     /// IDEA 插件配对 token，仅存本机应用数据目录。
     pub pcas_token: String,
     pub pcas_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
+    /// 串行化代理/系统代理/增强抓包的启动与停止，杜绝并发重入（如双击开始抓包）。
+    pub lifecycle_lock: tokio::sync::Mutex<()>,
+    /// LAN IP 列表缓存，避免每次 status() 都枚举网卡。
+    lan_ips_cache: Mutex<(Instant, Vec<String>)>,
 }
 
 impl AppState {
@@ -132,6 +136,11 @@ impl AppState {
             cookie_jar: RwLock::new(cookie_jar),
             pcas_token,
             pcas_shutdown_tx: Mutex::new(None),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
+            lan_ips_cache: Mutex::new((
+                Instant::now() - std::time::Duration::from_secs(120),
+                Vec::new(),
+            )),
         })
     }
 
@@ -162,17 +171,30 @@ impl AppState {
             session_count: self.store.len(),
             capturing: self.is_capturing(),
             cert_ready: true,
-            lan_ips: list_lan_ips(),
+            lan_ips: self.cached_lan_ips(),
             host_rule_count: rules.hosts.iter().filter(|h| h.enabled).count(),
             rewrite_rule_count: rules.rewrites.iter().filter(|r| r.enabled).count(),
             ssl_enabled: settings.ssl_enabled,
         }
     }
 
+    /// LAN IP 60 秒缓存：状态查询是高频路径，不能每次都枚举网卡。
+    pub(crate) fn cached_lan_ips(&self) -> Vec<String> {
+        const LAN_IPS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+        let mut cache = self.lan_ips_cache.lock();
+        if cache.0.elapsed() >= LAN_IPS_TTL {
+            *cache = (Instant::now(), list_lan_ips());
+        }
+        cache.1.clone()
+    }
+
     pub fn save_settings(&self) -> anyhow::Result<()> {
         let s = self.settings.lock().clone();
         let text = serde_json::to_string_pretty(&s)?;
-        std::fs::write(&self.settings_path, text)?;
+        // 临时文件 + rename 原子替换，避免写入中途崩溃把配置截成半截
+        let tmp_path = self.settings_path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, text)?;
+        std::fs::rename(&tmp_path, &self.settings_path)?;
         self.store.set_limits(s.max_sessions, s.body_limit_bytes);
         Ok(())
     }
@@ -220,7 +242,25 @@ fn build_cookie_jar(cookies: &[crate::workspace::model::StoredCookie]) -> anyhow
 
 fn load_settings(path: &PathBuf) -> Option<AppSettings> {
     let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut settings: AppSettings = serde_json::from_str(&text).ok()?;
+    // 落盘配置可能被手工改坏，加载时钳回合法范围
+    let defaults = AppSettings::default();
+    if settings.port == 0 {
+        settings.port = defaults.port;
+    }
+    if settings.listen_addr.trim().parse::<std::net::IpAddr>().is_err() {
+        settings.listen_addr = defaults.listen_addr;
+    }
+    if settings.max_sessions == 0 {
+        settings.max_sessions = defaults.max_sessions;
+    }
+    if settings.body_limit_bytes == 0 {
+        settings.body_limit_bytes = defaults.body_limit_bytes;
+    }
+    if settings.theme.is_empty() {
+        settings.theme = defaults.theme;
+    }
+    Some(settings)
 }
 
 pub fn list_lan_ips() -> Vec<String> {

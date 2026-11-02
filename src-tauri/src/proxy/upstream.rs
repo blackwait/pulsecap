@@ -20,6 +20,12 @@ pub async fn connect_tcp(state: &AppState, host: &str, port: u16) -> Result<TcpS
     Err(last_error.unwrap_or_else(|| anyhow!("{host}:{port} 没有可用地址")))
 }
 
+/// DNS 解析与 TCP 连接各自的超时，防止半开连接让会话任务永久悬挂。
+///
+/// @author duanwei
+const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const TCP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub fn bind_udp(state: &AppState, ipv6: bool) -> Result<UdpSocket> {
     let domain = if ipv6 { Domain::IPV6 } else { Domain::IPV4 };
     let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
@@ -42,10 +48,11 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
-    Ok(tokio::net::lookup_host((host, port))
+    let lookup = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, port)))
         .await
-        .with_context(|| format!("解析 {host}:{port}"))?
-        .collect())
+        .with_context(|| format!("解析 {host}:{port} 超时"))?
+        .with_context(|| format!("解析 {host}:{port}"))?;
+    Ok(lookup.collect())
 }
 
 async fn connect_address(address: SocketAddr, interface_index: u32) -> Result<TcpStream> {
@@ -63,7 +70,10 @@ async fn connect_address(address: SocketAddr, interface_index: u32) -> Result<Tc
         Err(error) => return Err(error.into()),
     }
     let stream = TcpStream::from_std(socket.into())?;
-    stream.writable().await?;
+    // 等待可写即连接就绪；半开连接必须有超时兜底
+    tokio::time::timeout(TCP_CONNECT_TIMEOUT, stream.writable())
+        .await
+        .with_context(|| format!("连接 {address} 超时"))??;
     if let Some(error) = stream.take_error()? {
         return Err(error.into());
     }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clock3, Database, Download, FileCode2, FilePlus2, LibraryBig, Loader2, Plus, RefreshCw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
+import { FilePlus2, Loader2, Plus, RefreshCw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
 import type { HeaderPair } from "../../types";
 import type {
   ApiItem,
@@ -506,6 +506,13 @@ export function AuthEditor(props: {
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthFlowId, setOauthFlowId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState("");
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runOAuth2 = async (refresh: boolean) => {
     if (!a || a.type !== "oauth2" || oauthBusy) return;
@@ -525,12 +532,14 @@ export function AuthEditor(props: {
       } else {
         updated = await wsOAuth2Acquire(a);
       }
-      props.onChange(updated);
+      if (mountedRef.current) props.onChange(updated);
     } catch (error) {
-      setOauthError(error instanceof Error ? error.message : String(error));
+      if (mountedRef.current) setOauthError(error instanceof Error ? error.message : String(error));
     } finally {
-      setOauthBusy(false);
-      setOauthFlowId(null);
+      if (mountedRef.current) {
+        setOauthBusy(false);
+        setOauthFlowId(null);
+      }
     }
   };
 
@@ -964,7 +973,14 @@ export function AuthEditor(props: {
             {oauthBusy && oauthFlowId && (
               <button
                 className="pc-btn-secondary !h-7 px-2.5"
-                onClick={() => void wsOAuth2Cancel(oauthFlowId)}
+                onClick={() => {
+                  void wsOAuth2Cancel(oauthFlowId);
+                  // 本地立即复位，不等后端 wsOAuth2Authorize promise（最长 180s 超时）返回
+                  if (mountedRef.current) {
+                    setOauthBusy(false);
+                    setOauthFlowId(null);
+                  }
+                }}
               >
                 <X size={12} /> 取消
               </button>
@@ -1604,99 +1620,6 @@ function MultipartTable(props: {
       >
         <Plus size={12} /> 添加字段
       </button>
-    </div>
-  );
-}
-
-function OperationEditor(props: {
-  kind: "pre" | "post";
-  value: string;
-  onChange: (v: string) => void;
-  onOpenScriptLibrary?: (target: "pre" | "post") => void;
-}) {
-  const title = props.kind === "pre" ? "添加前置操作" : "添加后置操作";
-  const insert = (snippet: string) => {
-    const prefix = props.value.trim() ? `${props.value}\n\n` : "";
-    props.onChange(`${prefix}${snippet}`);
-  };
-  const actions = [
-    {
-      label: "设置变量",
-      icon: <Database size={20} className="text-[#0f766e]" />,
-      snippet: "pm.variables.set(\"name\", \"value\");",
-    },
-    {
-      label: "脚本",
-      icon: <FileCode2 size={20} className="text-[#2f96ff]" />,
-      snippet: props.kind === "pre" ? "console.log(\"request\", pm.request.url);" : "console.log(\"response\", pm.response.code);",
-    },
-    {
-      label: "断言模板",
-      icon: <LibraryBig size={20} className="text-[#ff6b1a]" />,
-      snippet: "pm.test(\"状态码为 200\", () => {\n  pm.response.to.have.status(200);\n});",
-    },
-    {
-      label: "发送子请求",
-      icon: <Clock3 size={20} className="text-[#2f96ff]" />,
-      snippet: "pm.sendRequest({ url: \"https://example.com\", method: \"GET\" }, (error, response) => {\n  if (error) throw error;\n  console.log(response.code);\n});",
-    },
-    {
-      label: "从项目脚本库导入",
-      icon: <Download size={20} className="text-[#667085]" />,
-      snippet: "pm.variables.set(\"importedValue\", pm.variables.get(\"sourceValue\"));",
-    },
-  ];
-
-  return (
-    <div className="min-h-full bg-[#fafbff] px-4 py-4">
-      <button
-        className="flex h-10 w-full items-center justify-center rounded-[10px] border border-dashed border-[#cfd6e3] bg-white text-[13px] font-semibold text-[#0f766e] hover:border-[#0f766e] hover:bg-[#f8fbff]"
-        onClick={() => insert(props.kind === "pre" ? "// 前置操作" : "// 后置操作")}
-      >
-        <Plus size={13} className="mr-1" /> {title}
-      </button>
-
-      <div className="mt-2 overflow-hidden rounded-[10px] border border-line-soft bg-white shadow-[0_12px_28px_rgba(37,50,75,0.05)]">
-        <div className="px-4 py-2 text-[12px] text-[#667085]">新增</div>
-        <div className="grid gap-0.5 px-2 pb-2">
-          {actions.slice(0, 4).map((action) => (
-            <button
-              key={action.label}
-              className="flex h-8 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
-              onClick={() => insert(action.snippet)}
-            >
-              {action.icon}
-              {action.label}
-            </button>
-          ))}
-        </div>
-        <div className="border-t border-line-soft px-4 py-2 text-[12px] text-[#667085]">导入</div>
-        <div className="px-2 pb-2">
-          <button
-            className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] font-medium text-[#344054] hover:bg-[#f0fdfa]"
-            onClick={() => {
-              if (props.onOpenScriptLibrary) props.onOpenScriptLibrary(props.kind);
-              else insert(actions[4].snippet);
-            }}
-          >
-            {actions[4].icon}
-            {actions[4].label}
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-3 overflow-hidden rounded-[10px] border border-line-soft bg-white">
-        <div className="border-b border-line-soft px-4 py-2 text-[12px] font-semibold text-[#667085]">
-          脚本内容
-        </div>
-        <textarea
-          className="h-[150px] w-full resize-none border-0 bg-white px-4 py-3 font-mono text-[12px] leading-relaxed text-[#344054] outline-none placeholder:text-[#c5cad5]"
-          spellCheck={false}
-          placeholder={props.kind === "pre" ? "在发送请求前执行，例如签名、变量准备。" : "在响应返回后执行，例如断言、提取变量。"}
-          value={props.value}
-          onChange={(e) => props.onChange(e.target.value)}
-        />
-      </div>
     </div>
   );
 }

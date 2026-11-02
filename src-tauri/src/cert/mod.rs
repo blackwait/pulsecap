@@ -1,25 +1,39 @@
-#![allow(dead_code)]
 pub mod install;
 use anyhow::{anyhow, Context, Result};
+use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
-    KeyUsagePurpose, SanType,
+    KeyUsagePurpose,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 use time::OffsetDateTime;
+
+/// 已签发站点证书的缓存条目。
+struct CachedLeaf {
+    issued_at: Instant,
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+}
+
+/// 站点证书缓存上限与有效期：防止长时间运行内存无界增长。
+const LEAF_CACHE_CAPACITY: usize = 512;
+const LEAF_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 #[derive(Clone)]
 pub struct CertAuthority {
     pub root_cert_pem: String,
-    pub root_key_pem: String, // kept for export/debug
     pub fingerprint_sha256: String,
     pub cert_dir: PathBuf,
     pub cert_path: PathBuf,
     key_pair: Arc<KeyPair>,
     root_cert: Arc<Certificate>,
+    /// 站点证书签发缓存：同一 host 的 ECDSA 密钥对生成不必每次连接都重来
+    leaf_cache: Arc<Mutex<HashMap<String, CachedLeaf>>>,
 }
 
 impl CertAuthority {
@@ -32,7 +46,27 @@ impl CertAuthority {
         if cert_path.exists() && key_path.exists() {
             let root_cert_pem = fs::read_to_string(&cert_path)?;
             let root_key_pem = fs::read_to_string(&key_path)?;
-            return Self::from_pem(root_cert_pem, root_key_pem, cert_dir, cert_path);
+            match Self::from_pem(
+                root_cert_pem.clone(),
+                root_key_pem.clone(),
+                cert_dir.clone(),
+                cert_path.clone(),
+            ) {
+                Ok(ca) => return Ok(ca),
+                // 证书/私钥文件损坏不应让应用无法启动：备份损坏文件后重新生成 CA
+                Err(error) => {
+                    tracing::warn!("根证书文件损坏，备份后重新生成: {error:#}");
+                    let stamp = OffsetDateTime::now_utc().unix_timestamp();
+                    let _ = fs::rename(
+                        &cert_path,
+                        cert_dir.join(format!("PulseCapRootCA.cer.broken-{stamp}")),
+                    );
+                    let _ = fs::rename(
+                        &key_path,
+                        cert_dir.join(format!("PulseCapRootCA.key.broken-{stamp}")),
+                    );
+                }
+            }
         }
 
         let mut params = CertificateParams::default();
@@ -65,14 +99,7 @@ impl CertAuthority {
             fs::set_permissions(&key_path, perms)?;
         }
 
-        Ok(Self::from_parts(
-            root_cert_pem,
-            root_key_pem,
-            cert_dir,
-            cert_path,
-            key_pair,
-            root_cert,
-        )?)
+        Self::from_parts(root_cert_pem, cert_dir, cert_path, key_pair, root_cert)
     }
 
     fn from_pem(
@@ -88,19 +115,11 @@ impl CertAuthority {
         let root_cert = params
             .self_signed(&key_pair)
             .context("reconstruct root cert")?;
-        Self::from_parts(
-            root_cert_pem,
-            root_key_pem,
-            cert_dir,
-            cert_path,
-            key_pair,
-            root_cert,
-        )
+        Self::from_parts(root_cert_pem, cert_dir, cert_path, key_pair, root_cert)
     }
 
     fn from_parts(
         root_cert_pem: String,
-        root_key_pem: String,
         cert_dir: PathBuf,
         cert_path: PathBuf,
         key_pair: KeyPair,
@@ -114,12 +133,12 @@ impl CertAuthority {
         };
         let ca = Self {
             root_cert_pem,
-            root_key_pem,
             fingerprint_sha256,
             cert_dir,
             cert_path,
             key_pair: Arc::new(key_pair),
             root_cert: Arc::new(root_cert),
+            leaf_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         // 确保 PEM / DER 双格式可导出
         let _ = ca.ensure_export_files();
@@ -177,16 +196,19 @@ impl CertAuthority {
     }
 
     pub fn issue_for_host(&self, host: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+        // 命中缓存直接返回：同一 host 的密钥对生成是 MITM 热路径上的明显开销
+        if let Some(cached) = self.leaf_cache.lock().get(host) {
+            if cached.issued_at.elapsed() < LEAF_CACHE_TTL {
+                return Ok((cached.cert_der.clone(), cached.key_der.clone()));
+            }
+        }
+
+        // CertificateParams::new 已按 IP/DNS 自动正确设置 SAN，无需（也不能再）手工追加，
+        // 否则会产生重复 SAN 或把 IP 当 DNS 名的错误证书
         let mut params = CertificateParams::new(vec![host.to_string()])?;
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host);
         params.distinguished_name = dn;
-        params.subject_alt_names.push(SanType::DnsName(
-            host.try_into().map_err(|e| anyhow!("{e:?}"))?,
-        ));
-        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-            params.subject_alt_names.push(SanType::IpAddress(ip));
-        }
         let now = OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::minutes(5);
         params.not_after = now + time::Duration::days(825);
@@ -198,7 +220,29 @@ impl CertAuthority {
 
         let key_pair = KeyPair::generate()?;
         let cert = params.signed_by(&key_pair, self.root_cert.as_ref(), self.key_pair.as_ref())?;
-        Ok((cert.der().to_vec(), key_pair.serialize_der()))
+        let cert_der = cert.der().to_vec();
+        let key_der = key_pair.serialize_der();
+
+        let mut cache = self.leaf_cache.lock();
+        if cache.len() >= LEAF_CACHE_CAPACITY {
+            // 满了就淘汰最旧的一条，保持内存有界
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.issued_at)
+                .map(|(host, _)| host.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(
+            host.to_string(),
+            CachedLeaf {
+                issued_at: Instant::now(),
+                cert_der: cert_der.clone(),
+                key_der: key_der.clone(),
+            },
+        );
+        Ok((cert_der, key_der))
     }
 }
 

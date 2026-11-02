@@ -18,6 +18,12 @@ const isTauri = () =>
   // @ts-expect-error tauri global
   (window.__TAURI_INTERNALS__ != null || window.__TAURI__ != null);
 
+/**
+ * 浏览器预览 mock 仅在 dev 环境生效：生产 bundle 中 import.meta.env.DEV 为 false，
+ * vite 会替换并 tree-shake 掉假数据分支，杜绝"假抓包中 + 假会话"混进桌面端。
+ */
+const PREVIEW_MOCK = !isTauri() && import.meta.env.DEV;
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) {
     throw new Error("NOT_TAURI");
@@ -26,12 +32,12 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 /* ============================================================
- * 浏览器预览 mock（仅非 Tauri 环境；Tauri App 内始终走真实命令）
+ * 浏览器预览 mock（仅 dev 非 Tauri 环境；Tauri App 内始终走真实命令）
  * 用于 pixel-perfect 设计预览：列表 / 详情 / JSON 高亮可见
  * ==========================================================*/
 const MOCK_HOSTS = [
   "yupao-test.yupaowang.com",
-  "192.168.66.163",
+  "192.0.2.1",
   "cdn.yupaowang.com",
   "cn.bing.com",
   "fonts.gstatic.com",
@@ -132,7 +138,7 @@ export async function stopProxy(): Promise<ProxyStatus> {
 }
 
 export async function getProxyStatus(): Promise<ProxyStatus> {
-  if (!isTauri()) {
+  if (PREVIEW_MOCK) {
     return {
       running: true,
       port: 9080,
@@ -146,7 +152,7 @@ export async function getProxyStatus(): Promise<ProxyStatus> {
       session_count: 28,
       capturing: true,
       cert_ready: true,
-      lan_ips: ["192.168.66.163"],
+      lan_ips: ["192.0.2.1"],
       host_rule_count: 0,
       rewrite_rule_count: 0,
       ssl_enabled: true,
@@ -180,12 +186,12 @@ export async function restoreEnhancedCaptureSafe(): Promise<ProxyStatus> {
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
-  if (!isTauri()) return mockSessions();
+  if (PREVIEW_MOCK) return mockSessions();
   return call("list_sessions");
 }
 
 export async function getSession(id: string): Promise<SessionDetail> {
-  if (!isTauri()) return mockDetail(id);
+  if (PREVIEW_MOCK) return mockDetail(id);
   return call("get_session", { id });
 }
 
@@ -217,14 +223,17 @@ export async function getSettings(): Promise<AppSettings> {
   return call("get_settings");
 }
 
+/** 云同步默认服务器地址（自建服务，前端两处引用收敛为一个常量）。 */
+export const DEFAULT_CLOUD_SERVER_URL = "http://118.24.80.208:8080";
+
 export async function setSettings(settings: AppSettings): Promise<AppSettings> {
   return call("set_settings", { settings });
 }
 
 export async function cloudGetSettings(): Promise<CloudSyncSettings> {
-  if (!isTauri()) {
+  if (PREVIEW_MOCK) {
     return {
-      server_url: "http://118.24.80.208:8080",
+      server_url: DEFAULT_CLOUD_SERVER_URL,
       project_name: "pulsecap.workspace",
       username: "",
       logged_in: false,
@@ -308,7 +317,7 @@ export async function revealAppDir(): Promise<string> {
 }
 
 export async function copyAsCurl(id: string): Promise<string> {
-  if (!isTauri()) {
+  if (PREVIEW_MOCK) {
     const d = mockDetail(id);
     return `curl -X ${d.method} '${d.url}'`;
   }

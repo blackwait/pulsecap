@@ -3,10 +3,12 @@ mod upstream;
 
 use crate::cert::CertAuthority;
 use crate::state::AppState;
-use crate::store::{HeaderPair, SessionStore, TrafficSource};
+use crate::store::{HeaderPair, NewSession, SessionStore, TrafficSource};
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
-use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, HOST};
+use http::header::{
+    HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, UPGRADE,
+};
 use http::{Method, Request, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -26,7 +28,24 @@ use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
-type BoxBody = http_body_util::Full<Bytes>;
+/// 响应体统一类型：支持整包（Full）与流式回源（Incoming + tee 捕获）。
+type BoxBody = http_body_util::combinators::UnsyncBoxBody<Bytes, hyper::Error>;
+
+/// 客户端请求体在内存中的硬上限：超出直接拒绝，防止异常客户端耗尽代理内存。
+const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024 * 1024;
+/// 上游 TCP 连接 / TLS 握手超时。
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// MITM 场景等待客户端 TLS 握手的超时：连上但不握手的半开连接不能永久悬挂。
+const TLS_ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// 代理并发连接上限：超出后排队（背压），避免无界 tokio::spawn 耗尽资源。
+const MAX_CONCURRENT_CONNECTIONS: usize = 512;
+
+/// 构造整包响应体。
+fn full_body(bytes: Bytes) -> BoxBody {
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
 
 #[derive(Clone)]
 struct ProxyContext {
@@ -34,6 +53,7 @@ struct ProxyContext {
     ca: Arc<CertAuthority>,
     app: AppHandle,
     state: Arc<AppState>,
+    conn_limit: Arc<tokio::sync::Semaphore>,
 }
 
 pub async fn start_proxy_server(
@@ -90,6 +110,7 @@ pub async fn start_proxy_server(
         ca: state.ca.clone(),
         app: app.clone(),
         state: state.clone(),
+        conn_limit: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS)),
     };
 
     loop {
@@ -110,6 +131,10 @@ pub async fn start_proxy_server(
                 let _ = stream.set_nodelay(true);
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
+                    // 并发许可背压：连接数打满时新连接排队而不是无限堆积任务
+                    let Ok(_permit) = ctx.conn_limit.clone().acquire_owned().await else {
+                        return;
+                    };
                     if let Err(e) = handle_client(stream, peer, ctx).await {
                         tracing::debug!("client error: {e:#}");
                     }
@@ -126,6 +151,9 @@ pub async fn start_proxy_server(
                 let _ = stream.set_nodelay(true);
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
+                    let Ok(_permit) = ctx.conn_limit.clone().acquire_owned().await else {
+                        return;
+                    };
                     if let Err(error) = socks::handle(stream, peer, ctx).await {
                         tracing::debug!("SOCKS client error: {error:#}");
                     }
@@ -157,7 +185,11 @@ async fn dispatch(
     peer: SocketAddr,
     ctx: ProxyContext,
 ) -> Result<Response<BoxBody>, hyper::Error> {
-    if req.method() == Method::GET {
+    // 本地引导页只服务“直连 PulseCap”的请求（origin-form 或 authority 指向本机监听口）。
+    // 代理形态的 `GET http://任意站点/cert` 必须照常转发，否则破坏代理语义并泄露本机指纹。
+    let is_local_direct =
+        req.uri().authority().is_none() || is_self_authority(req.uri(), &ctx.state);
+    if req.method() == Method::GET && is_local_direct {
         let path = req.uri().path();
         // Android/iOS 安装器更认 .crt；默认 /cert 下发 CRT（PEM 编码 + .crt 文件名）
         if path == "/cert"
@@ -192,6 +224,38 @@ async fn dispatch(
     handle_http(req, peer, ctx, false).await
 }
 
+/// 判断 absolute-form 请求的目标是否就是本代理自身（避免转发回环）。
+///
+/// @author duanwei
+fn is_self_authority(uri: &Uri, state: &AppState) -> bool {
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    let settings = state.settings.lock();
+    if authority.port_u16() != Some(settings.port) {
+        return false;
+    }
+    let host = authority.host();
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            if ip.is_loopback() {
+                return true;
+            }
+            // 本机局域网 IP:端口 也算直连自己
+            let listen_specific = settings
+                .listen_addr
+                .parse::<std::net::IpAddr>()
+                .map(|listen| !listen.is_unspecified() && listen == ip)
+                .unwrap_or(false);
+            listen_specific || state.cached_lan_ips().iter().any(|lan| lan == host)
+        }
+        Err(_) => false,
+    }
+}
+
 fn cert_response(ctx: &ProxyContext, format: &str) -> Response<BoxBody> {
     // 说明：
     // - Android「安装证书」对话框通常识别 .crt / .cer
@@ -212,13 +276,13 @@ fn cert_response(ctx: &ProxyContext, format: &str) -> Response<BoxBody> {
             )
         }
         "pem" => (
-            Bytes::from(ctx.ca.root_cert_pem.clone()),
+            ctx.ca.root_cert_pem.clone().into(),
             "application/x-pem-file",
             "PulseCapRootCA.pem",
         ),
         // 默认 crt：PEM 字节 + .crt 文件名 + x509 CA content-type
         _ => (
-            Bytes::from(ctx.ca.root_cert_pem.clone()),
+            ctx.ca.root_cert_pem.clone().into(),
             "application/x-x509-ca-cert",
             "PulseCapRootCA.crt",
         ),
@@ -230,7 +294,7 @@ fn cert_response(ctx: &ProxyContext, format: &str) -> Response<BoxBody> {
             "Content-Disposition",
             format!("attachment; filename=\"{filename}\""),
         )
-        .body(Full::new(body))
+        .body(full_body(body))
         .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "cert error"))
 }
 
@@ -238,15 +302,15 @@ fn text_response(status: StatusCode, body: &str) -> Response<BoxBody> {
     Response::builder()
         .status(status)
         .header("Content-Type", "text/plain; charset=utf-8")
-        .body(Full::new(Bytes::from(body.to_string())))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"error"))))
+        .body(full_body(Bytes::from(body.to_string())))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::from_static(b"error"))))
 }
 
 fn html_response(body: String) -> Response<BoxBody> {
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/html; charset=utf-8")
-        .body(Full::new(Bytes::from(body)))
+        .body(full_body(Bytes::from(body)))
         .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "html error"))
 }
 
@@ -330,14 +394,10 @@ async fn handle_connect(
         return Ok(text_response(StatusCode::BAD_REQUEST, "missing authority"));
     }
 
-    let host = authority
-        .rsplit_once(':')
-        .map(|(h, _)| h.to_string())
-        .unwrap_or_else(|| authority.clone());
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, p)| p.parse().ok())
-        .unwrap_or(443);
+    // 用 Authority 解析兼容 IPv6 字面量（[::1]:443），host() 会自动剥离方括号
+    let Some((host, port)) = parse_connect_authority(&authority) else {
+        return Ok(text_response(StatusCode::BAD_REQUEST, "bad authority"));
+    };
 
     let ssl_enabled = {
         let settings = ctx.state.settings.lock();
@@ -366,8 +426,21 @@ async fn handle_connect(
 
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .body(Full::new(Bytes::new()))
+        .body(full_body(Bytes::new()))
         .unwrap())
+}
+
+/// 解析 CONNECT 的 authority（host:port / [::1]:443 / 裸域名默认 443）。
+///
+/// @author duanwei
+fn parse_connect_authority(authority: &str) -> Option<(String, u16)> {
+    let parsed = authority.parse::<http::uri::Authority>().ok()?;
+    let host = parsed.host().to_string();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port_u16().unwrap_or(443);
+    Some((host, port))
 }
 
 async fn passthrough_tunnel(
@@ -396,8 +469,10 @@ async fn handle_socks_tcp(
         .await
         .context("等待 SOCKS 目标发送首包超时")??;
     let is_tls = read >= 3 && prefix[0] == 0x16 && prefix[1] == 0x03;
+    // 注意：不要把 "CON" 当 HTTP——TUN 透明转发场景客户端不会发 CONNECT（那是代理协议），
+    // 误判会把非 HTTP 流量送进 HTTP 服务直接解析失败
     let is_http = read >= 3
-        && ["GET", "POS", "PUT", "PAT", "DEL", "HEA", "OPT", "CON"]
+        && ["GET", "POS", "PUT", "PAT", "DEL", "HEA", "OPT"]
             .iter()
             .any(|method| prefix.starts_with(method.as_bytes()));
     let ssl_enabled = {
@@ -481,10 +556,13 @@ where
         .with_single_cert(certs, key)
         .map_err(|error| anyhow!("tls config: {error}"))?;
     server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let tls_stream = TlsAcceptor::from(Arc::new(server_config))
-        .accept(stream)
-        .await
-        .context("tls accept")?;
+    let tls_stream = tokio::time::timeout(
+        TLS_ACCEPT_TIMEOUT,
+        TlsAcceptor::from(Arc::new(server_config)).accept(stream),
+    )
+    .await
+    .context("等待客户端 TLS 握手超时")?
+    .context("tls accept")?;
     let service = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
         let authority = authority.clone();
@@ -497,6 +575,7 @@ where
         .preserve_header_case(true)
         .title_case_headers(true)
         .serve_connection(TokioIo::new(tls_stream), service)
+        .with_upgrades()
         .await
         .ok();
     Ok(())
@@ -525,7 +604,10 @@ async fn mitm_tunnel(
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
     let io = TokioIo::new(upgraded);
-    let tls_stream = acceptor.accept(io).await.context("tls accept")?;
+    let tls_stream = tokio::time::timeout(TLS_ACCEPT_TIMEOUT, acceptor.accept(io))
+        .await
+        .context("等待客户端 TLS 握手超时")?
+        .context("tls accept")?;
     let tls_io = TokioIo::new(tls_stream);
     tracing::debug!("MITM host={host} port={port}");
 
@@ -542,6 +624,7 @@ async fn mitm_tunnel(
         .preserve_header_case(true)
         .title_case_headers(true)
         .serve_connection(tls_io, svc)
+        .with_upgrades()
         .await
         .ok();
     Ok(())
@@ -573,7 +656,7 @@ fn ensure_absolute_uri(mut req: Request<Incoming>, host: &str, https: bool) -> R
 }
 
 async fn handle_http(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     peer: SocketAddr,
     ctx: ProxyContext,
     https: bool,
@@ -595,6 +678,8 @@ async fn handle_http(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.eq_ignore_ascii_case("websocket"))
         .unwrap_or(false);
+    // WebSocket 升级请求：在消费 req 前取出客户端升级句柄，供 101 后接管字节流
+    let client_on_upgrade = is_websocket.then(|| hyper::upgrade::on(&mut req));
     let source = classify_source(peer);
     let mut req_headers = header_pairs(req.headers());
 
@@ -629,19 +714,19 @@ async fn handle_http(
     let id = Uuid::new_v4().to_string();
     let capturing = ctx.state.is_capturing();
     if capturing {
-        let summary = ctx.store.begin(
-            id.clone(),
-            method.as_str().to_string(),
-            url.clone(),
-            host.clone(),
-            path.clone(),
-            protocol.clone(),
+        let summary = ctx.store.begin(NewSession {
+            id: id.clone(),
+            method: method.as_str().to_string(),
+            url: url.clone(),
+            host: host.clone(),
+            path: path.clone(),
+            protocol: protocol.clone(),
             http_version,
             is_websocket,
             source,
-            Some(peer.ip().to_string()),
-            req_headers.clone(),
-        );
+            remote_ip: Some(peer.ip().to_string()),
+            req_headers: req_headers.clone(),
+        });
         let summary = if !applied.matched_rule_names.is_empty() {
             ctx.store
                 .set_process_name(
@@ -656,19 +741,34 @@ async fn handle_http(
     }
 
     let (parts, body) = req.into_parts();
-    let body_bytes = match body.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
+    let body_bytes = match collect_request_body(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(c) => c,
+        Err(CollectError::TooLarge) => {
             if capturing {
                 if let Some(s) = ctx.store.finish_err(
                     &id,
-                    format!("read request body: {e}"),
+                    format!("请求体超过 {}MB 内存上限", MAX_REQUEST_BODY_BYTES / 1024 / 1024),
                     started.elapsed().as_secs_f64() * 1000.0,
                 ) {
                     let _ = ctx.app.emit("proxy://session_upsert", s);
                 }
             }
-            return Ok(text_response(StatusCode::BAD_GATEWAY, "bad request body"));
+            return Ok(text_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body exceeds proxy memory limit",
+            ));
+        }
+        Err(CollectError::Read(error)) => {
+            if capturing {
+                if let Some(s) = ctx.store.finish_err(
+                    &id,
+                    format!("read request body: {error}"),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                ) {
+                    let _ = ctx.app.emit("proxy://session_upsert", s);
+                }
+            }
+            return Ok(text_response(StatusCode::BAD_REQUEST, "bad request body"));
         }
     };
     if capturing {
@@ -703,16 +803,12 @@ async fn handle_http(
         return Ok(Response::builder()
             .status(StatusCode::from_u16(mock.status).unwrap_or(StatusCode::OK))
             .header(CONTENT_TYPE, mock.content_type)
-            .body(Full::new(body))
+            .body(full_body(body))
             .unwrap_or_else(|_| text_response(StatusCode::OK, "")));
     }
 
     // Hosts rewrite for connect target
-    let mut upstream_uri = if parts.uri.scheme().is_some() {
-        url.parse::<Uri>().unwrap_or(parts.uri.clone())
-    } else {
-        url.parse::<Uri>().unwrap_or(parts.uri.clone())
-    };
+    let mut upstream_uri = url.parse::<Uri>().unwrap_or(parts.uri.clone());
     if let Some(h) = upstream_uri.host() {
         let mapped = ctx.state.rules.resolve_host(h);
         if mapped != h {
@@ -751,27 +847,55 @@ async fn handle_http(
         header_map,
         body_bytes,
         https,
+        is_websocket,
         &ctx.state,
     )
     .await
     {
-        Ok((status, res_headers_map, res_body)) => {
+        Ok(upstream) => {
+            let UpstreamResponse {
+                status,
+                headers: res_headers_map,
+                body: upstream_body,
+                upgrade: upstream_upgrade,
+            } = upstream;
             let mut res_headers = header_pairs(&res_headers_map);
             ctx.state
                 .rules
                 .apply_response_headers(&url, &mut res_headers);
-            if capturing {
-                if let Some(s) = ctx.store.finish_ok(
-                    &id,
-                    status.as_u16(),
-                    res_headers.clone(),
-                    res_body.clone(),
-                    started.elapsed().as_secs_f64() * 1000.0,
-                ) {
-                    let _ = ctx.app.emit("proxy://session_upsert", s);
-                    let _ = ctx.app.emit("proxy://status", ctx.state.status());
+
+            // WebSocket 101：接管双方升级后的字节流双向透传（帧级解析暂不支持）
+            if let (Some(client_upgrade), Some(upstream_upgrade)) =
+                (client_on_upgrade, upstream_upgrade)
+            {
+                let mut builder = Response::builder().status(status);
+                for h in &res_headers {
+                    if let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(h.name.as_bytes()),
+                        HeaderValue::from_str(&h.value),
+                    ) {
+                        builder = builder.header(name, val);
+                    }
                 }
+                let relay_ctx = ctx.clone();
+                let relay_headers = res_headers.clone();
+                let relay_id = id.clone();
+                tokio::spawn(async move {
+                    relay_websocket(
+                        relay_ctx,
+                        relay_id,
+                        relay_headers,
+                        client_upgrade,
+                        upstream_upgrade,
+                        started,
+                    )
+                    .await;
+                });
+                return Ok(builder
+                    .body(full_body(Bytes::new()))
+                    .unwrap_or_else(|_| text_response(StatusCode::OK, "")));
             }
+
             let mut builder = Response::builder().status(status);
             for h in &res_headers {
                 if let (Ok(name), Ok(val)) = (
@@ -784,9 +908,26 @@ async fn handle_http(
                     builder = builder.header(name, val);
                 }
             }
-            Ok(builder
-                .body(Full::new(res_body))
-                .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
+            if capturing {
+                // 流式回源 + tee 捕获：字节即时转发给客户端，抓包只按上限截取前缀，
+                // 大文件下载与 SSE 长连接不再把进程内存打爆
+                let tee = TeeBody::new(
+                    upstream_body,
+                    ctx.clone(),
+                    id.clone(),
+                    status.as_u16(),
+                    res_headers,
+                    started,
+                    ctx.store.body_limit(),
+                );
+                Ok(builder
+                    .body(tee.boxed_unsync())
+                    .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
+            } else {
+                Ok(builder
+                    .body(upstream_body.boxed_unsync())
+                    .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
+            }
         }
         Err(e) => {
             if capturing {
@@ -806,14 +947,247 @@ async fn handle_http(
     }
 }
 
+/// 请求体收集失败的类别：超限与读取错误分开，便于返回准确的 4xx。
+///
+/// @author duanwei
+enum CollectError {
+    TooLarge,
+    Read(String),
+}
+
+/// 限量收集客户端请求体：超出上限即报错，防止异常客户端耗尽代理内存。
+///
+/// @author duanwei
+async fn collect_request_body(
+    mut body: Incoming,
+    max: usize,
+) -> std::result::Result<Bytes, CollectError> {
+    let mut buffer = Vec::new();
+    loop {
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    if buffer.len() + data.len() > max {
+                        return Err(CollectError::TooLarge);
+                    }
+                    buffer.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => return Err(CollectError::Read(error.to_string())),
+            None => break,
+        }
+    }
+    Ok(Bytes::from(buffer))
+}
+
+/// 响应体流式三通（tee）：字节原样转发给客户端，同时按上限捕获到抓包存储。
+///
+/// @author duanwei
+struct TeeBody {
+    inner: Incoming,
+    captured: Vec<u8>,
+    total: u64,
+    limit: usize,
+    ctx: ProxyContext,
+    id: String,
+    status: u16,
+    headers: Vec<HeaderPair>,
+    started: Instant,
+    finished: bool,
+}
+
+impl TeeBody {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        inner: Incoming,
+        ctx: ProxyContext,
+        id: String,
+        status: u16,
+        headers: Vec<HeaderPair>,
+        started: Instant,
+        limit: usize,
+    ) -> Self {
+        Self {
+            inner,
+            captured: Vec::new(),
+            total: 0,
+            limit,
+            ctx,
+            id,
+            status,
+            headers,
+            started,
+            finished: false,
+        }
+    }
+
+    fn elapsed_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn finalize_ok(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Some(summary) = self.ctx.store.finish_streaming_ok(
+            &self.id,
+            self.status,
+            std::mem::take(&mut self.headers),
+            Bytes::from(std::mem::take(&mut self.captured)),
+            self.total,
+            self.elapsed_ms(),
+            self.limit,
+        ) {
+            let _ = self.ctx.app.emit("proxy://session_upsert", summary);
+            let _ = self.ctx.app.emit("proxy://status", self.ctx.state.status());
+        }
+    }
+
+    fn finalize_err(&mut self, error: String) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Some(summary) = self
+            .ctx
+            .store
+            .finish_err(&self.id, error, self.elapsed_ms())
+        {
+            let _ = self.ctx.app.emit("proxy://session_upsert", summary);
+        }
+    }
+}
+
+impl http_body::Body for TeeBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>>
+    {
+        let this = self.get_mut();
+        match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    this.total += data.len() as u64;
+                    let room = this.limit.saturating_sub(this.captured.len());
+                    if room > 0 {
+                        this.captured.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                }
+                std::task::Poll::Ready(Some(Ok(frame)))
+            }
+            std::task::Poll::Ready(Some(Err(error))) => {
+                this.finalize_err(format!("读取上游响应中断: {error}"));
+                std::task::Poll::Ready(Some(Err(error)))
+            }
+            std::task::Poll::Ready(None) => {
+                this.finalize_ok();
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl Drop for TeeBody {
+    fn drop(&mut self) {
+        if !self.finished {
+            // 客户端中断/取消：记录已捕获部分，避免会话永远停留在进行中
+            self.finalize_err("连接提前中断（客户端取消或网络断开）".into());
+        }
+    }
+}
+
+/// WebSocket 双向字节中继：客户端与上游各自升级完成后透传，结束时落库会话。
+///
+/// @author duanwei
+async fn relay_websocket(
+    ctx: ProxyContext,
+    id: String,
+    res_headers: Vec<HeaderPair>,
+    client_upgrade: hyper::upgrade::OnUpgrade,
+    upstream_upgrade: hyper::upgrade::OnUpgrade,
+    started: Instant,
+) {
+    let relay = async {
+        let client = client_upgrade.await.context("客户端升级通道建立失败")?;
+        let upstream = upstream_upgrade.await.context("上游升级通道建立失败")?;
+        let mut client_io = TokioIo::new(client);
+        let mut upstream_io = TokioIo::new(upstream);
+        copy_bidirectional(&mut client_io, &mut upstream_io)
+            .await
+            .map(|(_, server_to_client)| server_to_client)
+            .map_err(|error| anyhow!(error))
+    };
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    match relay.await {
+        Ok(relayed_bytes) => {
+            if let Some(summary) = ctx.store.finish_streaming_ok(
+                &id,
+                StatusCode::SWITCHING_PROTOCOLS.as_u16(),
+                res_headers,
+                Bytes::new(),
+                relayed_bytes,
+                elapsed_ms,
+                0,
+            ) {
+                let _ = ctx.app.emit("proxy://session_upsert", summary);
+                let _ = ctx.app.emit("proxy://status", ctx.state.status());
+            }
+        }
+        Err(error) => {
+            if let Some(summary) =
+                ctx.store
+                    .finish_err(&id, format!("WebSocket 中继失败: {error:#}"), elapsed_ms)
+            {
+                let _ = ctx.app.emit("proxy://session_upsert", summary);
+            }
+        }
+    }
+}
+
+/// 上游响应：状态、头部、流式正文，以及 WebSocket 场景的上游升级句柄。
+///
+/// @author duanwei
+struct UpstreamResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Incoming,
+    upgrade: Option<hyper::upgrade::OnUpgrade>,
+}
+
+/// HTTPS 上游 TLS 配置全局缓存：webpki-roots 解析与 ClientConfig 构建只做一次。
+///
+/// @author duanwei
+fn upstream_tls_connector() -> tokio_rustls::TlsConnector {
+    static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut client_config = rustls::ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            tokio_rustls::TlsConnector::from(Arc::new(client_config))
+        })
+        .clone()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn forward_request(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
     https: bool,
+    is_upgrade: bool,
     state: &AppState,
-) -> Result<(StatusCode, HeaderMap, Bytes)> {
+) -> Result<UpstreamResponse> {
     let logical_host = uri
         .host()
         .ok_or_else(|| anyhow!("missing host"))?
@@ -831,65 +1205,68 @@ async fn forward_request(
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
 
     if https {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut client_config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
-        // SNI should use logical host
+        // SNI 使用逻辑主机名（Hosts 改写只换连接目标）
         let server_name = rustls_pki_types::ServerName::try_from(logical_host.clone())
             .map_err(|e| anyhow!("sni: {e}"))?;
-        let tls = connector.connect(server_name, stream).await?;
-        let io = TokioIo::new(tls);
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let mut builder = Request::builder().method(method).uri(path);
-        for (k, v) in headers.iter() {
-            if hop_by_hop(k) || k == HOST {
-                continue;
-            }
-            builder = builder.header(k, v);
-        }
-        builder = builder.header(HOST, &logical_host);
-        if !headers.contains_key(CONTENT_LENGTH) {
-            builder = builder.header(CONTENT_LENGTH, body.len());
-        }
-        let req = builder.body(Full::new(body))?;
-        let res = sender.send_request(req).await?;
-        let status = res.status();
-        let res_headers = res.headers().clone();
-        let res_body = res.collect().await?.to_bytes();
-        Ok((status, res_headers, res_body))
+        let tls = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            upstream_tls_connector().connect(server_name, stream),
+        )
+        .await
+        .context("上游 TLS 握手超时")??;
+        forward_over_stream(tls, method, path, &headers, body, logical_host, is_upgrade).await
     } else {
-        let io = TokioIo::new(stream);
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let mut builder = Request::builder().method(method).uri(path);
-        for (k, v) in headers.iter() {
-            if hop_by_hop(k) {
-                continue;
-            }
-            builder = builder.header(k, v);
-        }
-        if !headers.contains_key(HOST) {
-            builder = builder.header(HOST, &authority);
-        }
-        if !headers.contains_key(CONTENT_LENGTH) {
-            builder = builder.header(CONTENT_LENGTH, body.len());
-        }
-        let req = builder.body(Full::new(body))?;
-        let res = sender.send_request(req).await?;
-        let status = res.status();
-        let res_headers = res.headers().clone();
-        let res_body = res.collect().await?.to_bytes();
-        Ok((status, res_headers, res_body))
+        forward_over_stream(stream, method, path, &headers, body, authority, is_upgrade).await
     }
+}
+
+/// 在已建立的流上完成 HTTP/1.1 请求发送与响应接收（公共路径，消除 HTTPS/HTTP 重复）。
+///
+/// @author duanwei
+async fn forward_over_stream<S>(
+    stream: S,
+    method: Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+    host_header: String,
+    is_upgrade: bool,
+) -> Result<UpstreamResponse>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in headers.iter() {
+        // 升级请求的 Connection/Upgrade 头必须透传，否则上游不会回 101
+        let is_upgrade_header = name == CONNECTION || name == UPGRADE;
+        if name == HOST || (hop_by_hop(name) && !(is_upgrade && is_upgrade_header)) {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    builder = builder.header(HOST, &host_header);
+    if !headers.contains_key(CONTENT_LENGTH) {
+        builder = builder.header(CONTENT_LENGTH, body.len());
+    }
+    let req = builder.body(Full::new(body))?;
+    let mut res = sender.send_request(req).await?;
+    let status = res.status();
+    let upgrade = if status == StatusCode::SWITCHING_PROTOCOLS {
+        Some(hyper::upgrade::on(&mut res))
+    } else {
+        None
+    };
+    Ok(UpstreamResponse {
+        status,
+        headers: res.headers().clone(),
+        body: res.into_body(),
+        upgrade,
+    })
 }
 
 fn hop_by_hop(name: &HeaderName) -> bool {
@@ -935,7 +1312,7 @@ fn classify_source(peer: SocketAddr) -> TrafficSource {
     if peer.ip().is_loopback() {
         TrafficSource::Local
     } else {
-        // 手机/平板入站统一标 android；iOS 也走同一通道，前端可再细分
-        TrafficSource::Android
+        // 外部设备（手机/平板/其他电脑）仅凭 IP 无法区分 iOS 还是 Android，如实标记未知
+        TrafficSource::Unknown
     }
 }

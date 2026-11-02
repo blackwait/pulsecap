@@ -17,11 +17,15 @@ export function MockServerDialog(props: {
   const [logs, setLogs] = useState<MockRequestLog[]>([]);
   const [loading, setLoading] = useState(false);
   const operationRef = useRef(false);
+  // 轮询与手动刷新并发时以最新一次为准，过期响应直接丢弃（防后发先至）
+  const reloadVersion = useRef(0);
 
   const reload = async (force = false) => {
     if (operationRef.current && !force) return;
+    const version = ++reloadVersion.current;
     try {
       const [nextStatus, nextLogs] = await Promise.all([api.wsGetMockStatus(), api.wsListMockLogs()]);
+      if (version !== reloadVersion.current) return;
       setStatus(nextStatus);
       setLogs(nextLogs);
       if (nextStatus.collection_id) setCollectionId(nextStatus.collection_id);

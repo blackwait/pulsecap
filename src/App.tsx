@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { Sidebar } from "./components/Sidebar";
-import { Toolbar } from "./components/Toolbar";
 import { SessionList } from "./components/SessionList";
 import { SplitPane } from "./components/SplitPane";
 import { SessionDetailView } from "./components/SessionDetail";
@@ -15,7 +14,6 @@ import { SettingsPage } from "./components/SettingsPage";
 import { RulesPage } from "./components/RulesPage";
 import { TokenPage } from "./components/TokenPage";
 import { WorkspacePage } from "./components/workspace/WorkspacePage";
-import { HostTree } from "./components/HostTree";
 import * as api from "./lib/tauri";
 import { writeClipboard } from "./lib/clipboard";
 import { defaultRequestOptions, type RequestSpec } from "./workspaceTypes";
@@ -115,9 +113,20 @@ export default function App() {
   ]);
   const [activeDebugTabId, setActiveDebugTabId] = useState("default");
 
+  /** 把当前 proto/filter/host 写回当前调试标签（切换/新增前调用）。 */
+  const snapshotCurrentTab = (current: typeof debugTabs) =>
+    current.map((tab) =>
+      tab.id === activeDebugTabId
+        ? { ...tab, proto: protoFilter, filter, host: hostFilter }
+        : tab,
+    );
+
+  const toastTimer = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
+    // 先清旧定时器，避免连续两条 toast 时第一条的定时器提前清掉第二条
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2400);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
   const refreshStatus = useCallback(async () => {
@@ -461,7 +470,7 @@ export default function App() {
     }
   };
 
-  const onCopyCurl = async () => {
+  const onCopyCurl = useCallback(async () => {
     if (!selectedId) return;
     try {
       const curl = await api.copyAsCurl(selectedId);
@@ -470,21 +479,25 @@ export default function App() {
     } catch (e) {
       showToast(String(e));
     }
-  };
+  }, [selectedId, showToast]);
+
+  const onExportOne = useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      const path = await api.exportHar([selectedId]);
+      showToast(`单条 HAR: ${path}`);
+    } catch (e) {
+      showToast(String(e));
+    }
+  }, [selectedId, showToast]);
 
   const onExportHar = async () => {
     try {
       const path = await api.exportHar(selectedId ? [selectedId] : undefined);
-      // if single selected, still export that one; if want all when none selected:
       showToast(`HAR 已导出: ${path}`);
     } catch (e) {
-      // fallback: export all when selected export path odd
-      try {
-        const path = await api.exportHar();
-        showToast(`HAR 已导出: ${path}`);
-      } catch (e2) {
-        showToast(`HAR 导出失败: ${e2}`);
-      }
+      // 失败如实提示，不静默降级为导出全部
+      showToast(`HAR 导出失败: ${e}`);
     }
   };
 
@@ -890,7 +903,7 @@ export default function App() {
               onSelectTab={(id) => {
                 const target = debugTabs.find((tab) => tab.id === id);
                 if (!target || id === activeDebugTabId) return;
-                setDebugTabs((current) => current.map((tab) => tab.id === activeDebugTabId ? { ...tab, proto: protoFilter, filter, host: hostFilter } : tab));
+                setDebugTabs((current) => snapshotCurrentTab(current));
                 setActiveDebugTabId(id);
                 setProtoFilter(target.proto);
                 setFilter(target.filter);
@@ -901,13 +914,22 @@ export default function App() {
                 if (!name) return;
                 const id = `debug-${Date.now()}`;
                 setDebugTabs((current) => [
-                  ...current.map((tab) => tab.id === activeDebugTabId ? { ...tab, proto: protoFilter, filter, host: hostFilter } : tab),
+                  ...snapshotCurrentTab(current),
                   { id, name, proto: "全部", filter: "", host: null },
                 ]);
                 setActiveDebugTabId(id);
                 setProtoFilter("全部");
                 setFilter("");
                 setHostFilter(null);
+              }}
+              onCloseTab={(id) => {
+                setDebugTabs((current) => current.filter((tab) => tab.id !== id));
+                if (id === activeDebugTabId) {
+                  setActiveDebugTabId("default");
+                  setProtoFilter("全部");
+                  setFilter("");
+                  setHostFilter(null);
+                }
               }}
             />
             <div className="pc-capture-list-pane">
@@ -930,15 +952,7 @@ export default function App() {
                   <SessionDetailView
                     detail={detail}
                     onCopyCurl={onCopyCurl}
-                    onExportOne={async () => {
-                      if (!selectedId) return;
-                      try {
-                        const path = await api.exportHar([selectedId]);
-                        showToast(`单条 HAR: ${path}`);
-                      } catch (e) {
-                        showToast(String(e));
-                      }
-                    }}
+                    onExportOne={onExportOne}
                   />
                 }
               />

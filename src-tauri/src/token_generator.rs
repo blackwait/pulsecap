@@ -5,12 +5,39 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const REDIS_URL: &str = "redis://:redis@127.0.0.1:16379/13";
-const JWT_SECRET: &str = "Yupao*666";
 const TOKEN_LIFETIME_SECS: u64 = 10_368_000;
 const TOKEN_SOURCES: [&str; 2] = ["app", "pc"];
+
+/// Token 生成的敏感配置（JWT 签名密钥 + Redis 地址）。
+/// 安全红线：密钥不硬编码进源码，从应用数据目录的 token_generator.local.json 读取。
+///
+/// @author duanwei
+#[derive(Debug, Clone, Deserialize)]
+struct TokenGeneratorSecrets {
+    /// HS256 签名密钥
+    jwt_secret: String,
+    /// 形如 redis://:password@127.0.0.1:16379/13
+    redis_url: String,
+}
+
+fn load_secrets(app_dir: &Path) -> Result<TokenGeneratorSecrets, String> {
+    let path = app_dir.join("token_generator.local.json");
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "Token 生成需要先在 {} 配置 jwt_secret 与 redis_url（该文件含密钥，不入版本库）",
+            path.display()
+        )
+    })?;
+    let secrets: TokenGeneratorSecrets =
+        serde_json::from_str(&text).map_err(|e| format!("token_generator.local.json 格式错误: {e}"))?;
+    if secrets.jwt_secret.trim().is_empty() || secrets.redis_url.trim().is_empty() {
+        return Err("token_generator.local.json 中 jwt_secret 与 redis_url 不能为空".into());
+    }
+    Ok(secrets)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GeneratedToken {
@@ -70,7 +97,7 @@ struct JwtPayload {
     token: JwtTokenField,
 }
 
-pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
+pub async fn generate(app_dir: &Path, uid: &str) -> Result<TokenGenerationResult, String> {
     let uid = uid.trim();
     if uid.is_empty() {
         return Err("请输入 UID".into());
@@ -79,19 +106,33 @@ pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
         .parse::<u64>()
         .map_err(|_| "UID 必须是数字".to_string())?;
 
-    let client =
-        redis::Client::open(REDIS_URL).map_err(|error| format!("Redis 连接创建失败: {error}"))?;
+    let secrets = load_secrets(app_dir)?;
+    let client = redis::Client::open(secrets.redis_url.as_str())
+        .map_err(|error| format!("Redis 连接创建失败: {error}"))?;
     let mut connection = client
         .get_multiplexed_async_connection()
         .await
-        .map_err(|error| {
-            format!("Redis 连接失败: {error}。请确认 FAT 隧道已启动 (127.0.0.1:16379)")
-        })?;
-    let keys: Vec<String> = redis::cmd("KEYS")
-        .arg(format!("token:{uid}:*"))
-        .query_async(&mut connection)
-        .await
-        .map_err(|error| format!("查询 Token 失败: {error}"))?;
+        .map_err(|error| format!("Redis 连接失败: {error}。请确认 Redis 隧道已启动"))?;
+
+    // 用 SCAN 迭代代替 KEYS 全扫，避免阻塞大库；按 value 里的 source 字段过滤
+    let mut keys: Vec<String> = Vec::new();
+    let mut cursor: u64 = 0;
+    loop {
+        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(format!("token:{uid_num}:*"))
+            .arg("COUNT")
+            .arg(200)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| format!("查询 Token 失败: {error}"))?;
+        keys.extend(batch);
+        cursor = next;
+        if cursor == 0 || keys.len() > 10_000 {
+            break;
+        }
+    }
 
     let mut latest_by_source = HashMap::<String, GeneratedToken>::new();
     for key in keys {
@@ -115,7 +156,14 @@ pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
         let reg_rt = value.reg_rt.unwrap_or_else(|| "android".into());
         let package_name = value.package_name.unwrap_or_default();
         let expire_at = value.expire_at.unwrap_or_default();
-        let token = sign_jwt_token(uid_num, &tenant_key, &short_token, &reg_rt, &package_name)?;
+        let token = sign_jwt_token(
+            uid_num,
+            &secrets.jwt_secret,
+            &tenant_key,
+            &short_token,
+            &reg_rt,
+            &package_name,
+        )?;
         let generated = GeneratedToken {
             source: source.clone(),
             token,
@@ -148,6 +196,7 @@ pub async fn generate(uid: &str) -> Result<TokenGenerationResult, String> {
 
 fn sign_jwt_token(
     uid: u64,
+    jwt_secret: &str,
     tenant_key: &str,
     short_token: &str,
     reg_rt: &str,
@@ -183,7 +232,7 @@ fn sign_jwt_token(
         serde_json::to_vec(&payload).map_err(|error| format!("JWT 序列化失败: {error}"))?;
     let payload = URL_SAFE_NO_PAD.encode(payload);
     let signing_input = format!("{header}.{payload}");
-    let mut mac = Hmac::<Sha256>::new_from_slice(JWT_SECRET.as_bytes())
+    let mut mac = Hmac::<Sha256>::new_from_slice(jwt_secret.as_bytes())
         .map_err(|error| format!("JWT 签名初始化失败: {error}"))?;
     mac.update(signing_input.as_bytes());
     let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());

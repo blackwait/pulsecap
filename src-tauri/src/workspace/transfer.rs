@@ -256,7 +256,10 @@ fn parse_postman_items(
             api.method = str_field(request, "method")
                 .unwrap_or("GET")
                 .to_ascii_uppercase();
-            let raw_url = postman_url(request.get("url"));
+            let (raw_url, missing_url) = postman_url(request.get("url"));
+            if missing_url {
+                api.name = format!("{}（缺 URL）", api.name);
+            }
             let (url, query) = split_url_query(&raw_url);
             api.url = url;
             api.query = postman_query(request.get("url"), query);
@@ -513,9 +516,10 @@ fn parse_har(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle>
             collection_id.clone(),
             None,
             format!(
-                "{} {}",
+                "{} {}{}",
                 str_field(request, "method").unwrap_or("GET"),
-                url_path(&url)
+                url_path(&url),
+                if str_field(request, "url").is_none() { "（缺 URL）" } else { "" }
             ),
         );
         api.sort = sort as i32 + 1;
@@ -593,10 +597,16 @@ fn parse_insomnia(content: &str, fallback_name: &str) -> anyhow::Result<ImportBu
         let parent_source = str_field(request, "parentId").unwrap_or(workspace_source_id);
         let raw_url = str_field(request, "url").unwrap_or("http://localhost/");
         let (url, query) = split_url_query(raw_url);
+        let name = str_field(request, "name").unwrap_or("未命名请求");
+        let name = if str_field(request, "url").is_none() {
+            format!("{name}（缺 URL）")
+        } else {
+            name.to_string()
+        };
         let mut api = ApiItem::new_manual(
             collection_id.clone(),
             folder_ids.get(parent_source).cloned(),
-            str_field(request, "name").unwrap_or("未命名请求").into(),
+            name,
         );
         api.sort = sort as i32 + 1;
         api.method = str_field(request, "method")
@@ -1133,13 +1143,16 @@ fn split_form_query(value: &str) -> Vec<QueryParam> {
         .collect()
 }
 
-fn postman_url(value: Option<&Value>) -> String {
+/// 缺 URL 时返回 (占位地址, true)，由调用方在名称上标注，不再静默填 localhost。
+///
+/// @author duanwei
+fn postman_url(value: Option<&Value>) -> (String, bool) {
     match value {
-        Some(Value::String(value)) => value.clone(),
+        Some(Value::String(value)) => (value.clone(), false),
         Some(value) => str_field(value, "raw")
-            .unwrap_or("http://localhost/")
-            .into(),
-        None => "http://localhost/".into(),
+            .map(|raw| (raw.to_string(), false))
+            .unwrap_or_else(|| ("http://localhost/".into(), true)),
+        None => ("http://localhost/".into(), true),
     }
 }
 
@@ -1359,7 +1372,7 @@ fn postman_auth(value: Option<&Value>) -> Option<AuthSpec> {
                 password: values.get("password").cloned().unwrap_or_default(),
                 pkce: values
                     .get("challengeAlgorithm")
-                    .is_some_and(|value| value != ""),
+                    .is_some_and(|value| !value.is_empty()),
                 callback_port: 0,
                 client_auth: if values
                     .get("client_authentication")
@@ -1959,7 +1972,8 @@ fn openapi_operation_auth(root: &Value, operation: &Value) -> Option<AuthSpec> {
                 (OAuth2GrantType::ClientCredentials, flow)
             } else if let Some(flow) = flows.get("password") {
                 (OAuth2GrantType::Password, flow)
-            } else if let Some(flow) = str_field(&scheme, "flow") {
+            } else {
+                let flow = str_field(&scheme, "flow")?;
                 (
                     match flow {
                         "accessCode" | "implicit" => OAuth2GrantType::AuthorizationCode,
@@ -1968,8 +1982,6 @@ fn openapi_operation_auth(root: &Value, operation: &Value) -> Option<AuthSpec> {
                     },
                     &scheme,
                 )
-            } else {
-                return None;
             };
             Some(AuthSpec::OAuth2 {
                 grant_type,
@@ -2277,8 +2289,8 @@ fn curl_quote_closes(active: char, character: char) -> bool {
 }
 
 fn curl_quote_can_end_at_line_end(characters: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    let mut lookahead = characters.clone();
-    while let Some(character) = lookahead.next() {
+    let lookahead = characters.clone();
+    for character in lookahead {
         if character.is_whitespace() {
             continue;
         }
@@ -2741,8 +2753,10 @@ pub fn export_openapi(collection: &Collection, folders: &[FolderItem], apis: &[A
         operation.insert("responses".into(), openapi_responses(api));
         if let Some(auth) = api.auth.as_ref().or(collection.auth.as_ref()) {
             if !matches!(auth, AuthSpec::None) {
-                operation.insert("security".into(), json!([{ "pulsecapAuth": [] }]));
-                security_schemes.insert("pulsecapAuth".into(), openapi_auth_scheme(auth));
+                // 标准 securityScheme 命名，不再用私有 pulsecapAuth
+                let (scheme_name, scheme) = openapi_auth_scheme(auth);
+                operation.insert("security".into(), json!([{ scheme_name: [] }]));
+                security_schemes.insert(scheme_name.into(), scheme);
             }
         }
         let path_item = paths
@@ -2849,16 +2863,24 @@ fn openapi_responses(api: &ApiItem) -> Value {
     json!({ "default": response })
 }
 
-fn openapi_auth_scheme(auth: &AuthSpec) -> Value {
+/// 按 AuthSpec 精确映射标准 securityScheme；token 未必是 JWT，不硬标 bearerFormat。
+///
+/// @author duanwei
+fn openapi_auth_scheme(auth: &AuthSpec) -> (&'static str, Value) {
     match auth {
-        AuthSpec::Basic { .. } => json!({ "type": "http", "scheme": "basic" }),
-        AuthSpec::Bearer { .. } | AuthSpec::OAuth2 { .. } => {
-            json!({ "type": "http", "scheme": "bearer", "bearerFormat": "JWT" })
-        }
-        AuthSpec::ApiKey { key, in_query, .. } => {
-            json!({ "type": "apiKey", "name": key, "in": if *in_query { "query" } else { "header" } })
-        }
-        _ => json!({ "type": "apiKey", "name": "Authorization", "in": "header" }),
+        AuthSpec::Basic { .. } => ("basicAuth", json!({ "type": "http", "scheme": "basic" })),
+        AuthSpec::Bearer { .. } | AuthSpec::OAuth2 { .. } => (
+            "bearerAuth",
+            json!({ "type": "http", "scheme": "bearer" }),
+        ),
+        AuthSpec::ApiKey { key, in_query, .. } => (
+            "apiKeyAuth",
+            json!({ "type": "apiKey", "name": key, "in": if *in_query { "query" } else { "header" } }),
+        ),
+        _ => (
+            "apiKeyAuth",
+            json!({ "type": "apiKey", "name": "Authorization", "in": "header" }),
+        ),
     }
 }
 
@@ -2958,6 +2980,26 @@ fn openapi_server_and_path(raw: &str) -> (String, String) {
 
 pub fn export_curl(api: &ApiItem) -> String {
     let mut parts = vec!["curl".to_string(), "--request".into(), api.method.clone()];
+    // 物化可静态求值的认证，导出命令可直接复现请求；OAuth 等交互式认证无法导出
+    if let Some(auth) = &api.auth {
+        match auth {
+            crate::workspace::http_client::AuthSpec::Basic { username, password } => {
+                parts.push("--user".into());
+                parts.push(shell_quote(&format!("{username}:{password}")));
+            }
+            crate::workspace::http_client::AuthSpec::Bearer { token } => {
+                parts.push("--header".into());
+                parts.push(shell_quote(&format!("Authorization: Bearer {token}")));
+            }
+            crate::workspace::http_client::AuthSpec::ApiKey { key, value, in_query: false } => {
+                parts.push("--header".into());
+                parts.push(shell_quote(&format!("{key}: {value}")));
+            }
+            // in_query 的 ApiKey 由 URL query 承载，不在 header 重复
+            crate::workspace::http_client::AuthSpec::ApiKey { .. } => {}
+            _ => {}
+        }
+    }
     for header in &api.headers {
         parts.push("--header".into());
         parts.push(shell_quote(&format!("{}: {}", header.name, header.value)));

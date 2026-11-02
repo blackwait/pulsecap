@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -118,17 +118,21 @@ export function ScriptLibraryDialog(props: {
     setDeleteArmed(false);
   }, [applicableScripts, draft?.project_id, projectId]);
 
+  // 处理器经 ref 转发，keydown 订阅只挂一次（不再每次渲染 remove/add）
+  const keydownRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  keydownRef.current = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !isBusy) requestClose();
+    if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "s") {
+      event.preventDefault();
+      if (canSave) void saveDraft();
+    }
+  };
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isBusy) requestClose();
-      if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "s") {
-        event.preventDefault();
-        if (canSave) void saveDraft();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
+    const handler = (event: KeyboardEvent) => keydownRef.current(event);
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
 
   const selectScript = (item: ScriptLibraryItem) => {
     if (isBusy || item.id === selectedId || !confirmDiscard()) return;

@@ -1,6 +1,5 @@
 use crate::store::{SessionDetail, SessionStore};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn export_har(store: &SessionStore, ids: Option<Vec<String>>) -> Value {
     let details: Vec<SessionDetail> = match ids {
@@ -57,7 +56,7 @@ fn session_to_entry(s: &SessionDetail) -> Value {
         "request": {
             "method": s.method,
             "url": s.url,
-            "httpVersion": if s.protocol.contains("HTTPS") || s.protocol.contains("HTTP") { "HTTP/1.1" } else { "HTTP/1.1" },
+            "httpVersion": s.http_version.clone().unwrap_or_else(|| "HTTP/1.1".into()),
             "cookies": [],
             "headers": req_headers,
             "queryString": query,
@@ -121,9 +120,6 @@ fn url_query_items(url: &str) -> Vec<Value> {
 fn ms_to_iso(ms: u64) -> String {
     let secs = (ms / 1000) as i64;
     let nanos = ((ms % 1000) * 1_000_000) as u32;
-    // fallback simple UTC format without chrono dependency issues
-    let _ = SystemTime::now().duration_since(UNIX_EPOCH);
-    // Use manual formatting via time crate if available - simple:
     format_unix_ms(secs, nanos)
 }
 

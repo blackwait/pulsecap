@@ -31,9 +31,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
 /// 请求体模式，与 Postman 的 body mode 对齐。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum RequestBody {
+    #[default]
     None,
     /// raw：JSON / XML / Text / JavaScript / HTML，由 content_type 决定
     Raw {
@@ -58,12 +59,6 @@ pub enum RequestBody {
         query: String,
         variables: String,
     },
-}
-
-impl Default for RequestBody {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -125,9 +120,10 @@ pub enum SourceFieldState {
 }
 
 /// 工作台认证配置。交互式 OAuth 2.0 获取 Token 由独立命令处理。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AuthSpec {
+    #[default]
     None,
     Basic {
         username: String,
@@ -230,12 +226,6 @@ pub enum AuthSpec {
         #[serde(default)]
         in_query: bool,
     },
-}
-
-impl Default for AuthSpec {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,7 +354,11 @@ pub struct ExecRegistry {
 impl ExecRegistry {
     pub fn register(&self, exec_id: &str) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.inner.lock().insert(exec_id.to_string(), tx);
+        // 同 id 重复注册时显式取消旧请求：静默 Drop 旧 sender 会让旧请求误判为被外部取消
+        if let Some(old_tx) = self.inner.lock().insert(exec_id.to_string(), tx) {
+            tracing::warn!("exec_id {exec_id} 重复注册，已取消旧请求");
+            let _ = old_tx.send(());
+        }
         rx
     }
 
@@ -459,11 +453,21 @@ pub fn dynamic_variable(name: &str) -> Option<String> {
             "user-{}@example.com",
             &uuid.simple().to_string()[..12]
         )),
-        "$randomBoolean" => Some((bytes[0] % 2 == 0).to_string()),
-        "$randomAlphaNumeric" => Some(format!("{:x}", bytes[0] % 16)),
+        "$randomBoolean" => Some((bytes[0].is_multiple_of(2)).to_string()),
+        // 对齐 Postman：8 位字母数字串（从 UUID 字节映射到 base62 字符集）
+        "$randomAlphaNumeric" => Some(
+            bytes[..8]
+                .iter()
+                .map(|byte| BASE62_ALPHABET[(*byte % 62) as usize] as char)
+                .collect(),
+        ),
         _ => None,
     }
 }
+
+/// base62 字符集，供 $randomAlphaNumeric 使用。
+const BASE62_ALPHABET: &[u8; 62] =
+    b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 fn utf8_len(b: u8) -> usize {
     if b < 0x80 {
@@ -486,11 +490,18 @@ fn build_client(
     http1_only: bool,
 ) -> anyhow::Result<reqwest::Client> {
     let policy = if opts.follow_redirects {
-        let max = opts.max_redirects.max(1);
+        let max = opts.max_redirects.clamp(1, 100);
         let sink = redirects.clone();
         redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= max {
-                return attempt.error("重定向次数超过上限");
+                return attempt.error("重定向次数超过上限（最大 100 次）");
+            }
+            // 跨源重定向时 reqwest 会自动剥离 Authorization/Cookie 等敏感头；
+            // 这里再显式记录，便于排查跨域跳转
+            if let Some(previous) = attempt.previous().last() {
+                if !same_origin(previous, attempt.url()) {
+                    tracing::debug!("重定向跨源: {} -> {}", previous, attempt.url());
+                }
             }
             sink.lock().push(attempt.url().to_string());
             attempt.follow()
@@ -1099,12 +1110,7 @@ async fn execute_ntlm_bound_inner(
         let response_headers = response.headers().clone();
         store_response_cookies(&jar, &response_headers, &url);
         let cookies = parse_set_cookie(&response_headers);
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?
-            .to_bytes();
+        let bytes = read_hyper_body_limited(response.into_body()).await?;
         let total = started.elapsed();
         let res_headers = collect_headers(&response_headers);
         let (body_text, body_b64) = prepare_captured_body(&res_headers, &bytes);
@@ -1743,10 +1749,7 @@ pub async fn execute(
     let remote_ip = response.remote_addr().map(|a| a.to_string());
     let final_url = response.url().to_string();
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| anyhow::anyhow!("读取响应体失败: {e}"))?;
+    let bytes = read_response_body(response).await?;
     let total = started.elapsed();
 
     // 先取出来，避免 MutexGuard 的临时借用活到函数尾表达式之后
@@ -1854,10 +1857,86 @@ async fn read_request_file(
     tokio::select! {
         biased;
         _ = cancel_rx => anyhow::bail!("已取消"),
-        result = tokio::fs::read(path) => {
-            result.map_err(|error| anyhow::anyhow!("读取文件失败 {path}: {error}"))
+        result = read_request_file_limited(path) => result
+    }
+}
+
+/// 请求体文件读取硬上限：防止误选超大文件耗尽内存。
+const MAX_REQUEST_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// 限量读取请求文件：先查元数据再读，读后复核（防 TOCTOU 换文件）。
+///
+/// @author duanwei
+async fn read_request_file_limited(path: &str) -> anyhow::Result<Vec<u8>> {
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|error| anyhow::anyhow!("读取文件失败 {path}: {error}"))?;
+    anyhow::ensure!(
+        metadata.len() <= MAX_REQUEST_FILE_BYTES,
+        "文件超过 100MB 上限: {path}"
+    );
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| anyhow::anyhow!("读取文件失败 {path}: {error}"))?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_REQUEST_FILE_BYTES,
+        "文件超过 100MB 上限: {path}"
+    );
+    Ok(bytes)
+}
+
+/// 响应体读取硬上限：防止异常服务端返回超大 body 耗尽内存。
+const MAX_RESPONSE_BODY_BYTES: usize = 100 * 1024 * 1024;
+
+/// 限量流式读取响应体：超限即中断报错，不做全量缓存。
+///
+/// @author duanwei
+async fn read_response_body(mut response: reqwest::Response) -> anyhow::Result<Bytes> {
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| anyhow::anyhow!("读取响应体失败: {error}"))?
+    {
+        if buffer.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES {
+            anyhow::bail!(
+                "响应体超过 {}MB 上限",
+                MAX_RESPONSE_BODY_BYTES / 1024 / 1024
+            );
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buffer))
+}
+
+/// hyper Incoming 版本的限量读取（NTLM 手工路径用）。
+///
+/// @author duanwei
+async fn read_hyper_body_limited(
+    mut body: hyper::body::Incoming,
+) -> anyhow::Result<Bytes> {
+    use http_body_util::BodyExt;
+    let mut buffer = Vec::new();
+    loop {
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    if buffer.len() + data.len() > MAX_RESPONSE_BODY_BYTES {
+                        anyhow::bail!(
+                            "响应体超过 {}MB 上限",
+                            MAX_RESPONSE_BODY_BYTES / 1024 / 1024
+                        );
+                    }
+                    buffer.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => {
+                anyhow::bail!("读取响应体失败: {error}");
+            }
+            None => break,
         }
     }
+    Ok(Bytes::from(buffer))
 }
 
 fn same_origin(left: &url::Url, right: &url::Url) -> bool {

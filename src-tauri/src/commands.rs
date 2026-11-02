@@ -21,6 +21,8 @@ pub async fn start_proxy(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    // 串行化启动/停止生命周期，防止双击或并发调用导致句柄互相覆盖
+    let _lifecycle = state.lifecycle_lock.lock().await;
     // “开始抓包”同时恢复抓包写入状态，避免此前点击暂停后再次启动仍然不入列表。
     state.capturing.store(true, Ordering::SeqCst);
 
@@ -84,10 +86,17 @@ pub async fn stop_proxy(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
     {
-        // 停止抓包时无条件恢复，避免 UI 状态不同步导致代理残留
-        state.sys_proxy.lock().force_restore_on_exit();
-        state.enhanced_capture.lock().request_stop();
+        // 停止抓包时无条件恢复，避免 UI 状态不同步导致代理残留。
+        // 恢复过程会执行 networksetup 等子进程，移出异步 worker 防止阻塞运行时。
+        let state_arc = state.inner().clone();
+        tokio::task::spawn_blocking(move || {
+            state_arc.sys_proxy.lock().force_restore_on_exit();
+            state_arc.enhanced_capture.lock().request_stop();
+        })
+        .await
+        .map_err(|error| format!("停止抓包时恢复系统配置失败: {error}"))?;
     }
     if !wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(8)).await {
         return Err("增强抓包仍在恢复网络，请稍后重试停止，或使用安全恢复按钮".into());
@@ -109,10 +118,12 @@ pub async fn stop_proxy(
 }
 
 #[tauri::command]
-pub fn enable_system_proxy(
+pub async fn enable_system_proxy(
     app: AppHandle,
-    state: State<Arc<AppState>>,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    // 网络服务枚举与生效轮询会执行多个子进程并 sleep，必须移出主线程/异步 worker
+    let _lifecycle = state.lifecycle_lock.lock().await;
     {
         let enhanced = state.enhanced_capture.lock();
         if enhanced.is_enabled() || enhanced.is_pending() {
@@ -121,11 +132,13 @@ pub fn enable_system_proxy(
     }
     if state.is_running() {
         let port = state.settings.lock().port;
-        state
-            .sys_proxy
-            .lock()
-            .enable("127.0.0.1", port)
-            .map_err(|e| format!("开启系统代理失败: {e:#}"))?;
+        let state_arc = state.inner().clone();
+        tokio::task::spawn_blocking(move || {
+            state_arc.sys_proxy.lock().enable("127.0.0.1", port)
+        })
+        .await
+        .map_err(|error| format!("开启系统代理失败: {error}"))?
+        .map_err(|e| format!("开启系统代理失败: {e:#}"))?;
     } else {
         // 仅记录意图，等 start_proxy 确认监听成功后再按平台写入系统代理。
         state.sys_proxy.lock().request_enable();
@@ -136,14 +149,15 @@ pub fn enable_system_proxy(
 }
 
 #[tauri::command]
-pub fn disable_system_proxy(
+pub async fn disable_system_proxy(
     app: AppHandle,
-    state: State<Arc<AppState>>,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
-    state
-        .sys_proxy
-        .lock()
-        .disable()
+    let _lifecycle = state.lifecycle_lock.lock().await;
+    let state_arc = state.inner().clone();
+    tokio::task::spawn_blocking(move || state_arc.sys_proxy.lock().disable())
+        .await
+        .map_err(|error| format!("关闭系统代理失败: {error}"))?
         .map_err(|e| format!("关闭系统代理失败: {e:#}"))?;
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
@@ -152,11 +166,16 @@ pub fn disable_system_proxy(
 
 /// 紧急恢复：无论 UI 状态如何，都尝试关掉我们留下的系统代理
 #[tauri::command]
-pub fn restore_system_proxy_safe(
+pub async fn restore_system_proxy_safe(
     app: AppHandle,
-    state: State<Arc<AppState>>,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
-    state.sys_proxy.lock().force_restore_on_exit();
+    let state_arc = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state_arc.sys_proxy.lock().force_restore_on_exit()
+    })
+    .await
+    .map_err(|error| format!("恢复系统代理失败: {error}"))?;
     let status = state.status();
     let _ = app.emit("proxy://status", status.clone());
     Ok(status)
@@ -167,6 +186,7 @@ pub async fn enable_enhanced_capture(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
     if !state.enhanced_capture.lock().is_supported() {
         return Err("当前平台暂不支持增强抓包".into());
     }
@@ -187,6 +207,7 @@ pub async fn disable_enhanced_capture(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
     state.enhanced_capture.lock().request_stop();
     if !wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(10)).await {
         return Err("增强抓包仍在恢复网络，请稍后重试，或使用安全恢复按钮".into());
@@ -202,6 +223,7 @@ pub async fn restore_enhanced_capture_safe(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProxyStatus, String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
     state.enhanced_capture.lock().request_stop();
     let _ = wait_for_enhanced_stop(state.inner(), std::time::Duration::from_secs(8)).await;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -269,9 +291,50 @@ pub fn set_settings(
     state: State<Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    validate_settings(&settings)?;
     *state.settings.lock() = settings.clone();
     state.save_settings().map_err(|e| e.to_string())?;
     Ok(settings)
+}
+
+/// 设置硬边界校验：非法值直接拒绝，避免落盘后下次启动才暴雷。
+///
+/// @author duanwei
+fn validate_settings(settings: &AppSettings) -> Result<(), String> {
+    if settings.port == 0 {
+        return Err("监听端口不能为 0".into());
+    }
+    if settings
+        .listen_addr
+        .trim()
+        .parse::<std::net::IpAddr>()
+        .is_err()
+    {
+        return Err(format!(
+            "监听地址无效: {}（应为 IP 地址，如 0.0.0.0 / 127.0.0.1）",
+            settings.listen_addr
+        ));
+    }
+    if settings.max_sessions == 0 || settings.max_sessions > 100_000 {
+        return Err("会话上限需在 1 ~ 100000 之间".into());
+    }
+    if !(16 * 1024..=64 * 1024 * 1024).contains(&settings.body_limit_bytes) {
+        return Err("正文缓存上限需在 16KB ~ 64MB 之间".into());
+    }
+    if settings.theme.trim().is_empty() {
+        return Err("主题不能为空".into());
+    }
+    for host in &settings.ssl_bypass_hosts {
+        let trimmed = host.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 253
+            || trimmed.contains(char::is_whitespace)
+            || trimmed.contains(['/', ':'])
+        {
+            return Err(format!("TLS 跳过主机名无效: {host:?}（应为纯主机名或 IP）"));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -335,9 +398,9 @@ pub fn reveal_cert_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     let dir = state.ca.cert_dir.display().to_string();
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .arg(&state.ca.cert_dir)
-            .spawn();
+        let mut command = std::process::Command::new("open");
+        command.arg(&state.ca.cert_dir);
+        crate::spawn_and_reap(command);
     }
     Ok(dir)
 }
@@ -347,10 +410,9 @@ pub fn reveal_app_dir(state: State<Arc<AppState>>) -> Result<String, String> {
     let dir = state.app_dir.display().to_string();
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
-            .arg(&state.app_dir)
-            .spawn()
-            .map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new("open");
+        command.arg(&state.app_dir);
+        crate::spawn_and_reap(command);
     }
     Ok(dir)
 }
@@ -386,7 +448,7 @@ pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, S
         .store
         .get(&id)
         .ok_or_else(|| "session not found".to_string())?;
-    let mut cmd = format!("curl -X {} '{}'", detail.method, detail.url);
+    let mut cmd = format!("curl -X {} '{}'", detail.method, detail.url.replace('\'', "'\\''"));
     for h in &detail.req_headers {
         let name = h.name.to_ascii_lowercase();
         if name == "content-length" || name == "host" {
@@ -400,6 +462,12 @@ pub fn copy_as_curl(state: State<Arc<AppState>>, id: String) -> Result<String, S
             let b = body.replace('\'', "'\\''");
             cmd.push_str(&format!(" --data-binary '{}'", b));
         }
+    } else if let Some(b64) = detail.req_body_b64.as_deref() {
+        // 二进制正文无法内联进 shell 命令，显式标注避免静默丢失
+        let bytes = b64.len() / 4 * 3;
+        cmd.push_str(&format!(
+            " # 注意：二进制请求体（约 {bytes} 字节）未包含，请在详情页导出后改用 --data-binary '@文件'"
+        ));
     }
     Ok(cmd)
 }
@@ -415,6 +483,7 @@ pub fn save_rules(
     state: State<Arc<AppState>>,
     rules: RuleSet,
 ) -> Result<RuleSet, String> {
+    rules.validate()?;
     state.rules.save(rules.clone()).map_err(|e| e.to_string())?;
     let _ = app.emit("proxy://status", state.status());
     Ok(rules)
@@ -424,16 +493,13 @@ pub fn save_rules(
 pub fn export_har(state: State<Arc<AppState>>, ids: Option<Vec<String>>) -> Result<String, String> {
     let har_json = har::export_har(&state.store, ids);
     let text = serde_json::to_string_pretty(&har_json).map_err(|e| e.to_string())?;
-    let path = state
-        .app_dir
-        .join(format!("export-{}.har", chrono_like_stamp()));
+    let path = state.app_dir.join(format!("{}.har", export_file_stem()));
     fs::write(&path, &text).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&path)
-            .spawn();
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(&path);
+        crate::spawn_and_reap(command);
     }
     Ok(path.display().to_string())
 }
@@ -478,12 +544,10 @@ pub fn export_session_content(
                         session.method,
                         session.url,
                         headers,
-                        session
-                            .req_body_text
-                            .as_deref()
-                            .filter(|body| !body.is_empty())
-                            .map(|body| format!("\n\n{body}"))
-                            .unwrap_or_default()
+                        export_body_note(
+                            session.req_body_text.as_deref(),
+                            session.req_body_b64.as_deref(),
+                        )
                     )
                 })
                 .collect::<Vec<_>>()
@@ -504,12 +568,10 @@ pub fn export_session_content(
                         "HTTP {}\n{}{}",
                         session.status.unwrap_or(0),
                         headers,
-                        session
-                            .res_body_text
-                            .as_deref()
-                            .filter(|body| !body.is_empty())
-                            .map(|body| format!("\n\n{body}"))
-                            .unwrap_or_default()
+                        export_body_note(
+                            session.res_body_text.as_deref(),
+                            session.res_body_b64.as_deref(),
+                        )
                     )
                 })
                 .collect::<Vec<_>>()
@@ -550,20 +612,46 @@ pub fn export_session_content(
 
     let path = state
         .app_dir
-        .join(format!("export-{}-{extension}", chrono_like_stamp()));
+        .join(format!("{}-{extension}", export_file_stem()));
     fs::write(&path, content).map_err(|error| error.to_string())?;
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&path)
-            .spawn();
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(&path);
+        crate::spawn_and_reap(command);
     }
     Ok(path.display().to_string())
 }
 
 fn csv_cell(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
+    let escaped = value.replace('"', "\"\"");
+    // 防 CSV 公式注入：以 = + - @ 开头的单元格前加单引号，避免 Excel 打开时执行公式
+    if matches!(value.chars().next(), Some('=' | '+' | '-' | '@')) {
+        return format!("\"'{escaped}\"");
+    }
+    format!("\"{escaped}\"")
+}
+
+/// 文本正文原样拼接；二进制正文显式标注，避免导出文件静默丢内容。
+///
+/// @author duanwei
+fn export_body_note(text: Option<&str>, b64: Option<&str>) -> String {
+    match (text, b64) {
+        (Some(body), _) if !body.is_empty() => format!("\n\n{body}"),
+        (None, Some(b64)) => {
+            format!("\n\n[二进制正文未包含在此导出中，base64 长度 {}]", b64.len())
+        }
+        _ => String::new(),
+    }
+}
+
+/// 导出文件名前缀：毫秒时间戳 + 短随机后缀，同一毫秒内多次导出互不覆盖。
+///
+/// @author duanwei
+fn export_file_stem() -> String {
+    let stamp = chrono_like_stamp();
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    format!("export-{stamp}-{suffix}")
 }
 
 #[tauri::command]
@@ -612,7 +700,11 @@ async fn apply_pending_capture_mode(app: &AppHandle, state: &Arc<AppState>) -> R
     if state.enhanced_capture.lock().should_start() {
         start_enhanced_capture(app, state).await?;
     } else {
-        apply_pending_system_proxy(state)?;
+        // networksetup 子进程与生效轮询属阻塞操作，移出异步 worker
+        let state_arc = state.clone();
+        tokio::task::spawn_blocking(move || apply_pending_system_proxy(&state_arc))
+            .await
+            .map_err(|error| format!("应用系统代理失败: {error}"))??;
     }
     Ok(())
 }
@@ -624,10 +716,10 @@ async fn start_enhanced_capture(app: &AppHandle, state: &Arc<AppState>) -> Resul
         controller.is_enabled() || controller.is_pending()
     };
     if system_proxy_selected {
-        state
-            .sys_proxy
-            .lock()
-            .disable()
+        let state_arc = state.clone();
+        tokio::task::spawn_blocking(move || state_arc.sys_proxy.lock().disable())
+            .await
+            .map_err(|error| format!("切换增强抓包前恢复系统代理失败: {error}"))?
             .map_err(|error| format!("切换增强抓包前恢复系统代理失败: {error:#}"))?;
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;

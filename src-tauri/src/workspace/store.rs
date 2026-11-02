@@ -127,18 +127,14 @@ const DEFAULT_ENVIRONMENTS: &[(&str, &str, &str)] = &[
     ),
 ];
 const DEFAULT_GLOBAL_PARAMETERS: &[(&str, &str, bool, bool)] = &[
-    ("packagename", "io.dcloud.H576E6CC7", true, false),
-    ("runtime", "ANDROID", true, false),
-    ("packageversion", "9.34.0", true, false),
-    ("business", "YPZP", true, false),
+    ("packagename", "", true, false),
+    ("runtime", "", true, false),
+    ("packageversion", "", true, false),
+    ("business", "", true, false),
     ("Content-Type", "application/json", true, false),
     ("Cookie", "", true, false),
-    (
-        "token",
-        "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjE4OTczODYsImV4cCI6MTc3MjI2NTM4NiwiZGF0YSI6eyJzaW5nbGUiOiJNTVFaNDZWU1JNTTVSWFRQIiwidWlkIjoyNTQyOTMyNSwiYnVzaW5lc3MiOiIxIiwic3lzdGVtX3R5cGUiOiJhbmRyb2lkIiwibWluaV90b2tlbiI6Ik1NUVo0NlZTUk1NNVJYVFAiLCJpZCI6MjU0MjkzMjUsInV1aWQiOjI1NDI5MzI1fSwidG9rZW4iOnsicmVnUnQiOiJhbmRyb2lkIiwidGVuYW50S2V5IjoiWVBaUCIsInRlbmFudElkIjoyNTQyOTMyNSwicGFja2FnZU5hbWUiOiJpby5kY2xvdWQuSDU3NkU2Q0M3IiwidXNlcklkIjoyNTQyOTMyNSwidG9rZW4iOiJNTVFaNDZWU1JNTTVSWFRQIn19.aeYWTVnBlCgyuF0QFsIxTvu-tPAm3iHQD10cTrjK0AM",
-        true,
-        true,
-    ),
+    // 安全红线：种子数据不再内置任何真实 token；secret 标记保留，值由用户自行填写
+    ("token", "", true, true),
 ];
 const DEFAULT_SIGNATURE_SCRIPT: &str = r#"const CryptoJS = require("crypto-js");
 
@@ -193,7 +189,8 @@ function getParameter() {
     return null;
 }
 
-const SECRET = "8k&^$Hsk1?kkcj12^99K1ia";
+// 安全红线：脚本模板不再内置真实签名密钥，首次使用前请替换为自己的 SECRET
+const SECRET = "REPLACE_WITH_YOUR_SECRET";
 const timestamp = Date.now();
 const nonce = Math.round(Math.random() * 1000);
 const parameter = getParameter();
@@ -458,7 +455,11 @@ impl WorkspaceStore {
             return Ok(());
         }
         let url = url::Url::parse(response_url).context("响应 URL 无法解析")?;
-        let origin_domain = url.host_str().context("响应 URL 缺少域名")?;
+        // 统一小写，避免大小写不一致导致合法 cookie 被误丢弃
+        let origin_domain = url
+            .host_str()
+            .context("响应 URL 缺少域名")?
+            .to_ascii_lowercase();
         let default_path = default_cookie_path(url.path());
         let mut db = self.db.lock();
         let tx = db.transaction()?;
@@ -466,15 +467,18 @@ impl WorkspaceStore {
             let domain = incoming
                 .domain
                 .as_deref()
-                .unwrap_or(origin_domain)
+                .unwrap_or(&origin_domain)
                 .trim_start_matches('.')
                 .to_ascii_lowercase()
                 .to_string();
             if domain != origin_domain
-                && !origin_domain
-                    .to_ascii_lowercase()
-                    .ends_with(&format!(".{domain}"))
+                && !origin_domain.ends_with(&format!(".{domain}"))
             {
+                continue;
+            }
+            // 拒绝超宽域 cookie（如 Domain=com），防止其随 jar 发往同后缀任意站点
+            if incoming.domain.is_some() && is_overly_broad_domain(&domain) {
+                tracing::warn!("拒绝超宽域 cookie: domain={domain} origin={origin_domain}");
                 continue;
             }
             let mut path = incoming
@@ -484,11 +488,7 @@ impl WorkspaceStore {
             if !path.starts_with('/') {
                 path = "/".to_string();
             }
-            if incoming
-                .expires
-                .as_deref()
-                .is_some_and(|expires| expires.eq_ignore_ascii_case("max-age=0"))
-            {
+            if cookie_is_expired(incoming.expires.as_deref()) {
                 tx.execute(
                     "DELETE FROM workspace_cookies
                      WHERE domain = ?1 AND path = ?2 AND name = ?3",
@@ -868,14 +868,19 @@ impl WorkspaceStore {
     }
 
     pub fn rename_collection(&self, id: &str, name: String) -> anyhow::Result<()> {
-        let mut g = self.inner.write();
-        if let Some(index) = g.collections.iter().position(|c| c.id == id) {
-            let mut collection = g.collections[index].clone();
-            collection.name = name;
-            collection.updated_at = now_ms();
-            upsert_collection(&self.db.lock(), &collection)?;
-            g.collections[index] = collection;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            anyhow::bail!("集合名称不能为空");
         }
+        let mut g = self.inner.write();
+        let Some(index) = g.collections.iter().position(|c| c.id == id) else {
+            anyhow::bail!("集合不存在: {id}");
+        };
+        let mut collection = g.collections[index].clone();
+        collection.name = name;
+        collection.updated_at = now_ms();
+        upsert_collection(&self.db.lock(), &collection)?;
+        g.collections[index] = collection;
         Ok(())
     }
 
@@ -938,7 +943,24 @@ impl WorkspaceStore {
         parent_id: Option<String>,
         name: String,
     ) -> anyhow::Result<FolderItem> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            anyhow::bail!("文件夹名称不能为空");
+        }
         let mut g = self.inner.write();
+        // 存在性校验：防止产出树里不可见的孤儿节点
+        if !g.collections.iter().any(|c| c.id == collection_id) {
+            anyhow::bail!("集合不存在: {collection_id}");
+        }
+        if let Some(parent) = parent_id.as_deref() {
+            let parent_ok = g
+                .folders
+                .iter()
+                .any(|f| f.id == parent && f.collection_id == collection_id);
+            if !parent_ok {
+                anyhow::bail!("父文件夹不存在或不属于该集合: {parent}");
+            }
+        }
         let sort = g
             .folders
             .iter()
@@ -963,13 +985,18 @@ impl WorkspaceStore {
     }
 
     pub fn rename_folder(&self, id: &str, name: String) -> anyhow::Result<()> {
-        let mut g = self.inner.write();
-        if let Some(index) = g.folders.iter().position(|f| f.id == id) {
-            let mut folder = g.folders[index].clone();
-            folder.name = name;
-            upsert_folder(&self.db.lock(), &folder)?;
-            g.folders[index] = folder;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            anyhow::bail!("文件夹名称不能为空");
         }
+        let mut g = self.inner.write();
+        let Some(index) = g.folders.iter().position(|f| f.id == id) else {
+            anyhow::bail!("文件夹不存在: {id}");
+        };
+        let mut folder = g.folders[index].clone();
+        folder.name = name;
+        upsert_folder(&self.db.lock(), &folder)?;
+        g.folders[index] = folder;
         Ok(())
     }
 
@@ -1019,6 +1046,19 @@ impl WorkspaceStore {
         url: Option<String>,
     ) -> anyhow::Result<ApiItem> {
         let mut g = self.inner.write();
+        // 存在性校验：防止产出树里不可见的孤儿接口
+        if !g.collections.iter().any(|c| c.id == collection_id) {
+            anyhow::bail!("集合不存在: {collection_id}");
+        }
+        if let Some(folder) = folder_id.as_deref() {
+            let folder_ok = g
+                .folders
+                .iter()
+                .any(|f| f.id == folder && f.collection_id == collection_id);
+            if !folder_ok {
+                anyhow::bail!("文件夹不存在或不属于该集合: {folder}");
+            }
+        }
         let mut api = ApiItem::new_manual(collection_id, folder_id, name);
         if let Some(method) = method.filter(|value| !value.trim().is_empty()) {
             api.method = method;
@@ -1042,11 +1082,14 @@ impl WorkspaceStore {
     /// 整体保存接口。同步元数据只允许后端已有值覆盖前端空值。
     pub fn save_api(&self, mut api: ApiItem) -> anyhow::Result<ApiItem> {
         let mut g = self.inner.write();
-        let project_id = g
+        let Some(collection) = g
             .collections
             .iter()
             .find(|collection| collection.id == api.collection_id)
-            .and_then(|collection| collection.project_id.as_deref());
+        else {
+            anyhow::bail!("集合不存在: {}", api.collection_id);
+        };
+        let project_id = collection.project_id.as_deref();
         validate_pre_request_operations(&g, &api.pre_request_operations, project_id)?;
         api.updated_at = now_ms();
         if let Some(slot) = g.apis.iter().find(|a| a.id == api.id) {
@@ -1451,13 +1494,19 @@ impl WorkspaceStore {
     }
 
     pub fn set_active_env(&self, id: Option<String>) -> anyhow::Result<()> {
-        set_meta(&*self.db.lock(), "active_env_id", &id)?;
+        // 激活的环境必须真实存在，防止把环境指针指向虚空
+        if let Some(env_id) = id.as_deref() {
+            if !self.inner.read().environments.iter().any(|e| e.id == env_id) {
+                anyhow::bail!("环境不存在: {env_id}");
+            }
+        }
+        set_meta(&self.db.lock(), "active_env_id", &id)?;
         self.inner.write().active_env_id = id;
         Ok(())
     }
 
     pub fn save_globals(&self, globals: Vec<EnvVar>) -> anyhow::Result<()> {
-        set_meta(&*self.db.lock(), "globals", &globals)?;
+        set_meta(&self.db.lock(), "globals", &globals)?;
         self.inner.write().globals = globals;
         Ok(())
     }
@@ -1498,16 +1547,6 @@ impl WorkspaceStore {
             }
         }
         out
-    }
-
-    #[allow(dead_code)]
-    pub fn find_collection_by_root(&self, root: &str) -> Option<Collection> {
-        self.inner
-            .read()
-            .collections
-            .iter()
-            .find(|c| c.project_root.as_deref() == Some(root))
-            .cloned()
     }
 
     pub fn preview_pcas_import(&self, document: &PcasDocument) -> anyhow::Result<PcasDiffSummary> {
@@ -1764,15 +1803,16 @@ impl WorkspaceStore {
     }
 
     /// 插件同步的批量入口：在单个事务内替换快照。
-    #[allow(dead_code)]
+    /// 读-改-写全程持写锁串行化，避免并发增量写被旧快照覆盖而静默丢失。
     pub fn with_data_mut<F, R>(&self, f: F) -> anyhow::Result<R>
     where
         F: FnOnce(&mut WorkspaceData) -> R,
     {
-        let mut next = self.inner.read().clone();
+        let mut g = self.inner.write();
+        let mut next = g.clone();
         let result = f(&mut next);
         persist_snapshot(&mut self.db.lock(), &next)?;
-        *self.inner.write() = next;
+        *g = next;
         Ok(result)
     }
 }
@@ -2255,6 +2295,52 @@ fn default_cookie_path(request_path: &str) -> String {
         .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
         .unwrap_or("/")
         .to_string()
+}
+
+/// 判断 cookie domain 是否过宽（纯公共后缀或单段域）。
+/// 不引入完整 Public Suffix List，覆盖最常见的危险情形。
+///
+/// @author duanwei
+fn is_overly_broad_domain(domain: &str) -> bool {
+    // localhost / 内网 IP 不算过宽
+    if domain == "localhost" || domain.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    // 单段域（如 com、cn、internal）过宽
+    if !domain.contains('.') {
+        return true;
+    }
+    // 常见公共后缀
+    const PUBLIC_SUFFIXES: &[&str] = &[
+        "com", "net", "org", "cn", "io", "dev", "app", "top", "xyz", "vip", "club", "shop",
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "co.jp", "co.uk", "com.hk", "com.tw",
+    ];
+    PUBLIC_SUFFIXES.contains(&domain)
+}
+
+/// 判断 cookie 是否已过期/应删除：Max-Age<=0 或过期的 Expires 日期。
+///
+/// @author duanwei
+fn cookie_is_expired(expires: Option<&str>) -> bool {
+    let Some(expires) = expires else {
+        return false;
+    };
+    let value = expires.trim();
+    // Max-Age <= 0 表示立即过期删除（大小写不敏感）
+    if let Some(max_age) = value.to_ascii_lowercase().strip_prefix("max-age=").map(str::to_owned)
+    {
+        if let Ok(seconds) = max_age.trim().parse::<i64>() {
+            return seconds <= 0;
+        }
+    }
+    // Expires 是过去的日期也表示删除
+    if let Ok(datetime) = time::OffsetDateTime::parse(
+        value,
+        &time::format_description::well_known::Rfc2822,
+    ) {
+        return datetime <= time::OffsetDateTime::now_utc();
+    }
+    false
 }
 
 fn resolve_target_collection(

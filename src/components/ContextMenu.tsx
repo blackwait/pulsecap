@@ -132,9 +132,13 @@ export function ContextMenu(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sub?.key, sub?.items]);
 
+  // 全局监听只认 props.onClose；hover 子菜单的重渲染不应反复重注册 keydown/mousedown/wheel
+  const onCloseRef = useRef(props.onClose);
+  onCloseRef.current = props.onClose;
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") props.onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
@@ -143,9 +147,9 @@ export function ContextMenu(props: {
       // 桥接条也是菜单层子节点，通过 closest 判断
       const el = e.target as HTMLElement | null;
       const inBridge = !!el?.closest?.(".pc-ctx-bridge");
-      if (!inMenu && !inSub && !inBridge) props.onClose();
+      if (!inMenu && !inSub && !inBridge) onCloseRef.current();
     };
-    const onScroll = () => props.onClose();
+    const onScroll = () => onCloseRef.current();
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("wheel", onScroll, true);
@@ -156,7 +160,7 @@ export function ContextMenu(props: {
       clearCloseTimer();
       clearSwitchTimer();
     };
-  }, [props]);
+  }, []);
 
   const renderItems = (items: CtxItem[], isSubmenu = false) =>
     items.map((it, idx) => {

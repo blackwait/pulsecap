@@ -63,6 +63,72 @@ pub struct MockPayload {
     pub body: String,
 }
 
+impl RuleSet {
+    /// 保存前硬校验：非法规则直接拒绝，避免写入后在转发路径上才暴雷。
+    ///
+    /// @author duanwei
+    pub fn validate(&self) -> Result<(), String> {
+        for rule in &self.hosts {
+            if rule.host.trim().is_empty() {
+                return Err(format!("Hosts 规则 {} 的源主机不能为空", rule.id));
+            }
+            let target = rule.target.trim();
+            // target 必须是不带端口/协议/路径的纯主机名或 IP，否则转发时会拼出 host:port:port
+            if target.is_empty()
+                || target.len() > 253
+                || target.contains(['/', ':', '@'])
+                || target.contains(char::is_whitespace)
+            {
+                return Err(format!(
+                    "Hosts 规则 {} 的目标 {target:?} 无效：应为纯主机名或 IP（不带端口与协议）",
+                    rule.host
+                ));
+            }
+        }
+        for rule in &self.rewrites {
+            if rule.match_url.len() > 2048 {
+                return Err(format!("Rewrite 规则 {:?} 的匹配串过长（>2048）", rule.name));
+            }
+            for action in &rule.actions {
+                match action {
+                    RewriteAction::MockResponse { status, .. } if !(100..=599).contains(status) => {
+                        return Err(format!(
+                            "Rewrite 规则 {:?} 的 Mock 状态码 {status} 超出合法范围 100-599",
+                            rule.name
+                        ));
+                    }
+                    RewriteAction::SetRequestHeader { name, .. }
+                    | RewriteAction::RemoveRequestHeader { name }
+                    | RewriteAction::SetResponseHeader { name, .. }
+                        if !is_valid_header_name(name) =>
+                    {
+                        return Err(format!(
+                            "Rewrite 规则 {:?} 的头部名 {name:?} 含非法字符",
+                            rule.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// RFC 9110 token 字符集的头部名校验。
+fn is_valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^'
+                        | b'_' | b'`' | b'|' | b'~'
+                )
+        })
+}
+
 pub struct RuleEngine {
     inner: RwLock<RuleSet>,
     path: PathBuf,
@@ -89,7 +155,10 @@ impl RuleEngine {
             fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(&set)?;
-        fs::write(&self.path, text)?;
+        // 临时文件 + rename 原子替换，避免写入中途崩溃导致规则全丢
+        let tmp_path = self.path.with_extension("json.tmp");
+        fs::write(&tmp_path, text)?;
+        fs::rename(&tmp_path, &self.path)?;
         *self.inner.write() = set;
         Ok(())
     }
@@ -98,7 +167,14 @@ impl RuleEngine {
         let g = self.inner.read();
         for r in g.hosts.iter().filter(|h| h.enabled) {
             if r.host.eq_ignore_ascii_case(host) {
-                return r.target.clone();
+                // 历史脏数据可能带端口（旧版本未校验），转发前剥离防止拼出 host:port:port
+                let target = r.target.trim();
+                return target
+                    .split(':')
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(target)
+                    .to_string();
             }
         }
         host.to_string()

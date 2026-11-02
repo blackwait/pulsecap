@@ -68,10 +68,6 @@ export function loadVisibleColumns(): ColumnKey[] {
   }
 }
 
-export function saveVisibleColumns(keys: ColumnKey[]) {
-  localStorage.setItem(VISIBLE_KEY, JSON.stringify(keys));
-}
-
 export function loadColumnWidths(): Partial<Record<ColumnKey, number>> {
   try {
     const raw = localStorage.getItem(WIDTHS_KEY);

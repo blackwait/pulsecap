@@ -51,12 +51,23 @@ pub fn deepseek_save_api_key(
             std::fs::remove_file(&path).map_err(|error| error.to_string())?;
         }
     } else {
-        std::fs::write(&path, api_key).map_err(|error| error.to_string())?;
+        // 先写后改权限存在窗口期，直接用 OpenOptions 带 mode 创建（仅 unix）
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(api_key.as_bytes()))
                 .map_err(|error| error.to_string())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, api_key).map_err(|error| error.to_string())?;
         }
     }
     Ok(DeepSeekSettings {

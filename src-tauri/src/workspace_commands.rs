@@ -710,10 +710,11 @@ fn api_from_session(session: &crate::store::SessionDetail, collection_id: &str) 
         redact_captured_body(&session.res_headers, session.res_body_text.as_deref());
     api.headers = session_request_headers(&session.req_headers);
     api.body = session_request_body(&session.req_headers, request_example.as_deref());
-    let mut schema = ApiSchema::default();
-    schema.request_example = request_example;
-    schema.response_example = response_example;
-    api.schema = Some(schema);
+    api.schema = Some(ApiSchema {
+        request_example,
+        response_example,
+        ..Default::default()
+    });
     api
 }
 
@@ -1344,6 +1345,8 @@ pub async fn ws_open_source(
 }
 
 /// 发送请求。前端传 exec_id，可用 ws_cancel_request 取消。
+// Tauri command 的参数即前端调用契约，无法随意合并成 struct，故保留多参数。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn ws_send_request(
     state: State<'_, Arc<AppState>>,
@@ -1398,6 +1401,8 @@ pub fn ws_oauth2_cancel(flow_id: String) -> bool {
     crate::workspace::oauth2::cancel(&flow_id)
 }
 
+// send_workspace_request 是内部主流程，参数来自 command 契约的透传，合并 struct 收益低于调用链改造成本。
+#[allow(clippy::too_many_arguments)]
 async fn send_workspace_request(
     state: Arc<AppState>,
     mut spec: RequestSpec,
@@ -1451,7 +1456,8 @@ async fn send_workspace_request(
     for (k, v) in resolved {
         spec.vars.entry(k).or_insert(v);
     }
-    apply_global_params(&mut spec, &state.workspace.tree().globals);
+    let globals = state.workspace.tree().globals;
+    apply_global_params(&mut spec, &globals);
     if spec.auth.is_none() {
         spec.auth = state.workspace.collection_auth(collection_id.as_deref());
     }
@@ -1488,6 +1494,8 @@ async fn send_workspace_request(
         let exec_id = spec.exec_id.clone();
         history_request = spec.clone();
         history_request.vars.clear();
+        // 入库前对敏感头打码：历史记录落 SQLite，不留明文 token/Authorization/Cookie
+        redact_history_headers(&mut history_request, &globals);
         let cancel_rx = app_state.exec_registry.register(&exec_id);
         let jar = app_state.cookie_jar.read().clone();
         let result = http_client::execute(spec.clone(), jar, cancel_rx).await;
@@ -1943,6 +1951,33 @@ fn apply_global_params(spec: &mut RequestSpec, globals: &[EnvVar]) {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// 历史入库前对敏感头打码：secret 全局参数与常见认证头不存明文。
+///
+/// @author duanwei
+fn redact_history_headers(request: &mut RequestSpec, globals: &[EnvVar]) {
+    let secret_names: std::collections::HashSet<String> = globals
+        .iter()
+        .filter(|item| item.secret)
+        .map(|item| item.name.to_ascii_lowercase())
+        .collect();
+    const SENSITIVE_HEADERS: &[&str] = &[
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+    ];
+    for header in &mut request.headers {
+        let name = header.name.to_ascii_lowercase();
+        if (secret_names.contains(&name) || SENSITIVE_HEADERS.contains(&name.as_str()))
+            && !header.value.is_empty()
+        {
+            header.value = "***REDACTED***".into();
         }
     }
 }

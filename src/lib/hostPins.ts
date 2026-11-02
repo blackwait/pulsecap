@@ -23,11 +23,3 @@ export function toggleHostPin(host: string): string[] {
   saveHostPins(next);
   return next;
 }
-
-export function pinHost(host: string): string[] {
-  const prev = loadHostPins();
-  if (prev.includes(host)) return prev;
-  const next = [...prev, host];
-  saveHostPins(next);
-  return next;
-}

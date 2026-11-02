@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, memo } from "
 import { Copy, FileDown, Check } from "lucide-react";
 import type { HeaderPair, SessionDetail } from "../types";
 import { writeClipboard } from "../lib/clipboard";
+import { b64ToBytes, sniffImageMimeFromB64, sniffImageMimeFromBytes } from "../lib/byteSniff";
 import { CodeTextEditor } from "./workspace/CodeTextEditor";
 
 type ReqPaneTab = "headers" | "body" | "cookies" | "raw";
@@ -551,86 +552,6 @@ function EditableCode(props: { text: string; json?: boolean }) {
 }
 
 
-function b64ToBytes(b64: string, maxBytes = 0): Uint8Array | null {
-  try {
-    let s = b64.replace(/\s+/g, "");
-    if (maxBytes > 0) {
-      const need = Math.ceil(maxBytes / 3) * 4;
-      if (s.length > need) s = s.slice(0, need);
-    }
-    // atob 需要 4 对齐；截断时去掉不完整尾部
-    s = s.slice(0, s.length - (s.length % 4));
-    if (!s) return null;
-    const bin = atob(s);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-function sniffImageMimeFromBytes(bytes: Uint8Array | null | undefined): string | null {
-  if (!bytes || bytes.length < 2) return null;
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return "image/png";
-  }
-  if (bytes.length >= 6) {
-    const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
-    if (sig === "GIF87a" || sig === "GIF89a") return "image/gif";
-  }
-  if (bytes.length >= 12) {
-    const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
-    const webp = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
-    if (riff === "RIFF" && webp === "WEBP") return "image/webp";
-  }
-  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
-  if (
-    bytes.length >= 4 &&
-    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
-      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
-  ) {
-    return "image/tiff";
-  }
-  // AVIF / HEIC (ftyp....avif/heic)
-  if (bytes.length >= 12) {
-    const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
-    if (box === "ftyp") {
-      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
-      if (brand.includes("avif") || brand === "avis") return "image/avif";
-      if (brand.includes("heic") || brand.includes("heif") || brand === "mif1") return "image/heic";
-    }
-  }
-  // SVG 文本头
-  try {
-    const head = new TextDecoder("utf-8", { fatal: false })
-      .decode(bytes.slice(0, Math.min(bytes.length, 256)))
-      .trimStart()
-      .toLowerCase();
-    if (head.startsWith("<svg") || head.startsWith("<?xml")) {
-      if (head.includes("<svg")) return "image/svg+xml";
-    }
-  } catch {
-    /* ignore */
-  }
-  return null;
-}
-
-function sniffImageMimeFromB64(b64?: string | null): string | null {
-  if (!b64) return null;
-  return sniffImageMimeFromBytes(b64ToBytes(b64, 64));
-}
 
 function readImageDimensions(bytes: Uint8Array): ImageDimensions | null {
   const mime = sniffImageMimeFromBytes(bytes);
@@ -1160,10 +1081,16 @@ function BodyBlock(props: {
                       const copy = new Uint8Array(bytes.byteLength);
                       copy.set(bytes);
                       const a = document.createElement("a");
-                      a.href = URL.createObjectURL(new Blob([copy], { type: mime || "application/octet-stream" }));
+                      const objectUrl = URL.createObjectURL(new Blob([copy], { type: mime || "application/octet-stream" }));
+                      a.href = objectUrl;
                       a.download = `pulsecap-body.${(mime || "bin").split("/")[1] || "bin"}`;
                       a.click();
-                      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                      // 浏览器空闲后再吊销，避免慢速磁盘/大文件场景下载尚未开始即被吊销
+                      if (typeof requestIdleCallback === "function") {
+                        requestIdleCallback(() => URL.revokeObjectURL(objectUrl), { timeout: 5000 });
+                      } else {
+                        setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+                      }
                     } catch {
                       /* ignore */
                     }

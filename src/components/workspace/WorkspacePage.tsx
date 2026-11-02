@@ -340,7 +340,8 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     } finally {
       setHistoryLoading(false);
     }
-  }, [historyQuery, props]);
+    // 只依赖稳定的 onToast，App 轮询重渲染不再导致历史列表每秒刷新
+  }, [historyQuery, props.onToast]);
 
   useEffect(() => {
     void reload();
@@ -352,13 +353,21 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     return () => window.clearTimeout(timer);
   }, [loadHistory, sidebarView]);
 
-  // 变量表随集合切换与环境变更刷新，用于未定义变量提示
+  // 变量表随集合切换与环境变更刷新，用于未定义变量提示；加取消守卫防后发先至
   useEffect(() => {
+    let cancelled = false;
     const cid = active?.draft.collection_id ?? null;
     api
       .wsResolveVars(cid)
-      .then(setVars)
-      .catch(() => setVars({}));
+      .then((resolved) => {
+        if (!cancelled) setVars(resolved);
+      })
+      .catch(() => {
+        if (!cancelled) setVars({});
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [active?.draft.collection_id, tree.active_env_id, tree.globals, tree.environments]);
 
   const patchTab = useCallback(
@@ -421,6 +430,16 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     [openApi, props, reload],
   );
 
+  // 订阅类 effect 用 latest-ref 持最新回调，App 轮询重渲染时不再每秒重挂/重订（期间事件可能丢失）
+  const importPcasRef = useRef(importPcasDocument);
+  importPcasRef.current = importPcasDocument;
+  const onToastRef = useRef(props.onToast);
+  onToastRef.current = props.onToast;
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const openApiRef = useRef(openApi);
+  openApiRef.current = openApi;
+
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -433,23 +452,23 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         const document = JSON.parse(text) as PcasDocument;
         if (document.pcas_version !== "1.0") return;
         event.preventDefault();
-        void importPcasDocument(document).catch((error) => props.onToast(String(error)));
+        void importPcasRef.current(document).catch((error) => onToastRef.current(String(error)));
       } catch {
         return;
       }
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [importPcasDocument, props]);
+  }, []);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void api
       .onPcasImported((result) => {
-        void reload().then(() => {
-          if (result.open_api_id) void openApi(result.open_api_id);
-          props.onToast(`IDEA 已同步 ${result.applied} 个 API 变更`);
+        void reloadRef.current().then(() => {
+          if (result.open_api_id) void openApiRef.current(result.open_api_id);
+          onToastRef.current(`IDEA 已同步 ${result.applied} 个 API 变更`);
         });
       })
       .then((stop) => {
@@ -460,13 +479,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       disposed = true;
       unlisten?.();
     };
-  }, [openApi, props, reload]);
+  }, []);
 
   const closeTab = useCallback(
     (key: string) => {
       const t = tabs.find((x) => x.key === key);
       if (t?.pinned) return;
       if (t?.dirty && !window.confirm("该接口有未保存的修改，仍然关闭？")) return;
+      // 关闭标签页时取消在途请求，避免后端继续跑、响应回来后打不到已删 tab
+      if (t?.loading && t.execId) void api.wsCancelRequest(t.execId);
       setTabs((prev) => {
         const next = prev.filter((x) => x.key !== key);
         if (activeKey === key) {
@@ -1117,57 +1138,60 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     [activeKey, tabs],
   );
 
-  // 工作台快捷键均从本地配置读取。
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (matchesShortcut(e, shortcuts.palette)) {
-        e.preventDefault();
-        setPaletteOpen(true);
-      } else if (active && matchesShortcut(e, shortcuts.save)) {
-        e.preventDefault();
-        if (active.apiId) {
-          if (active.dirty) void onSave(active);
-        } else {
-          void onSaveAs(active);
-        }
-      } else if (active && matchesShortcut(e, shortcuts.send)) {
-        e.preventDefault();
-        if (!active.loading) void onSend(active);
-      } else if (active && matchesShortcut(e, shortcuts.close_tab)) {
-        e.preventDefault();
-        closeTab(active.key);
-      } else if (matchesShortcut(e, shortcuts.next_tab)) {
-        e.preventDefault();
-        activateRelativeTab(1);
-      } else if (matchesShortcut(e, shortcuts.previous_tab)) {
-        e.preventDefault();
-        activateRelativeTab(-1);
-      } else if (active?.loading && matchesShortcut(e, shortcuts.cancel)) {
-        e.preventDefault();
-        void onCancel(active);
-      } else if (matchesShortcut(e, shortcuts.new_collection)) {
-        e.preventDefault();
-        void onCreateCollection();
-      } else if (matchesShortcut(e, shortcuts.search_replace)) {
-        e.preventDefault();
-        setSearchReplaceOpen(true);
-      } else if (matchesShortcut(e, shortcuts.protocols)) {
-        e.preventDefault();
-        setProtocolDialogOpen(true);
-      } else if (matchesShortcut(e, shortcuts.mock_server)) {
-        e.preventDefault();
-        setMockServerOpen(true);
-      } else if (matchesShortcut(e, shortcuts.show_environments)) {
-        e.preventDefault();
-        setEnvironmentOpen(true);
-      } else if (matchesShortcut(e, shortcuts.shortcut_settings)) {
-        e.preventDefault();
-        setShortcutSettingsOpen(true);
+  // 工作台快捷键均从本地配置读取。处理器经 ref 转发，订阅只挂一次。
+  const keydownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keydownRef.current = (e: KeyboardEvent) => {
+    if (matchesShortcut(e, shortcuts.palette)) {
+      e.preventDefault();
+      setPaletteOpen(true);
+    } else if (active && matchesShortcut(e, shortcuts.save)) {
+      e.preventDefault();
+      if (active.apiId) {
+        if (active.dirty) void onSave(active);
+      } else {
+        void onSaveAs(active);
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [activateRelativeTab, active, closeTab, onCancel, onCreateCollection, onSave, onSaveAs, onSend, shortcuts]);
+    } else if (active && matchesShortcut(e, shortcuts.send)) {
+      e.preventDefault();
+      if (!active.loading) void onSend(active);
+    } else if (active && matchesShortcut(e, shortcuts.close_tab)) {
+      e.preventDefault();
+      closeTab(active.key);
+    } else if (matchesShortcut(e, shortcuts.next_tab)) {
+      e.preventDefault();
+      activateRelativeTab(1);
+    } else if (matchesShortcut(e, shortcuts.previous_tab)) {
+      e.preventDefault();
+      activateRelativeTab(-1);
+    } else if (active?.loading && matchesShortcut(e, shortcuts.cancel)) {
+      e.preventDefault();
+      void onCancel(active);
+    } else if (matchesShortcut(e, shortcuts.new_collection)) {
+      e.preventDefault();
+      void onCreateCollection();
+    } else if (matchesShortcut(e, shortcuts.search_replace)) {
+      e.preventDefault();
+      setSearchReplaceOpen(true);
+    } else if (matchesShortcut(e, shortcuts.protocols)) {
+      e.preventDefault();
+      setProtocolDialogOpen(true);
+    } else if (matchesShortcut(e, shortcuts.mock_server)) {
+      e.preventDefault();
+      setMockServerOpen(true);
+    } else if (matchesShortcut(e, shortcuts.show_environments)) {
+      e.preventDefault();
+      setEnvironmentOpen(true);
+    } else if (matchesShortcut(e, shortcuts.shortcut_settings)) {
+      e.preventDefault();
+      setShortcutSettingsOpen(true);
+    }
+  };
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => keydownRef.current(e);
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const commands: PaletteCommand[] = [

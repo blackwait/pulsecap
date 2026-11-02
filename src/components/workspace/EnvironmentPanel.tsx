@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Globe2,
@@ -35,13 +35,30 @@ export function EnvironmentPanel(props: {
     indexEnvironments(props.tree.environments),
   );
   const [envMenu, setEnvMenu] = useState<{ id: string | null; x: number; y: number } | null>(null);
+  // 上次同步快照：草稿与快照一致 = 用户未编辑，reload 可安全覆盖；不一致 = 有未保存修改，保留草稿
+  const lastSyncedGlobals = useRef<EnvVar[]>(cloneVars(props.tree.globals));
+  const lastSyncedEnvs = useRef<Record<string, Environment>>(indexEnvironments(props.tree.environments));
 
   useEffect(() => {
-    setGlobalDraft(cloneVars(props.tree.globals));
+    const incoming = cloneVars(props.tree.globals);
+    setGlobalDraft((current) =>
+      sameJson(current, lastSyncedGlobals.current) ? incoming : current,
+    );
+    lastSyncedGlobals.current = incoming;
   }, [props.tree.globals]);
 
   useEffect(() => {
-    setEnvDrafts(indexEnvironments(props.tree.environments));
+    const incoming = indexEnvironments(props.tree.environments);
+    setEnvDrafts((current) => {
+      const next: Record<string, Environment> = {};
+      for (const [id, env] of Object.entries(incoming)) {
+        const draft = current[id];
+        // 无草稿或草稿与上次同步值相同（未编辑）→ 接受新数据；否则保留草稿
+        next[id] = !draft || sameJson(draft, lastSyncedEnvs.current[id]) ? env : draft;
+      }
+      return next;
+    });
+    lastSyncedEnvs.current = incoming;
   }, [props.tree.environments]);
 
   useEffect(() => {
@@ -73,8 +90,11 @@ export function EnvironmentPanel(props: {
   const saveCurrent = async (closeAfterSave: boolean) => {
     if (selected === "global-vars" || selected === "global-params" || selected === "vault") {
       await props.onSaveGlobals(compactVars(globalDraft));
+      // 保存成功后把快照推进到当前草稿，避免 reload 被误判为"有未保存修改"
+      lastSyncedGlobals.current = cloneVars(globalDraft);
     } else if (selectedEnv) {
       await props.onSaveEnv({ ...selectedEnv, variables: compactVars(selectedEnv.variables) });
+      lastSyncedEnvs.current = { ...lastSyncedEnvs.current, [selectedEnv.id]: { ...selectedEnv } };
     }
     if (closeAfterSave) props.onClose?.();
   };
@@ -818,6 +838,11 @@ function Badge(props: { text: string; tone: "slate" | "purple" | "cyan" | "orang
 
 function cloneVars(vars: EnvVar[]): EnvVar[] {
   return vars.map((variable) => ({ ...variable }));
+}
+
+/** JSON 序列化比较：字段同源克隆，顺序稳定，量小可用。 */
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function compactVars(vars: EnvVar[]): EnvVar[] {

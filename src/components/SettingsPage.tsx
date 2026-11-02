@@ -23,12 +23,13 @@ import {
   cloudSaveSettings,
   deepSeekGetSettings,
   deepSeekSaveApiKey,
+  DEFAULT_CLOUD_SERVER_URL,
   wsGetPcasConfig,
 } from "../lib/tauri";
 import { applyCloudPreferences, collectCloudPreferences } from "../lib/cloudPreferences";
 
 const defaultCloudSettings: CloudSyncSettings = {
-  server_url: "http://118.24.80.208:8080",
+  server_url: DEFAULT_CLOUD_SERVER_URL,
   project_name: "pulsecap.workspace",
   username: "",
   logged_in: false,

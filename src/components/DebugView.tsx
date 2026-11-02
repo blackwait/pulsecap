@@ -23,7 +23,6 @@ import {
 import type { ProxyStatus, SessionSummary } from "../types";
 import { loadHostPins, toggleHostPin, PINS_EVENT } from "../lib/hostPins";
 
-const RAIL_WIDTH = 148;
 const PANEL_MIN = 150;
 const PANEL_MAX = 400;
 const PANEL_KEY = "pulsecap.panel.width.ivory.v1";
@@ -71,6 +70,7 @@ export function DebugSidePanel(props: {
     return s >= PANEL_MIN && s <= PANEL_MAX ? s : 220;
   });
   const dragging = useRef(false);
+  const panelRef = useRef<HTMLElement | null>(null);
 
   // 置顶事件同步
   useEffect(() => {
@@ -82,11 +82,12 @@ export function DebugSidePanel(props: {
     return () => window.removeEventListener(PINS_EVENT, onPins as EventListener);
   }, []);
 
-  // 侧栏拖拽调宽
+  // 侧栏拖拽调宽：用面板实测左边界，不再硬编码主导航 rail 宽度
   useEffect(() => {
     const onMove = (e: globalThis.MouseEvent) => {
       if (!dragging.current) return;
-      const w = Math.max(PANEL_MIN, Math.min(PANEL_MAX, e.clientX - RAIL_WIDTH));
+      const left = panelRef.current?.getBoundingClientRect().left ?? 0;
+      const w = Math.max(PANEL_MIN, Math.min(PANEL_MAX, e.clientX - left));
       setWidth(w);
     };
     const onUp = () => {
@@ -172,7 +173,7 @@ export function DebugSidePanel(props: {
   );
 
   return (
-    <aside className="pc-debug-panel" style={{ width, flexBasis: width }}>
+    <aside ref={panelRef} className="pc-debug-panel" style={{ width, flexBasis: width }}>
       <div className="pc-debug-panel-head">工作台</div>
 
       <div className="pc-debug-tree">
@@ -431,6 +432,8 @@ export function DebugSubBar(props: {
   activeTabId: string;
   onSelectTab: (id: string) => void;
   onAdd: () => void;
+  /** 关闭标签（默认标签不可关）；缺省则不渲染关闭入口 */
+  onCloseTab?: (id: string) => void;
 }) {
   return (
     <div className="pc-subbar">
@@ -438,6 +441,19 @@ export function DebugSubBar(props: {
         <button key={tab.id} className={`pc-debug-tab ${props.activeTabId === tab.id ? "pc-debug-tab-active" : ""}`} onClick={() => props.onSelectTab(tab.id)}>
           <Radio size={13} />
           {tab.name}{props.activeTabId === tab.id ? `(${props.count})` : ""}
+          {props.onCloseTab && tab.id !== "default" ? (
+            <span
+              role="button"
+              aria-label="关闭标签"
+              style={{ marginLeft: 4, opacity: 0.6 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onCloseTab?.(tab.id);
+              }}
+            >
+              ×
+            </span>
+          ) : null}
         </button>
       ))}
       <button className="pc-tab-add" title="新建调试" onClick={props.onAdd}>

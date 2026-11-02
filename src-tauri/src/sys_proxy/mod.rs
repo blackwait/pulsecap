@@ -1,7 +1,8 @@
 //! 系统代理控制（按平台分开）：
-//! - macOS: networksetup (+ 可选 overlay)
-//! - Windows: WinINET 注册表
-//! - Linux: GNOME gsettings（Ubuntu 等）
+//!   - macOS: networksetup (+ 可选 overlay)
+//!   - Windows: WinINET 注册表
+//!   - Linux: GNOME gsettings（Ubuntu 等）
+//!
 //! 痛点：tauri dev 热重载会直接杀进程，内存状态丢失，必须落盘 marker。
 #[cfg(target_os = "macos")]
 mod macos_overlay;
@@ -65,17 +66,34 @@ pub struct SystemProxyController {
 
 impl SystemProxyController {
     pub fn with_app_dir(app_dir: &Path) -> Self {
-        let mut c = Self::default();
-        c.marker_path = Some(app_dir.join("sys_proxy_marker.json"));
-        #[cfg(target_os = "macos")]
-        {
-            c.overlay_control_dir = Some(app_dir.join("system-proxy-overlay"));
-        }
+        let mut c = Self {
+            snapshot: None,
+            enabled: false,
+            pending: false,
+            marker_path: Some(app_dir.join("sys_proxy_marker.json")),
+            #[cfg(target_os = "macos")]
+            overlay_control_dir: Some(app_dir.join("system-proxy-overlay")),
+        };
         // 启动自愈：上次异常退出留下的系统代理
         if let Err(e) = c.heal_on_startup() {
             tracing::warn!("sys proxy heal on startup failed: {e:#}");
         }
         c
+    }
+
+    /// 我们识别“残留代理”时接受的端口集合：默认 9080 + settings.json 里用户改过的端口。
+    ///
+    /// @author duanwei
+    fn configured_port(&self) -> u16 {
+        self.marker_path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .and_then(|dir| fs::read_to_string(dir.join("settings.json")).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("port")?.as_u64())
+            .filter(|port| *port > 0 && *port <= 65535)
+            .map(|port| port as u16)
+            .unwrap_or(9080)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -117,7 +135,7 @@ impl SystemProxyController {
         }
         #[cfg(target_os = "macos")]
         {
-            return self.enable_macos_inner(host, port);
+            self.enable_macos_inner(host, port)
         }
         #[cfg(target_os = "linux")]
         {
@@ -271,7 +289,7 @@ impl SystemProxyController {
         }
         #[cfg(target_os = "macos")]
         {
-            return self.disable_macos();
+            self.disable_macos()
         }
         #[cfg(target_os = "linux")]
         {
@@ -309,59 +327,69 @@ impl SystemProxyController {
             });
 
         // 仅当我们当前确实占用了系统代理，或 marker 表明我们占用时才恢复
+        let owned_port = snap.owned_port;
         let current = read_snapshot(&snap.service).ok();
         let should_restore = self.enabled
             || current
                 .as_ref()
                 .map(|c| {
                     is_our_proxy(c, &snap.owned_host, snap.owned_port)
-                        || (snap.owned_port != 0
-                            && (c.web_port == snap.owned_port.to_string()
-                                || c.secure_port == snap.owned_port.to_string()))
-                            || looks_like_pulsecap(c)
+                        || (owned_port != 0
+                            && (c.web_port == owned_port.to_string()
+                                || c.secure_port == owned_port.to_string()))
+                        || looks_like_pulsecap(c, owned_port)
                 })
                 .unwrap_or(self.enabled);
 
-        if should_restore || self.enabled {
-            restore_snapshot(&snap)?;
-        }
+        // 恢复失败也必须先清内存态与 marker，否则 UI 仍显示开启、下次启动反复自愈撞同一错误
+        let restore_result = if should_restore || self.enabled {
+            restore_snapshot(&snap)
+        } else {
+            Ok(())
+        };
 
         self.enabled = false;
         self.pending = false;
         self.snapshot = None;
         self.clear_marker();
         overlay_result?;
-        Ok(())
+        restore_result
     }
 
     #[cfg(target_os = "linux")]
     fn disable_linux(&mut self) -> Result<()> {
         let snap = self.snapshot.clone().or_else(|| self.load_marker());
-        if let Some(snap) = snap {
+        // 恢复失败也必须先清内存态与 marker，避免 UI 状态卡死
+        let restore_result = if let Some(snap) = snap {
+            let owned_port = snap.owned_port;
             let current = linux::read_snapshot().ok();
             let should_restore = self.enabled
                 || current
                     .as_ref()
                     .map(|c| {
                         is_our_proxy(c, &snap.owned_host, snap.owned_port)
-                            || (snap.owned_port != 0
-                                && (c.web_port == snap.owned_port.to_string()
-                                    || c.secure_port == snap.owned_port.to_string()))
-                            || looks_like_pulsecap(c)
+                            || (owned_port != 0
+                                && (c.web_port == owned_port.to_string()
+                                    || c.secure_port == owned_port.to_string()))
+                            || looks_like_pulsecap(c, owned_port)
                     })
                     .unwrap_or(self.enabled);
             if should_restore || self.enabled {
-                linux::restore_snapshot(&snap)?;
+                linux::restore_snapshot(&snap)
+            } else {
+                Ok(())
             }
         } else if self.enabled {
-            let _ = linux::force_off_orphan("", 0);
-        }
+            linux::force_off_orphan("", 0)
+        } else {
+            Ok(())
+        };
 
         self.enabled = false;
         self.pending = false;
         self.snapshot = None;
         self.clear_marker();
-        Ok(())
+        restore_result
     }
 
     /// 进程退出时尽力恢复（不依赖 enabled 内存标志）
@@ -369,16 +397,16 @@ impl SystemProxyController {
         #[cfg(target_os = "windows")]
         {
             let _ = self.disable_windows();
-            return;
         }
         #[cfg(target_os = "macos")]
         {
             self.pending = false;
+            let extra_port = self.configured_port();
             let _ = self.disable();
-            // 再扫一遍：若 Wi-Fi 仍指向常见抓包端口且无监听，强制 off
+            // 再扫一遍：若主服务仍指向我们的抓包端口且无监听，强制 off
             if let Ok(service) = primary_network_service() {
                 if let Ok(cur) = read_snapshot(&service) {
-                    if looks_like_pulsecap(&cur)
+                    if looks_like_pulsecap(&cur, extra_port)
                         && !port_is_listening(cur.web_port.parse().unwrap_or(0))
                     {
                         let _ = run_networksetup(&["-setwebproxystate", &service, "off"]);
@@ -386,7 +414,6 @@ impl SystemProxyController {
                     }
                 }
             }
-            return;
         }
         #[cfg(target_os = "linux")]
         {
@@ -403,9 +430,8 @@ impl SystemProxyController {
             if let Some((host, port)) = owned {
                 let _ = linux::force_off_orphan(&host, port);
             } else {
-                let _ = linux::force_off_orphan("127.0.0.1", 9080);
+                let _ = linux::force_off_orphan("127.0.0.1", self.configured_port());
             }
-            return;
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
@@ -423,7 +449,7 @@ impl SystemProxyController {
         }
         #[cfg(target_os = "macos")]
         {
-            return self.heal_macos_on_startup();
+            self.heal_macos_on_startup()
         }
         #[cfg(target_os = "linux")]
         {
@@ -443,19 +469,20 @@ impl SystemProxyController {
             }
         }
         let marker = self.load_marker();
+        let extra_port = self.configured_port();
         let service = primary_network_service().unwrap_or_else(|_| "Wi-Fi".into());
         let current = read_snapshot(&service).ok();
 
         let orphan = if let Some(ref m) = marker {
             current
                 .as_ref()
-                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c, m.owned_port))
                 .unwrap_or(true)
         } else {
             current
                 .as_ref()
                 .map(|c| {
-                    looks_like_pulsecap(c)
+                    looks_like_pulsecap(c, extra_port)
                         && !port_is_listening(c.web_port.parse().unwrap_or(0))
                 })
                 .unwrap_or(false)
@@ -466,7 +493,7 @@ impl SystemProxyController {
                 restore_snapshot(&m)?;
             } else if let Some(c) = current {
                 // 无快照：直接关掉 HTTP/HTTPS 代理，避免整机断网
-                if looks_like_pulsecap(&c) {
+                if looks_like_pulsecap(&c, extra_port) {
                     let _ = run_networksetup(&["-setwebproxystate", &c.service, "off"]);
                     let _ = run_networksetup(&["-setsecurewebproxystate", &c.service, "off"]);
                 }
@@ -482,18 +509,19 @@ impl SystemProxyController {
     #[cfg(target_os = "linux")]
     fn heal_linux_on_startup(&mut self) -> Result<()> {
         let marker = self.load_marker();
+        let extra_port = self.configured_port();
         let current = linux::read_snapshot().ok();
 
         let orphan = if let Some(ref m) = marker {
             current
                 .as_ref()
-                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c))
+                .map(|c| is_our_proxy(c, &m.owned_host, m.owned_port) || looks_like_pulsecap(c, m.owned_port))
                 .unwrap_or(true)
         } else {
             current
                 .as_ref()
                 .map(|c| {
-                    looks_like_pulsecap(c)
+                    looks_like_pulsecap(c, extra_port)
                         && !port_is_listening(c.web_port.parse().unwrap_or(0))
                 })
                 .unwrap_or(false)
@@ -503,7 +531,7 @@ impl SystemProxyController {
             if let Some(m) = marker {
                 linux::restore_snapshot(&m)?;
             } else if let Some(c) = current {
-                if looks_like_pulsecap(&c) {
+                if looks_like_pulsecap(&c, extra_port) {
                     let _ = linux::force_off_orphan(&c.web_server, c.web_port.parse().unwrap_or(9080));
                 }
             }
@@ -605,19 +633,22 @@ pub fn run_helper() -> i32 {
 
 fn is_our_proxy(snap: &ProxySnapshot, host: &str, port: u16) -> bool {
     if host.is_empty() || port == 0 {
-        return looks_like_pulsecap(snap);
+        return looks_like_pulsecap(snap, port);
     }
     let port_s = port.to_string();
     (snap.web_enabled && snap.web_server == host && snap.web_port == port_s)
         || (snap.secure_enabled && snap.secure_server == host && snap.secure_port == port_s)
 }
 
-fn looks_like_pulsecap(snap: &ProxySnapshot) -> bool {
-    // PulseCap 默认 9080；也兼容设置里改过的本机回环代理
+/// 识别“系统代理残留是 PulseCap 设的”：回环地址 + 默认 9080 或用户配置端口（extra_port）。
+///
+/// @author duanwei
+fn looks_like_pulsecap(snap: &ProxySnapshot, extra_port: u16) -> bool {
     let is_loopback = |s: &str| s == "127.0.0.1" || s == "localhost" || s.is_empty();
-    let web = snap.web_enabled && is_loopback(&snap.web_server) && snap.web_port == "9080";
+    let known_port = |port: &str| port == "9080" || (extra_port != 0 && port == extra_port.to_string());
+    let web = snap.web_enabled && is_loopback(&snap.web_server) && known_port(&snap.web_port);
     let secure =
-        snap.secure_enabled && is_loopback(&snap.secure_server) && snap.secure_port == "9080";
+        snap.secure_enabled && is_loopback(&snap.secure_server) && known_port(&snap.secure_port);
     web || secure
 }
 

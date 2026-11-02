@@ -348,11 +348,14 @@ pub fn export_collection(data: &WorkspaceData, collection_id: &str) -> anyhow::R
 }
 
 pub fn import_collection(data: &mut WorkspaceData, content: &str) -> anyhow::Result<String> {
+    // 上限降到 32MB 并校验 JSON 嵌套深度：serde_json 全量解析的内存放大明显
+    anyhow::ensure!(content.len() <= 32 * 1024 * 1024, "备份文件不能超过 32 MB");
+    let archive_value: serde_json::Value = serde_json::from_str(content)?;
     anyhow::ensure!(
-        content.len() <= 100 * 1024 * 1024,
-        "备份文件不能超过 100 MB"
+        crate::workspace::pcas::json_depth(&archive_value) <= 64,
+        "备份 JSON 嵌套超过 64 层"
     );
-    let mut archive: WorkspaceArchive = serde_json::from_str(content)?;
+    let mut archive: WorkspaceArchive = serde_json::from_value(archive_value)?;
     anyhow::ensure!(
         archive.format == "pulsecap-workspace" && archive.version == 1,
         "不是受支持的 PulseCap 工作台备份"

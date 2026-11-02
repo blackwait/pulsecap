@@ -30,11 +30,12 @@ pub fn read_snapshot() -> Result<ProxySnapshot> {
 
     Ok(ProxySnapshot {
         service: "GNOME".into(),
-        proxy_mode: mode,
+        proxy_mode: mode.clone(),
         web_enabled: http_enabled,
         web_server: http_host,
         web_port: http_port,
-        secure_enabled: true, // HTTPS 子 schema 无独立 enabled，跟 mode=manual 一起生效
+        // HTTPS 子 schema 无独立 enabled，跟随 mode=manual 生效，如实记录而非恒 true
+        secure_enabled: mode == "manual",
         secure_server: https_host,
         secure_port: https_port,
         bypass_domains: bypass,
@@ -159,7 +160,7 @@ pub fn force_off_orphan(owned_host: &str, owned_port: u16) -> Result<()> {
         return Ok(());
     };
     let orphan = is_our_proxy(&current, owned_host, owned_port)
-        || (looks_like_pulsecap(&current)
+        || (looks_like_pulsecap(&current, owned_port)
             && !port_is_listening(current.web_port.parse().unwrap_or(0)));
     if orphan {
         gsettings_set(SCHEMA_HTTP, "enabled", "false")?;

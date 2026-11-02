@@ -266,6 +266,10 @@ async fn pull(state: &Arc<AppState>) -> Result<CloudSyncResult> {
     let mut payload: CloudSyncPayload =
         serde_json::from_value(data).context("云端同步包格式不兼容")?;
     validate_payload(&payload)?;
+
+    // 覆盖前先备份本地工作区与 cookies，配置错误或服务端被篡改时可回滚
+    backup_before_pull(state)?;
+
     restore_local_workspace_fields(&state.workspace.snapshot(), &mut payload.workspace);
 
     state
@@ -295,6 +299,35 @@ fn validate_payload(payload: &CloudSyncPayload) -> Result<()> {
     );
     anyhow::ensure!(payload.version == SYNC_VERSION, "云端同步包版本不受支持");
     anyhow::ensure!(payload.settings.port > 0, "云端抓包端口无效");
+    // 条数硬上限：防止异常/被篡改的服务端用超大 payload 撑爆本地
+    const MAX_ITEMS: usize = 50_000;
+    anyhow::ensure!(
+        payload.workspace.projects.len() <= MAX_ITEMS
+            && payload.workspace.collections.len() <= MAX_ITEMS
+            && payload.workspace.apis.len() <= MAX_ITEMS
+            && payload.workspace.scripts.len() <= MAX_ITEMS
+            && payload.workspace.environments.len() <= MAX_ITEMS
+            && payload.cookies.len() <= MAX_ITEMS,
+        "云端同步包条目数超过上限"
+    );
+    Ok(())
+}
+
+/// pull 覆盖前备份本地工作区与 cookies 到 app_dir/backups/。
+///
+/// @author duanwei
+fn backup_before_pull(state: &AppState) -> Result<()> {
+    let backup_dir = state.app_dir.join("backups");
+    std::fs::create_dir_all(&backup_dir)?;
+    let stamp = now_ms();
+    let workspace_path = backup_dir.join(format!("workspace-before-pull-{stamp}.json"));
+    let workspace = state.workspace.snapshot();
+    std::fs::write(&workspace_path, serde_json::to_vec_pretty(&workspace)?)
+        .with_context(|| format!("无法写入备份 {}", workspace_path.display()))?;
+    let cookies_path = backup_dir.join(format!("cookies-before-pull-{stamp}.json"));
+    let cookies = state.workspace.list_cookies()?;
+    std::fs::write(&cookies_path, serde_json::to_vec_pretty(&cookies)?)
+        .with_context(|| format!("无法写入备份 {}", cookies_path.display()))?;
     Ok(())
 }
 
@@ -475,6 +508,22 @@ fn normalize_server_url(value: &str) -> Result<String> {
         matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
         "服务端地址仅支持 http 或 https"
     );
+    // 非回环明文 http 会明文传输账号密码与 token，给出醒目告警（自建服务兼容保留）
+    if parsed.scheme() == "http" {
+        let is_loopback = parsed
+            .host_str()
+            .map(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !is_loopback {
+            tracing::warn!(
+                "云同步使用明文 http（{}），登录密码与 token 将明文传输，建议改用 https",
+                parsed.host_str().unwrap_or_default()
+            );
+        }
+    }
     Ok(normalized)
 }
 
@@ -498,8 +547,26 @@ fn load_config(path: &Path) -> Result<CloudSyncConfig> {
 }
 
 fn save_config(path: &Path, config: &CloudSyncConfig) -> Result<()> {
-    std::fs::write(path, serde_json::to_vec_pretty(config)?).context("无法保存云同步配置")?;
-    Ok(())
+    // 先写后改权限存在窗口期，直接用 OpenOptions 带 mode 创建（仅 unix；Windows 说明见报告）
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&serde_json::to_vec_pretty(config)?)
+            .context("无法保存云同步配置")?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, serde_json::to_vec_pretty(config)?).context("无法保存云同步配置")?;
+        Ok(())
+    }
 }
 
 fn clear_auth(config: &mut CloudSyncConfig) {

@@ -1,5 +1,5 @@
 use super::{handle_socks_tcp, upstream, ProxyContext};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -19,31 +19,39 @@ impl TargetHost {
 }
 
 pub async fn handle(mut stream: TcpStream, peer: SocketAddr, ctx: ProxyContext) -> Result<()> {
-    let mut greeting = [0u8; 2];
-    stream.read_exact(&mut greeting).await?;
-    if greeting[0] != 5 {
-        return Err(anyhow!("unsupported SOCKS version"));
-    }
-    let mut methods = vec![0u8; greeting[1] as usize];
-    stream.read_exact(&mut methods).await?;
-    if !methods.contains(&0) {
-        stream.write_all(&[5, 0xff]).await?;
-        return Err(anyhow!("SOCKS client requires authentication"));
-    }
-    stream.write_all(&[5, 0]).await?;
+    // SOCKS 握手（协商 + 请求头）必须有整体超时，防止连上不发包的半开连接永久悬挂
+    let negotiation = async {
+        let mut greeting = [0u8; 2];
+        stream.read_exact(&mut greeting).await?;
+        if greeting[0] != 5 {
+            return Err(anyhow!("unsupported SOCKS version"));
+        }
+        let mut methods = vec![0u8; greeting[1] as usize];
+        stream.read_exact(&mut methods).await?;
+        if !methods.contains(&0) {
+            stream.write_all(&[5, 0xff]).await?;
+            return Err(anyhow!("SOCKS client requires authentication"));
+        }
+        stream.write_all(&[5, 0]).await?;
 
-    let mut request = [0u8; 4];
-    stream.read_exact(&mut request).await?;
-    if request[0] != 5 || request[2] != 0 {
-        send_reply(&mut stream, 1, None).await?;
-        return Err(anyhow!("invalid SOCKS request"));
-    }
-    let target = read_target(&mut stream, request[3]).await?;
-    let mut port_bytes = [0u8; 2];
-    stream.read_exact(&mut port_bytes).await?;
-    let port = u16::from_be_bytes(port_bytes);
+        let mut request = [0u8; 4];
+        stream.read_exact(&mut request).await?;
+        if request[0] != 5 || request[2] != 0 {
+            send_reply(&mut stream, 1, None).await?;
+            return Err(anyhow!("invalid SOCKS request"));
+        }
+        let target = read_target(&mut stream, request[3]).await?;
+        let mut port_bytes = [0u8; 2];
+        stream.read_exact(&mut port_bytes).await?;
+        let port = u16::from_be_bytes(port_bytes);
+        Ok((request[1], target, port))
+    };
+    let (command, target, port) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), negotiation)
+            .await
+            .context("SOCKS 握手超时")??;
 
-    match request[1] {
+    match command {
         1 => {
             send_reply(&mut stream, 0, None).await?;
             handle_socks_tcp(stream, peer, ctx, target.display(), port).await

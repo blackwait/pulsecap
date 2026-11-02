@@ -52,6 +52,8 @@ struct RunningMock {
     config: MockServerConfig,
     shutdown: tokio::sync::watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
+    /// 已建立连接的任务集合：stop 时统一 abort，避免"幽灵"连接继续服务
+    connections: Arc<Mutex<tokio::task::JoinSet<()>>>,
 }
 
 #[derive(Default)]
@@ -90,7 +92,9 @@ impl MockServerRegistry {
         );
         let vars = Arc::new(vars);
         let logs = self.logs.clone();
+        let connections = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
         let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        let task_connections = connections.clone();
         let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -100,7 +104,7 @@ impl MockServerRegistry {
                         let apis = apis.clone();
                         let vars = vars.clone();
                         let logs = logs.clone();
-                        tokio::spawn(async move {
+                        task_connections.lock().spawn(async move {
                             let service = service_fn(move |request| {
                                 handle_request(request, apis.clone(), vars.clone(), logs.clone())
                             });
@@ -117,6 +121,7 @@ impl MockServerRegistry {
             config,
             shutdown,
             handle,
+            connections,
         });
         Ok(self.status())
     }
@@ -127,6 +132,8 @@ impl MockServerRegistry {
         };
         let _ = running.shutdown.send(true);
         running.handle.abort();
+        // 同时终止所有已建立的 keep-alive 连接，确保端口释放后不再有响应
+        running.connections.lock().abort_all();
         true
     }
 
@@ -210,7 +217,10 @@ async fn handle_request(
         Some((api, path_values)) => {
             let mut vars = (*base_vars).clone();
             vars.extend(path_values);
-            vars.extend(query.clone());
+            // query 参数只填充空缺，不允许覆盖环境变量与路径参数（防 ?baseUrl=... 篡改）
+            for (key, value) in &query {
+                vars.entry(key.clone()).or_insert_with(|| value.clone());
+            }
             let example = select_example(api, requested_name.as_deref(), requested_status);
             let status = example
                 .map(|item| item.status)
@@ -346,8 +356,9 @@ fn build_response(status: u16, headers: &[HeaderPair], body: &str) -> Response<F
     if !has_content_type {
         builder = builder.header("content-type", "application/json; charset=utf-8");
     }
+    // 安全：Mock Server 仅绑 127.0.0.1，但浏览器任意网页可发起到回环的请求；
+    // 不发通配 CORS，让同源策略默认拦截跨域读取（mock 数据常来自真实抓包响应）。
     builder
-        .header("access-control-allow-origin", "*")
         .body(Full::new(Bytes::copy_from_slice(body.as_bytes())))
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }

@@ -48,11 +48,22 @@ pub fn load_or_create_token(app_dir: &Path) -> anyhow::Result<String> {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    std::fs::write(&path, &token)?;
+    // 先写后改权限存在窗口期，直接用 OpenOptions 带 mode 创建（仅 unix）
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(token.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, &token)?;
     }
     Ok(token)
 }
@@ -175,17 +186,30 @@ async fn read_json<T: serde::de::DeserializeOwned>(
             "PCAS 请求体超过 8 MiB".to_string(),
         ));
     }
-    let body = request
-        .into_body()
-        .collect()
-        .await
-        .map_err(|error| (StatusCode::BAD_REQUEST, format!("读取请求体失败：{error}")))?
-        .to_bytes();
-    if body.len() > MAX_DOCUMENT_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PCAS 请求体超过 8 MiB".to_string(),
-        ));
+    // Content-Length 预检可被 chunked 绕过，改为流式累计并在超限时中断
+    let mut body = Vec::new();
+    let mut incoming = request.into_body();
+    loop {
+        match incoming.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    if body.len() + data.len() > MAX_DOCUMENT_BYTES {
+                        return Err((
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "PCAS 请求体超过 8 MiB".to_string(),
+                        ));
+                    }
+                    body.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("读取请求体失败：{error}"),
+                ));
+            }
+            None => break,
+        }
     }
     let value: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|error| (StatusCode::BAD_REQUEST, format!("JSON 格式错误：{error}")))?;

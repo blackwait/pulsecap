@@ -15,6 +15,42 @@ const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_LOOP_ITERATIONS: u64 = 100_000;
 
+/// 并发执行脚本数硬上限：超时只是 detach，任务仍在后台跑，必须限制堆积。
+const MAX_CONCURRENT_SCRIPTS: usize = 8;
+static ACTIVE_SCRIPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 并发名额的 RAII guard：释放即归还名额。
+///
+/// @author duanwei
+struct ScriptPermit;
+
+impl ScriptPermit {
+    fn acquire() -> anyhow::Result<Self> {
+        use std::sync::atomic::Ordering;
+        let mut current = ACTIVE_SCRIPTS.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_CONCURRENT_SCRIPTS {
+                anyhow::bail!("并发脚本数超过 {MAX_CONCURRENT_SCRIPTS} 上限，请稍后重试");
+            }
+            match ACTIVE_SCRIPTS.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(Self),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ScriptPermit {
+    fn drop(&mut self) {
+        ACTIVE_SCRIPTS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ScriptInput {
     pub request: RequestSpec,
@@ -89,6 +125,8 @@ pub fn execute(script: &str, input: &ScriptInput) -> anyhow::Result<ScriptOutput
     if script.len() > MAX_SCRIPT_BYTES {
         anyhow::bail!("脚本超过 256 KiB 限制");
     }
+    // 并发名额：boa 无法中断执行中的死循环脚本，超时会 detach，必须挡住无限堆积
+    let _permit = ScriptPermit::acquire()?;
     let input_json = serde_json::to_string(input)?;
     if input_json.len() > MAX_INPUT_BYTES {
         anyhow::bail!("脚本上下文超过 8 MiB 限制");

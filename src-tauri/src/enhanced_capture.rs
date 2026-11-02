@@ -51,6 +51,8 @@ pub struct EnhancedCaptureController {
     pending: bool,
     requested: bool,
     message: Option<String>,
+    /// refresh 节流：状态文件读盘是高成本操作，高频 status() 调用不能每次都读
+    last_refresh: std::time::Instant,
 }
 
 impl EnhancedCaptureController {
@@ -63,6 +65,7 @@ impl EnhancedCaptureController {
             pending: false,
             requested: false,
             message: None,
+            last_refresh: std::time::Instant::now() - Duration::from_secs(10),
         };
         controller.recover_previous_session();
         controller
@@ -110,6 +113,11 @@ impl EnhancedCaptureController {
     }
 
     pub fn refresh(&mut self) {
+        // 节流：500ms 内重复调用直接用内存态（status() 在抓包热路径上每个请求都会调）
+        if self.last_refresh.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_refresh = std::time::Instant::now();
         let Some(status) = self.read_status() else {
             return;
         };
@@ -222,7 +230,7 @@ pub fn run_helper() -> i32 {
 fn run_helper_inner() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     let mode = option_after(&args, "--enhanced-helper").unwrap_or("run");
-    let control_dir = option_value(&args, "--control-dir")
+    let control_dir = option_after(&args, "--control-dir")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("missing --control-dir"))?;
     fs::create_dir_all(&control_dir)?;
@@ -239,7 +247,7 @@ fn run_helper_inner() -> Result<()> {
         return Err(anyhow!("unsupported enhanced helper mode: {mode}"));
     }
 
-    let socks_port = option_value(&args, "--proxy-port")
+    let socks_port = option_after(&args, "--proxy-port")
         .ok_or_else(|| anyhow!("missing --proxy-port"))?
         .parse::<u16>()
         .context("invalid --proxy-port")?;
@@ -279,7 +287,16 @@ async fn run_tunnel(control_dir: PathBuf, socks_port: u16) -> Result<()> {
     loop {
         tokio::select! {
             result = &mut tunnel => {
-                let result = result.context("tunnel task failed")?;
+                // 无论隧道如何结束（正常/错误/panic），都必须先恢复路由与 DNS，
+                // 否则 JoinError 提前返回会把用户网络留在被接管状态
+                let result = match result {
+                    Ok(inner) => inner,
+                    Err(join_error) => {
+                        let _ = restore_platform_network(&control_dir).await;
+                        write_status(&control_dir, "error", Some(&format!("增强抓包任务崩溃: {join_error}")))?;
+                        return Err(anyhow!("tunnel task failed: {join_error}"));
+                    }
+                };
                 let restore_result = restore_platform_network(&control_dir).await;
                 if let Err(error) = restore_result {
                     write_status(&control_dir, "error", Some(&format!("增强抓包退出后恢复网络失败: {error}")))?;
@@ -541,12 +558,12 @@ fn option_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-fn option_value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
-    option_after(args, key)
-}
-
 #[cfg(target_os = "macos")]
 fn helper_process_running(pid: u32) -> bool {
+    // kill(pid, 0) 对 pid==0 恒成功，status.json 损坏时必须挡住，避免误判 helper 存活
+    if pid == 0 {
+        return false;
+    }
     let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
