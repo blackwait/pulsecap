@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, memo } from "react";
 import { Copy, FileDown, Check } from "lucide-react";
-import type { HeaderPair, SessionDetail } from "../types";
+import type { HeaderPair, SessionDetail, WsFrame } from "../types";
 import { writeClipboard } from "../lib/clipboard";
 import { b64ToBytes, sniffImageMimeFromB64, sniffImageMimeFromBytes } from "../lib/byteSniff";
+import { getWsFrames } from "../lib/tauri";
 import { CodeTextEditor } from "./workspace/CodeTextEditor";
 
 type ReqPaneTab = "headers" | "body" | "cookies" | "raw";
-type ResPaneTab = "headers" | "body" | "timing" | "raw";
+type ResPaneTab = "headers" | "body" | "timing" | "raw" | "frames";
 type BodyView = "json" | "list" | "chat" | "raw" | "hex" | "preview";
 type ImageDimensions = { width: number; height: number };
 
@@ -60,7 +61,7 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
     loadPaneTab(REQUEST_TAB_KEY, ["headers", "body", "cookies", "raw"] as const, "headers"),
   );
   const [resTab, setResTab] = useState<ResPaneTab>(() =>
-    loadPaneTab(RESPONSE_TAB_KEY, ["headers", "body", "timing", "raw"] as const, "body"),
+    loadPaneTab(RESPONSE_TAB_KEY, ["headers", "body", "timing", "raw", "frames"] as const, "body"),
   );
   const splitRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
@@ -109,6 +110,9 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
       </div>
     );
   }
+
+  // 非 WebSocket 会话不展示帧 tab；持久化选中态停留在 frames 时回退到响应体
+  const resTabSafe: ResPaneTab = resTab === "frames" && !d.is_websocket ? "body" : resTab;
 
   const requestRaw =
     `${d.method} ${d.path || "/"} ${d.protocol || "HTTP/1.1"}\n` +
@@ -260,6 +264,7 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
                   ["body", "响应体"],
                   ["timing", "时序"],
                   ["raw", "原始"],
+                  ...(d.is_websocket ? [["frames", "WS 帧"] as const] : []),
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -268,16 +273,23 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
                     setResTab(key);
                     savePaneTab(RESPONSE_TAB_KEY, key);
                   }}
-                  className={`pc-tab ${resTab === key ? "pc-tab-active" : ""}`}
+                  className={`pc-tab ${resTabSafe === key ? "pc-tab-active" : ""}`}
                 >
                   {label}
                 </button>
               ))}
             </div>
           </div>
-          <div className={`pc-detail-pane-body ${resTab === "body" || resTab === "raw" ? "is-fill" : ""}`}>
-            {resTab === "headers" ? <HeaderTable headers={d.res_headers || []} /> : null}
-            {resTab === "body" ? (
+          <div
+            className={`pc-detail-pane-body ${
+              resTabSafe === "body" || resTabSafe === "raw" || resTabSafe === "frames" ? "is-fill" : ""
+            }`}
+          >
+            {resTabSafe === "headers" ? <HeaderTable headers={d.res_headers || []} /> : null}
+            {resTabSafe === "frames" && d.is_websocket ? (
+              <WsFrameList sessionId={d.id} />
+            ) : null}
+            {resTabSafe === "body" ? (
               <BodyBlock
                 key={`res-body-${d.id}`}
                 text={d.res_body_text}
@@ -289,7 +301,7 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
                 urlHint={d.url || d.path}
               />
             ) : null}
-            {resTab === "timing" ? (
+            {resTabSafe === "timing" ? (
               <div className="space-y-2 p-0.5">
                 <TimingBar timings={d.timings} />
                 <div className="space-y-1">
@@ -313,7 +325,7 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
                 </div>
               </div>
             ) : null}
-            {resTab === "raw" ? <CodePane text={responseRaw} /> : null}
+            {resTabSafe === "raw" ? <CodePane text={responseRaw} /> : null}
           </div>
         </section>
       </div>
@@ -1136,6 +1148,106 @@ function BodyBlock(props: {
           />
         )}
       </div>
+    </div>
+  );
+}
+
+function wsOpcodeName(opcode: number): string {
+  switch (opcode) {
+    case 0x0:
+      return "续帧";
+    case 0x1:
+      return "文本";
+    case 0x2:
+      return "二进制";
+    case 0x8:
+      return "关闭";
+    case 0x9:
+      return "Ping";
+    case 0xa:
+      return "Pong";
+    default:
+      return `0x${opcode.toString(16)}`;
+  }
+}
+
+function formatFrameTime(timestampMs: number): string {
+  const date = new Date(timestampMs);
+  const pad = (value: number, len = 2) => String(value).padStart(len, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+}
+
+/**
+ * WebSocket 只读帧列表：方向 / 长度 / opcode / 文本预览。
+ * 连接进行中每 2s 增量刷新；帧记录随会话清理释放，不落盘。
+ */
+function WsFrameList(props: { sessionId: string }) {
+  const [frames, setFrames] = useState<WsFrame[]>([]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const countRef = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      getWsFrames(props.sessionId)
+        .then((value) => {
+          if (alive) setFrames(value);
+        })
+        .catch(() => undefined);
+    };
+    countRef.current = 0;
+    load();
+    const timer = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [props.sessionId]);
+
+  // 新帧到达时滚动到底部，跟随最新流量
+  useEffect(() => {
+    if (frames.length > countRef.current && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+    countRef.current = frames.length;
+  }, [frames]);
+
+  return (
+    <div className="space-y-2 min-h-0 flex-1 h-full flex flex-col overflow-hidden">
+      <div className="pc-chip shrink-0 text-ink-muted">
+        只读解析：暂不支持发送 / 修改帧；二进制帧仅显示长度。帧记录仅存内存，随会话清理释放。
+      </div>
+      {frames.length === 0 ? (
+        <div className="text-ink-faint py-8 text-center">暂无帧记录（连接进行中实时更新）</div>
+      ) : (
+        <div ref={listRef} className="flex-1 min-h-0 overflow-auto rounded border border-line-soft">
+          {frames.map((frame, index) => (
+            <div
+              key={`${frame.timestamp_ms}-${index}`}
+              className="flex items-start gap-2 px-2 py-1 border-b border-line-soft/70 last:border-0 hover:bg-white/[0.03]"
+            >
+              <span className="text-2xs text-ink-faint font-mono tabular-nums shrink-0 pt-0.5">
+                {formatFrameTime(frame.timestamp_ms)}
+              </span>
+              <span
+                className={`shrink-0 font-mono text-[11.5px] font-semibold ${
+                  frame.direction === "send" ? "text-[#6db3f2]" : "text-[#3dd68c]"
+                }`}
+                title={frame.direction === "send" ? "客户端 → 服务器" : "服务器 → 客户端"}
+              >
+                {frame.direction === "send" ? "↑" : "↓"}
+              </span>
+              <span className="shrink-0 text-2xs text-ink-muted w-11">{wsOpcodeName(frame.opcode)}</span>
+              <span className="shrink-0 text-2xs text-ink-faint font-mono tabular-nums w-16 text-right">
+                {formatBytes(frame.payload_len)}
+              </span>
+              <span className="min-w-0 break-all font-mono text-[11.5px] text-ink-secondary">
+                {frame.preview ?? ""}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

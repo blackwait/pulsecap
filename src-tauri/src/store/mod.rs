@@ -524,12 +524,29 @@ pub struct SessionStore {
     inner: RwLock<Inner>,
 }
 
+/// WebSocket 中继过程中旁路解析出的单帧元数据（只读记录，不落盘）。
+#[derive(Debug, Clone, Serialize)]
+pub struct WsFrame {
+    /// send = 客户端 → 上游；recv = 上游 → 客户端
+    pub direction: String,
+    pub opcode: u8,
+    pub payload_len: u64,
+    /// 文本帧的截断预览；二进制/控制帧为 None
+    pub preview: Option<String>,
+    pub timestamp_ms: u64,
+}
+
+/// 每个 WebSocket 会话保留的最大帧数，超出后丢弃最旧的帧。
+const MAX_WS_FRAMES_PER_SESSION: usize = 500;
+
 struct Inner {
     order: VecDeque<String>,
     map: HashMap<String, SessionRecord>,
     next_index: u64,
     max_sessions: usize,
     body_limit: usize,
+    /// WebSocket 会话的帧列表，仅内存保存，随会话淘汰/清理一并释放。
+    ws_frames: HashMap<String, VecDeque<WsFrame>>,
 }
 
 impl SessionStore {
@@ -541,6 +558,7 @@ impl SessionStore {
                 next_index: 1,
                 max_sessions: max_sessions.max(100),
                 body_limit: body_limit.max(16 * 1024),
+                ws_frames: HashMap::new(),
             }),
         }
     }
@@ -552,6 +570,7 @@ impl SessionStore {
         while g.order.len() > g.max_sessions {
             if let Some(id) = g.order.pop_front() {
                 g.map.remove(&id);
+                g.ws_frames.remove(&id);
             }
         }
     }
@@ -560,6 +579,7 @@ impl SessionStore {
         let mut g = self.inner.write();
         g.order.clear();
         g.map.clear();
+        g.ws_frames.clear();
         g.next_index = 1;
     }
 
@@ -569,6 +589,7 @@ impl SessionStore {
         for id in ids {
             if g.map.remove(id).is_some() {
                 n += 1;
+                g.ws_frames.remove(id);
             }
         }
         if n > 0 {
@@ -658,9 +679,32 @@ impl SessionStore {
         while g.order.len() > g.max_sessions {
             if let Some(old) = g.order.pop_front() {
                 g.map.remove(&old);
+                g.ws_frames.remove(&old);
             }
         }
         summary
+    }
+
+    /// 旁路记录一条 WebSocket 帧；会话不存在（已淘汰）时直接丢弃。
+    pub fn add_ws_frame(&self, id: &str, frame: WsFrame) {
+        let mut g = self.inner.write();
+        if !g.map.contains_key(id) {
+            return;
+        }
+        let frames = g.ws_frames.entry(id.to_string()).or_default();
+        while frames.len() >= MAX_WS_FRAMES_PER_SESSION {
+            frames.pop_front();
+        }
+        frames.push_back(frame);
+    }
+
+    /// 读取会话已解析的 WebSocket 帧列表（按时间先后排序）。
+    pub fn get_ws_frames(&self, id: &str) -> Vec<WsFrame> {
+        let g = self.inner.read();
+        g.ws_frames
+            .get(id)
+            .map(|frames| frames.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn set_process_name(&self, id: &str, name: String) -> Option<SessionSummary> {
@@ -759,7 +803,7 @@ impl SessionStore {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

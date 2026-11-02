@@ -251,6 +251,14 @@ pub fn get_session(state: State<Arc<AppState>>, id: String) -> Result<SessionDet
         .ok_or_else(|| "session not found".to_string())
 }
 
+/// 读取 WebSocket 会话已旁路解析的帧列表（只读，随会话清理释放）。
+///
+/// @author duanwei
+#[tauri::command]
+pub fn get_ws_frames(state: State<Arc<AppState>>, id: String) -> Vec<crate::store::WsFrame> {
+    state.store.get_ws_frames(&id)
+}
+
 #[tauri::command]
 pub fn clear_sessions(app: AppHandle, state: State<Arc<AppState>>) -> Result<(), String> {
     state.store.clear();

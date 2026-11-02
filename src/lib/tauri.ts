@@ -11,6 +11,7 @@ import type {
   SessionDetail,
   SessionSummary,
   TokenGenerationResult,
+  WsFrame,
 } from "../types";
 
 const isTauri = () =>
@@ -193,6 +194,12 @@ export async function listSessions(): Promise<SessionSummary[]> {
 export async function getSession(id: string): Promise<SessionDetail> {
   if (PREVIEW_MOCK) return mockDetail(id);
   return call("get_session", { id });
+}
+
+/** 读取 WebSocket 会话的只读帧列表（方向/长度/opcode/文本预览）。 */
+export async function getWsFrames(id: string): Promise<WsFrame[]> {
+  if (PREVIEW_MOCK) return [];
+  return call("get_ws_frames", { id });
 }
 
 export async function clearSessions(): Promise<void> {

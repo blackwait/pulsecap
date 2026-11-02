@@ -68,6 +68,17 @@ export interface SessionDetail extends SessionSummary {
   res_body_b64?: string | null;
 }
 
+/** WebSocket 中继旁路解析出的单帧元数据（只读）。 */
+export interface WsFrame {
+  /** send = 客户端 → 上游；recv = 上游 → 客户端 */
+  direction: "send" | "recv" | string;
+  opcode: number;
+  payload_len: number;
+  /** 文本帧的截断预览；二进制/控制帧为 null */
+  preview?: string | null;
+  timestamp_ms: number;
+}
+
 export interface ProxyStatus {
   running: boolean;
   port: number;

@@ -64,6 +64,7 @@ pub fn run() {
             commands::restore_enhanced_capture_safe,
             commands::list_sessions,
             commands::get_session,
+            commands::get_ws_frames,
             commands::clear_sessions,
             commands::remove_sessions,
             commands::set_capturing,

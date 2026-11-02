@@ -1,5 +1,6 @@
 mod socks;
 mod upstream;
+mod ws_frames;
 
 use crate::cert::CertAuthority;
 use crate::state::AppState;
@@ -21,7 +22,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{copy_bidirectional, AsyncRead, AsyncWrite};
+use tokio::io::{copy_bidirectional, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::sync::watch;
@@ -864,7 +865,7 @@ async fn handle_http(
                 .rules
                 .apply_response_headers(&url, &mut res_headers);
 
-            // WebSocket 101：接管双方升级后的字节流双向透传（帧级解析暂不支持）
+            // WebSocket 101：接管双方升级后的字节流双向透传，旁路做只读帧级解析记录
             if let (Some(client_upgrade), Some(upstream_upgrade)) =
                 (client_on_upgrade, upstream_upgrade)
             {
@@ -1113,15 +1114,59 @@ async fn relay_websocket(
     upstream_upgrade: hyper::upgrade::OnUpgrade,
     started: Instant,
 ) {
+    let frame_store = ctx.store.clone();
+    let frame_session_id = id.clone();
     let relay = async {
         let client = client_upgrade.await.context("客户端升级通道建立失败")?;
         let upstream = upstream_upgrade.await.context("上游升级通道建立失败")?;
         let mut client_io = TokioIo::new(client);
         let mut upstream_io = TokioIo::new(upstream);
-        copy_bidirectional(&mut client_io, &mut upstream_io)
-            .await
-            .map(|(_, server_to_client)| server_to_client)
-            .map_err(|error| anyhow!(error))
+        // 手动双向泵：字节原样透传，同时旁路喂给只读帧解析器记录帧元数据
+        let mut send_parser = ws_frames::WsFrameParser::new("send");
+        let mut recv_parser = ws_frames::WsFrameParser::new("recv");
+        let mut client_buf = vec![0u8; 16 * 1024];
+        let mut upstream_buf = vec![0u8; 16 * 1024];
+        let mut client_eof = false;
+        let mut upstream_eof = false;
+        let mut relayed_bytes = 0u64;
+        while !(client_eof && upstream_eof) {
+            tokio::select! {
+                read = client_io.read(&mut client_buf), if !client_eof => {
+                    match read {
+                        Ok(0) => {
+                            client_eof = true;
+                            let _ = upstream_io.shutdown().await;
+                        }
+                        Ok(n) => {
+                            let chunk = &client_buf[..n];
+                            for frame in send_parser.feed(chunk) {
+                                frame_store.add_ws_frame(&frame_session_id, frame);
+                            }
+                            upstream_io.write_all(chunk).await.context("写入上游失败")?;
+                        }
+                        Err(error) => return Err(error).context("读取客户端失败"),
+                    }
+                }
+                read = upstream_io.read(&mut upstream_buf), if !upstream_eof => {
+                    match read {
+                        Ok(0) => {
+                            upstream_eof = true;
+                            let _ = client_io.shutdown().await;
+                        }
+                        Ok(n) => {
+                            let chunk = &upstream_buf[..n];
+                            relayed_bytes += n as u64;
+                            for frame in recv_parser.feed(chunk) {
+                                frame_store.add_ws_frame(&frame_session_id, frame);
+                            }
+                            client_io.write_all(chunk).await.context("写入客户端失败")?;
+                        }
+                        Err(error) => return Err(error).context("读取上游失败"),
+                    }
+                }
+            }
+        }
+        Ok(relayed_bytes)
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     match relay.await {
