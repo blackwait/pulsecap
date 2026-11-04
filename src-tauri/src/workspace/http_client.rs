@@ -13,7 +13,7 @@ use anyhow::Context as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
@@ -37,28 +37,18 @@ pub enum RequestBody {
     #[default]
     None,
     /// raw：JSON / XML / Text / JavaScript / HTML，由 content_type 决定
-    Raw {
-        content_type: String,
-        text: String,
-    },
+    Raw { content_type: String, text: String },
     /// application/x-www-form-urlencoded
-    UrlEncoded {
-        fields: Vec<FormField>,
-    },
+    UrlEncoded { fields: Vec<FormField> },
     /// multipart/form-data，支持文本字段与文件字段混合
-    Multipart {
-        fields: Vec<MultipartField>,
-    },
+    Multipart { fields: Vec<MultipartField> },
     /// 直接上传单个文件
     Binary {
         path: String,
         content_type: Option<String>,
     },
     /// GraphQL：内部转成 {"query":...,"variables":...}
-    GraphQl {
-        query: String,
-        variables: String,
-    },
+    GraphQl { query: String, variables: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1078,9 +1068,7 @@ async fn execute_ntlm_bound_inner(
                 )
                 .map_err(|error| anyhow::anyhow!("NTLM challenge 处理失败: {error}"))?;
             store_response_cookies(&jar, first.headers(), &url);
-            first
-                .into_body()
-                .collect()
+            read_hyper_body_limited(first.into_body())
                 .await
                 .map_err(|error| anyhow::anyhow!("读取 NTLM challenge 响应失败: {error}"))?;
             if auto_cookie {
@@ -1362,11 +1350,12 @@ pub async fn execute(
                     )?,
                     url.clone(),
                 );
-            } else if let (Ok(n), Ok(hv)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(&v),
-            ) {
-                header_map.insert(n, hv);
+            } else {
+                let name = HeaderName::from_bytes(k.as_bytes())
+                    .map_err(|error| anyhow::anyhow!("API Key 请求头名称无效: {error}"))?;
+                let value = HeaderValue::from_str(&v)
+                    .map_err(|_| anyhow::anyhow!("API Key 请求头值包含非法字符"))?;
+                header_map.insert(name, value);
             }
         }
     }
@@ -1749,7 +1738,11 @@ pub async fn execute(
     let remote_ip = response.remote_addr().map(|a| a.to_string());
     let final_url = response.url().to_string();
 
-    let bytes = read_response_body(response).await?;
+    let bytes = tokio::select! {
+        biased;
+        _ = &mut cancel_rx => anyhow::bail!("已取消"),
+        result = read_response_body(response) => result?,
+    };
     let total = started.elapsed();
 
     // 先取出来，避免 MutexGuard 的临时借用活到函数尾表达式之后
@@ -1912,9 +1905,7 @@ async fn read_response_body(mut response: reqwest::Response) -> anyhow::Result<B
 /// hyper Incoming 版本的限量读取（NTLM 手工路径用）。
 ///
 /// @author duanwei
-async fn read_hyper_body_limited(
-    mut body: hyper::body::Incoming,
-) -> anyhow::Result<Bytes> {
+async fn read_hyper_body_limited(mut body: hyper::body::Incoming) -> anyhow::Result<Bytes> {
     use http_body_util::BodyExt;
     let mut buffer = Vec::new();
     loop {

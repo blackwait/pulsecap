@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import {
   FolderTree,
   KeyRound,
+  ListFilter,
   MonitorSmartphone,
   RadioTower,
   Settings,
@@ -54,6 +55,13 @@ const captureTools: NavItem[] = [
     label: "Token",
     desc: "UID / FAT",
     icon: <KeyRound size={19} strokeWidth={1.8} />,
+    tone: "tool",
+  },
+  {
+    key: "rules",
+    label: "规则",
+    desc: "Hosts / Rewrite",
+    icon: <ListFilter size={19} strokeWidth={1.8} />,
     tone: "tool",
   },
   {

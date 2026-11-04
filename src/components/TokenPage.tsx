@@ -14,6 +14,7 @@ export function TokenPage(props: {
   const [uid, setUid] = useState("");
   const [tokens, setTokens] = useState<GeneratedToken[]>([]);
   const [loading, setLoading] = useState(false);
+  const [queriedUid, setQueriedUid] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [copiedSource, setCopiedSource] = useState<TokenSource | null>(null);
 
@@ -24,6 +25,7 @@ export function TokenPage(props: {
       return;
     }
     setLoading(true);
+    setQueriedUid(value);
     setError("");
     setTokens([]);
     setCopiedSource(null);
@@ -80,6 +82,7 @@ export function TokenPage(props: {
             inputMode="numeric"
             placeholder="输入 UID"
             value={uid}
+            disabled={loading}
             onChange={(event) => setUid(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !loading) void generate();
@@ -97,8 +100,15 @@ export function TokenPage(props: {
           </div>
         ) : null}
 
+        {queriedUid && !loading && !error && tokens.length === 0 ? (
+          <div className="mt-4 rounded-[7px] border border-line-soft bg-surface-2 px-4 py-8 text-center text-[12px] text-ink-faint">
+            UID {queriedUid} 没有可用 Token
+          </div>
+        ) : null}
+
         {tokens.length > 0 ? (
           <div className="mt-4 overflow-hidden rounded-[7px] border border-line-soft bg-white">
+            <div className="border-b border-line-soft px-3 py-2 text-[11px] text-ink-faint">查询 UID：{queriedUid}</div>
             {SOURCES.map(({ key, label }) => {
               const token = tokens.find((item) => item.source === key);
               return (

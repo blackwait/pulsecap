@@ -5,7 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_DATA_BYTES: usize = 5 * 1024 * 1024;
 const MAX_DATA_ROWS: usize = 10_000;
@@ -259,6 +259,19 @@ pub fn select_apis(
 }
 
 fn append_folder_apis(tree: &WorkspaceTree, folder_id: &str, selected: &mut Vec<ApiSummary>) {
+    let mut visited = HashSet::new();
+    append_folder_apis_inner(tree, folder_id, selected, &mut visited);
+}
+
+fn append_folder_apis_inner(
+    tree: &WorkspaceTree,
+    folder_id: &str,
+    selected: &mut Vec<ApiSummary>,
+    visited: &mut HashSet<String>,
+) {
+    if !visited.insert(folder_id.to_string()) {
+        return;
+    }
     let mut children: Vec<_> = tree
         .folders
         .iter()
@@ -266,7 +279,7 @@ fn append_folder_apis(tree: &WorkspaceTree, folder_id: &str, selected: &mut Vec<
         .collect();
     children.sort_by_key(|folder| (folder.sort, folder.name.clone()));
     for child in children {
-        append_folder_apis(tree, &child.id, selected);
+        append_folder_apis_inner(tree, &child.id, selected, visited);
     }
     let collection_id = tree
         .folders
@@ -337,4 +350,43 @@ fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::model::{ApiItem, Collection, FolderItem};
+
+    #[test]
+    fn cyclic_folders_do_not_recurse_forever_or_duplicate_apis() {
+        let collection = Collection::new("demo".into());
+        let collection_id = collection.id.clone();
+        let folder = |id: &str, parent_id: &str| FolderItem {
+            id: id.into(),
+            collection_id: collection_id.clone(),
+            parent_id: Some(parent_id.into()),
+            name: id.into(),
+            source_path: None,
+            java_ref: None,
+            description: String::new(),
+            sort: 0,
+        };
+        let api_a = ApiItem::new_manual(collection.id.clone(), Some("a".into()), "A".into());
+        let api_b = ApiItem::new_manual(collection.id.clone(), Some("b".into()), "B".into());
+        let tree = WorkspaceTree {
+            projects: Vec::new(),
+            collections: vec![collection],
+            folders: vec![folder("a", "b"), folder("b", "a")],
+            apis: vec![ApiSummary::from(&api_a), ApiSummary::from(&api_b)],
+            environments: Vec::new(),
+            active_env_id: None,
+            globals: Vec::new(),
+            scripts: Vec::new(),
+        };
+        let mut selected = Vec::new();
+
+        append_folder_apis(&tree, "a", &mut selected);
+
+        assert_eq!(selected.len(), 2);
+    }
 }

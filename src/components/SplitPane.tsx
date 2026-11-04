@@ -79,7 +79,12 @@ export function SplitPane(props: {
 
   useEffect(() => {
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+    if (containerRef.current) observer?.observe(containerRef.current);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
   }, [onResize]);
 
   const width = rightPx ?? Math.round((typeof window !== "undefined" ? window.innerWidth : 1200) * 0.32);
@@ -104,7 +109,7 @@ export function SplitPane(props: {
         className="pc-split-handle"
       />
 
-      <div className="pc-split-right" style={{ width, flexBasis: width, maxWidth: "68%" }}>
+      <div className="pc-split-right" style={{ width, flexBasis: width }}>
         {props.right}
       </div>
     </div>

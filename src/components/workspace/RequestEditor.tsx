@@ -1558,7 +1558,7 @@ function MultipartTable(props: {
         填了「文件路径」的字段按文件上传，否则按文本字段。
       </div>
       {props.rows.map((r, i) => {
-        const isFile = !!r.path;
+        const isFile = r.path != null;
         return (
           <div
             key={i}

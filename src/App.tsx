@@ -95,6 +95,8 @@ export default function App() {
     }
   });
   const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [hostFilter, setHostFilter] = useState<string | null>(null);
   const [hostQuery, setHostQuery] = useState("");
@@ -148,12 +150,7 @@ export default function App() {
   }, []);
 
   const refreshCertInstall = useCallback(async () => {
-    try {
-      const st = await api.getCertInstallStatus();
-      setCertInstall(st);
-    } catch {
-      /* preview */
-    }
+    setCertInstall(await api.getCertInstallStatus());
   }, []);
 
   useEffect(() => {
@@ -272,22 +269,35 @@ export default function App() {
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setDetailLoading(false);
+      setDetailError(null);
       return;
     }
     let cancelled = false;
+    setDetail((current) => current?.id === selectedId ? current : null);
+    setDetailLoading(true);
+    setDetailError(null);
     api
       .getSession(selectedId)
       .then((next) => {
         if (cancelled) return;
-        startDetailTransition(() => setDetail(next));
+        startDetailTransition(() => {
+          setDetail(next);
+          setDetailLoading(false);
+        });
       })
-      .catch(() => {
-        if (!cancelled) setDetail(null);
+      .catch((error) => {
+        if (cancelled) return;
+        const message = `读取会话详情失败：${String(error)}`;
+        setDetail(null);
+        setDetailLoading(false);
+        setDetailError(message);
+        showToast(message);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedId, selectedFingerprint, startDetailTransition]);
+  }, [selectedId, selectedFingerprint, startDetailTransition, showToast]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -951,6 +961,8 @@ export default function App() {
                 right={
                   <SessionDetailView
                     detail={detail}
+                    loading={detailLoading}
+                    error={detailError}
                     onCopyCurl={onCopyCurl}
                     onExportOne={onExportOne}
                   />
@@ -988,8 +1000,12 @@ export default function App() {
                 setCertInstall(st);
                 showToast(st.message);
               } catch (e) {
-                showToast(String(e));
-                await refreshCertInstall();
+                try {
+                  await refreshCertInstall();
+                  showToast(String(e));
+                } catch (refreshError) {
+                  showToast(`${String(e)}；状态刷新失败：${String(refreshError)}`);
+                }
               } finally {
                 setCertBusy(false);
               }

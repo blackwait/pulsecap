@@ -38,7 +38,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024 * 1024;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// MITM 场景等待客户端 TLS 握手的超时：连上但不握手的半开连接不能永久悬挂。
 const TLS_ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// 代理并发连接上限：超出后排队（背压），避免无界 tokio::spawn 耗尽资源。
+/// 代理并发连接上限：超出后直接丢弃新连接，避免无界 tokio::spawn 耗尽资源。
 const MAX_CONCURRENT_CONNECTIONS: usize = 512;
 
 /// 构造整包响应体。
@@ -99,7 +99,9 @@ pub async fn start_proxy_server(
     state
         .enhanced_capture_port
         .store(socks_port, std::sync::atomic::Ordering::SeqCst);
-    tracing::info!("PulseCap proxy listening on {addr}, enhanced capture SOCKS on 127.0.0.1:{socks_port}");
+    tracing::info!(
+        "PulseCap proxy listening on {addr}, enhanced capture SOCKS on 127.0.0.1:{socks_port}"
+    );
     state
         .running
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -129,13 +131,13 @@ pub async fn start_proxy_server(
                         continue;
                     }
                 };
+                let Ok(permit) = ctx.conn_limit.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
-                    // 并发许可背压：连接数打满时新连接排队而不是无限堆积任务
-                    let Ok(_permit) = ctx.conn_limit.clone().acquire_owned().await else {
-                        return;
-                    };
+                    let _permit = permit;
                     if let Err(e) = handle_client(stream, peer, ctx).await {
                         tracing::debug!("client error: {e:#}");
                     }
@@ -149,12 +151,13 @@ pub async fn start_proxy_server(
                         continue;
                     }
                 };
+                let Ok(permit) = ctx.conn_limit.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
-                    let Ok(_permit) = ctx.conn_limit.clone().acquire_owned().await else {
-                        return;
-                    };
+                    let _permit = permit;
                     if let Err(error) = socks::handle(stream, peer, ctx).await {
                         tracing::debug!("SOCKS client error: {error:#}");
                     }
@@ -589,6 +592,7 @@ async fn mitm_tunnel(
     peer: SocketAddr,
     ctx: ProxyContext,
 ) -> Result<()> {
+    let authority = format_authority(&host, port, 443);
     let (cert_der, key_der) = ctx.ca.issue_for_host(&host)?;
     let mut certs = vec![CertificateDer::from(cert_der)];
     if let Some(root_der) = pem_to_der_bytes(&ctx.ca.root_cert_pem) {
@@ -614,9 +618,9 @@ async fn mitm_tunnel(
 
     let svc = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
-        let host = host.clone();
+        let authority = authority.clone();
         async move {
-            let req = ensure_absolute_uri(req, &host, true);
+            let req = ensure_absolute_uri(req, &authority, true);
             handle_http(req, peer, ctx, true).await
         }
     });
@@ -639,7 +643,20 @@ fn pem_to_der_bytes(pem: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn ensure_absolute_uri(mut req: Request<Incoming>, host: &str, https: bool) -> Request<Incoming> {
+fn format_authority(host: &str, port: u16, default_port: u16) -> String {
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    if port == default_port {
+        host
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn ensure_absolute_uri<B>(mut req: Request<B>, authority: &str, https: bool) -> Request<B> {
     if req.uri().scheme().is_some() {
         return req;
     }
@@ -649,7 +666,7 @@ fn ensure_absolute_uri(mut req: Request<Incoming>, host: &str, https: bool) -> R
         .map(|p| p.as_str())
         .unwrap_or("/");
     let scheme = if https { "https" } else { "http" };
-    let new_uri = format!("{scheme}://{host}{path}");
+    let new_uri = format!("{scheme}://{authority}{path}");
     if let Ok(uri) = new_uri.parse::<Uri>() {
         *req.uri_mut() = uri;
     }
@@ -748,7 +765,10 @@ async fn handle_http(
             if capturing {
                 if let Some(s) = ctx.store.finish_err(
                     &id,
-                    format!("请求体超过 {}MB 内存上限", MAX_REQUEST_BODY_BYTES / 1024 / 1024),
+                    format!(
+                        "请求体超过 {}MB 内存上限",
+                        MAX_REQUEST_BODY_BYTES / 1024 / 1024
+                    ),
                     started.elapsed().as_secs_f64() * 1000.0,
                 ) {
                     let _ = ctx.app.emit("proxy://session_upsert", s);
@@ -790,6 +810,8 @@ async fn handle_http(
             .apply_response_headers(&url, &mut res_headers);
         let body = Bytes::from(mock.body);
         if capturing {
+            ctx.store
+                .mark_response_start(&id, started.elapsed().as_secs_f64() * 1000.0);
             if let Some(s) = ctx.store.finish_ok(
                 &id,
                 mock.status,
@@ -808,27 +830,7 @@ async fn handle_http(
             .unwrap_or_else(|_| text_response(StatusCode::OK, "")));
     }
 
-    // Hosts rewrite for connect target
-    let mut upstream_uri = url.parse::<Uri>().unwrap_or(parts.uri.clone());
-    if let Some(h) = upstream_uri.host() {
-        let mapped = ctx.state.rules.resolve_host(h);
-        if mapped != h {
-            let scheme = upstream_uri
-                .scheme_str()
-                .unwrap_or(if https { "https" } else { "http" });
-            let port = upstream_uri
-                .port_u16()
-                .map(|p| format!(":{p}"))
-                .unwrap_or_default();
-            let pq = upstream_uri
-                .path_and_query()
-                .map(|p| p.as_str())
-                .unwrap_or("/");
-            if let Ok(u) = format!("{scheme}://{mapped}{port}{pq}").parse::<Uri>() {
-                upstream_uri = u;
-            }
-        }
-    }
+    let upstream_uri = url.parse::<Uri>().unwrap_or(parts.uri.clone());
 
     // rebuild headers map from possibly rewritten pairs
     let mut header_map = HeaderMap::new();
@@ -847,13 +849,16 @@ async fn handle_http(
         upstream_uri,
         header_map,
         body_bytes,
-        https,
         is_websocket,
         &ctx.state,
     )
     .await
     {
         Ok(upstream) => {
+            if capturing {
+                ctx.store
+                    .mark_response_start(&id, started.elapsed().as_secs_f64() * 1000.0);
+            }
             let UpstreamResponse {
                 status,
                 headers: res_headers_map,
@@ -921,13 +926,15 @@ async fn handle_http(
                     started,
                     ctx.store.body_limit(),
                 );
-                Ok(builder
-                    .body(tee.boxed_unsync())
-                    .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
+                Ok(builder.body(tee.boxed_unsync()).unwrap_or_else(|_| {
+                    text_response(StatusCode::BAD_GATEWAY, "build resp failed")
+                }))
             } else {
                 Ok(builder
                     .body(upstream_body.boxed_unsync())
-                    .unwrap_or_else(|_| text_response(StatusCode::BAD_GATEWAY, "build resp failed")))
+                    .unwrap_or_else(|_| {
+                        text_response(StatusCode::BAD_GATEWAY, "build resp failed")
+                    }))
             }
         }
         Err(e) => {
@@ -1076,7 +1083,8 @@ impl http_body::Body for TeeBody {
                     this.total += data.len() as u64;
                     let room = this.limit.saturating_sub(this.captured.len());
                     if room > 0 {
-                        this.captured.extend_from_slice(&data[..data.len().min(room)]);
+                        this.captured
+                            .extend_from_slice(&data[..data.len().min(room)]);
                     }
                 }
                 std::task::Poll::Ready(Some(Ok(frame)))
@@ -1223,13 +1231,27 @@ fn upstream_tls_connector() -> tokio_rustls::TlsConnector {
         .clone()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn upstream_target(
+    uri: &Uri,
+    logical_host: &str,
+    resolve_host: impl FnOnce(&str) -> String,
+) -> Result<(String, String, u16, bool)> {
+    let host_header = uri
+        .authority()
+        .ok_or_else(|| anyhow!("missing authority"))?
+        .as_str()
+        .to_string();
+    let https = uri.scheme_str() == Some("https");
+    let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
+    let connect_host = resolve_host(logical_host);
+    Ok((connect_host, host_header, port, https))
+}
+
 async fn forward_request(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-    https: bool,
     is_upgrade: bool,
     state: &AppState,
 ) -> Result<UpstreamResponse> {
@@ -1237,8 +1259,8 @@ async fn forward_request(
         .host()
         .ok_or_else(|| anyhow!("missing host"))?
         .to_string();
-    let connect_host = state.rules.resolve_host(&logical_host);
-    let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
+    let (connect_host, host_header, port, https) =
+        upstream_target(&uri, &logical_host, |host| state.rules.resolve_host(host))?;
     let addr = format!("{connect_host}:{port}");
 
     let stream = upstream::connect_tcp(state, &connect_host, port)
@@ -1246,7 +1268,6 @@ async fn forward_request(
         .with_context(|| format!("connect {addr}"))?;
     let _ = stream.set_nodelay(true);
 
-    let authority = format!("{logical_host}:{port}");
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
 
     if https {
@@ -1259,9 +1280,18 @@ async fn forward_request(
         )
         .await
         .context("上游 TLS 握手超时")??;
-        forward_over_stream(tls, method, path, &headers, body, logical_host, is_upgrade).await
+        forward_over_stream(tls, method, path, &headers, body, host_header, is_upgrade).await
     } else {
-        forward_over_stream(stream, method, path, &headers, body, authority, is_upgrade).await
+        forward_over_stream(
+            stream,
+            method,
+            path,
+            &headers,
+            body,
+            host_header,
+            is_upgrade,
+        )
+        .await
     }
 }
 
@@ -1359,5 +1389,57 @@ fn classify_source(peer: SocketAddr) -> TrafficSource {
     } else {
         // 外部设备（手机/平板/其他电脑）仅凭 IP 无法区分 iOS 还是 Android，如实标记未知
         TrafficSource::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_authority_preserves_ip_and_non_default_port() {
+        assert_eq!(format_authority("example.com", 443, 443), "example.com");
+        assert_eq!(format_authority("127.0.0.1", 8443, 443), "127.0.0.1:8443");
+        assert_eq!(format_authority("::1", 8443, 443), "[::1]:8443");
+        assert_eq!(format_authority("::1", 443, 443), "[::1]");
+    }
+
+    #[test]
+    fn origin_form_uri_preserves_non_default_connect_port() {
+        let req = Request::builder().uri("/a?b=1").body(()).unwrap();
+        let req = ensure_absolute_uri(req, "example.com:8443", true);
+        let expected = "https://example.com:8443/a?b=1".parse::<Uri>().unwrap();
+        assert_eq!(req.uri(), &expected);
+    }
+
+    #[test]
+    fn hosts_mapping_only_changes_connect_host() {
+        let uri = "https://logical.example:8443/a".parse::<Uri>().unwrap();
+        let (connect_host, host_header, port, https) =
+            upstream_target(&uri, "logical.example", |host| {
+                assert_eq!(host, "logical.example");
+                "127.0.0.1".to_string()
+            })
+            .unwrap();
+        assert_eq!(connect_host, "127.0.0.1");
+        assert_eq!(host_header, "logical.example:8443");
+        assert_eq!(port, 8443);
+        assert!(https);
+    }
+
+    #[test]
+    fn final_uri_scheme_controls_tls_and_default_port() {
+        let http = "http://logical.example/a".parse::<Uri>().unwrap();
+        let (_, host_header, port, https) =
+            upstream_target(&http, "logical.example", str::to_string).unwrap();
+        assert_eq!(host_header, "logical.example");
+        assert_eq!(port, 80);
+        assert!(!https);
+
+        let https_uri = "https://logical.example/a".parse::<Uri>().unwrap();
+        let (_, _, port, https) =
+            upstream_target(&https_uri, "logical.example", str::to_string).unwrap();
+        assert_eq!(port, 443);
+        assert!(https);
     }
 }

@@ -242,7 +242,7 @@ async fn push(
     preferences: HashMap<String, String>,
 ) -> Result<CloudSyncResult> {
     let path = config_path(state);
-    let mut config = authenticated_config(&path)?;
+    let config = authenticated_config(&path)?;
     let payload = CloudSyncPayload {
         format: SYNC_FORMAT.into(),
         version: SYNC_VERSION,
@@ -262,8 +262,7 @@ async fn push(
         .context("无法连接云端服务")?;
     ensure_sync_response(response).await?;
     let synced_at = now_ms();
-    config.last_sync_at = Some(synced_at);
-    save_config(&path, &config)?;
+    update_last_sync_at(&path, &config, synced_at)?;
     Ok(sync_result(
         "推送完成",
         &config.project_name,
@@ -274,7 +273,7 @@ async fn push(
 
 async fn pull(state: &Arc<AppState>) -> Result<CloudSyncResult> {
     let path = config_path(state);
-    let mut config = authenticated_config(&path)?;
+    let config = authenticated_config(&path)?;
     let response = client()?
         .get(sync_url(&config))
         .bearer_auth(&config.token)
@@ -288,23 +287,43 @@ async fn pull(state: &Arc<AppState>) -> Result<CloudSyncResult> {
         serde_json::from_value(data).context("云端同步包格式不兼容")?;
     validate_payload(&payload)?;
 
-    // 覆盖前先备份本地工作区与 cookies，配置错误或服务端被篡改时可回滚
-    backup_before_pull(state)?;
+    // 覆盖前备份四类本地数据，应用失败时按同一份快照回滚
+    let (previous_workspace, previous_cookies, previous_rules, previous_settings) =
+        backup_before_pull(state)?;
 
-    restore_local_workspace_fields(&state.workspace.snapshot(), &mut payload.workspace);
+    restore_local_workspace_fields(&previous_workspace, &mut payload.workspace);
 
-    state
-        .workspace
-        .replace_snapshot(payload.workspace.clone())?;
-    state.workspace.replace_cookies(payload.cookies.clone())?;
-    state.rules.save(payload.rules.clone())?;
-    *state.settings.lock() = payload.settings.clone();
-    state.save_settings()?;
-    state.refresh_cookie_jar()?;
+    let apply_result = (|| -> Result<()> {
+        state
+            .workspace
+            .replace_snapshot(payload.workspace.clone())?;
+        state.workspace.replace_cookies(payload.cookies.clone())?;
+        state.rules.save(payload.rules.clone())?;
+        *state.settings.lock() = payload.settings.clone();
+        state.save_settings()?;
+        state.refresh_cookie_jar()?;
+        Ok(())
+    })();
+    if let Err(error) = apply_result {
+        let rollback_result = (|| -> Result<()> {
+            state.workspace.replace_snapshot(previous_workspace)?;
+            state.workspace.replace_cookies(previous_cookies)?;
+            state.rules.save(previous_rules)?;
+            *state.settings.lock() = previous_settings;
+            state.save_settings()?;
+            state.refresh_cookie_jar()?;
+            Ok(())
+        })();
+        if let Err(rollback_error) = rollback_result {
+            return Err(anyhow::anyhow!(
+                "拉取应用失败：{error:#}；回滚本地数据失败：{rollback_error:#}"
+            ));
+        }
+        return Err(error);
+    }
 
     let synced_at = now_ms();
-    config.last_sync_at = Some(synced_at);
-    save_config(&path, &config)?;
+    update_last_sync_at(&path, &config, synced_at)?;
     Ok(sync_result(
         "拉取完成",
         &config.project_name,
@@ -334,22 +353,33 @@ fn validate_payload(payload: &CloudSyncPayload) -> Result<()> {
     Ok(())
 }
 
-/// pull 覆盖前备份本地工作区与 cookies 到 app_dir/backups/。
+/// pull 覆盖前备份本地工作区、cookies、规则和设置到 app_dir/backups/。
 ///
 /// @author duanwei
-fn backup_before_pull(state: &AppState) -> Result<()> {
+fn backup_before_pull(
+    state: &AppState,
+) -> Result<(WorkspaceData, Vec<StoredCookie>, RuleSet, AppSettings)> {
     let backup_dir = state.app_dir.join("backups");
     std::fs::create_dir_all(&backup_dir)?;
     let stamp = now_ms();
-    let workspace_path = backup_dir.join(format!("workspace-before-pull-{stamp}.json"));
     let workspace = state.workspace.snapshot();
+    let cookies = state.workspace.list_cookies()?;
+    let rules = state.rules.snapshot();
+    let settings = state.settings.lock().clone();
+
+    let workspace_path = backup_dir.join(format!("workspace-before-pull-{stamp}.json"));
     std::fs::write(&workspace_path, serde_json::to_vec_pretty(&workspace)?)
         .with_context(|| format!("无法写入备份 {}", workspace_path.display()))?;
     let cookies_path = backup_dir.join(format!("cookies-before-pull-{stamp}.json"));
-    let cookies = state.workspace.list_cookies()?;
     std::fs::write(&cookies_path, serde_json::to_vec_pretty(&cookies)?)
         .with_context(|| format!("无法写入备份 {}", cookies_path.display()))?;
-    Ok(())
+    let rules_path = backup_dir.join(format!("rules-before-pull-{stamp}.json"));
+    std::fs::write(&rules_path, serde_json::to_vec_pretty(&rules)?)
+        .with_context(|| format!("无法写入备份 {}", rules_path.display()))?;
+    let settings_path = backup_dir.join(format!("settings-before-pull-{stamp}.json"));
+    std::fs::write(&settings_path, serde_json::to_vec_pretty(&settings)?)
+        .with_context(|| format!("无法写入备份 {}", settings_path.display()))?;
+    Ok((workspace, cookies, rules, settings))
 }
 
 async fn ensure_sync_response(response: reqwest::Response) -> Result<Option<serde_json::Value>> {
@@ -516,6 +546,20 @@ fn authenticated_config(path: &Path) -> Result<CloudSyncConfig> {
     Ok(config)
 }
 
+fn update_last_sync_at(path: &Path, expected: &CloudSyncConfig, synced_at: u64) -> Result<()> {
+    let mut current = load_config(path)?;
+    if current.token == expected.token
+        && current.server_url == expected.server_url
+        && current.project_name == expected.project_name
+        && current.user_id == expected.user_id
+        && current.username == expected.username
+    {
+        current.last_sync_at = Some(synced_at);
+        save_config(path, &current)?;
+    }
+    Ok(())
+}
+
 fn normalize_server_url(value: &str, require_https: bool) -> Result<String> {
     let value = value.trim().trim_end_matches('/');
     anyhow::ensure!(!value.is_empty(), "服务端地址不能为空");
@@ -536,7 +580,10 @@ fn normalize_server_url(value: &str, require_https: bool) -> Result<String> {
             .host_str()
             .map(|host| {
                 host.eq_ignore_ascii_case("localhost")
-                    || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .map(|ip| ip.is_loopback())
+                        .unwrap_or(false)
             })
             .unwrap_or(false);
         if !is_loopback {
@@ -608,4 +655,68 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> CloudSyncConfig {
+        CloudSyncConfig {
+            server_url: "https://sync.example.com".into(),
+            project_name: "project-a".into(),
+            require_https: true,
+            user_id: Some(7),
+            username: "alice".into(),
+            token: "token-a".into(),
+            last_sync_at: None,
+        }
+    }
+
+    fn temp_config_path(test_name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pulsecap-cloud-sync-{test_name}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("cloud_sync.json")
+    }
+
+    #[test]
+    fn update_last_sync_at_does_not_restore_logged_out_account() {
+        let path = temp_config_path("logout");
+        let original = test_config();
+        save_config(&path, &original).unwrap();
+
+        let mut current = load_config(&path).unwrap();
+        clear_auth(&mut current);
+        save_config(&path, &current).unwrap();
+
+        update_last_sync_at(&path, &original, 123).unwrap();
+
+        let saved = load_config(&path).unwrap();
+        assert!(saved.token.is_empty());
+        assert_eq!(saved.user_id, None);
+        assert!(saved.username.is_empty());
+        assert_eq!(saved.last_sync_at, None);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn update_last_sync_at_updates_matching_account() {
+        let path = temp_config_path("matching");
+        let original = test_config();
+        save_config(&path, &original).unwrap();
+
+        update_last_sync_at(&path, &original, 456).unwrap();
+
+        let saved = load_config(&path).unwrap();
+        assert_eq!(saved.last_sync_at, Some(456));
+        assert_eq!(saved.token, original.token);
+        assert_eq!(saved.server_url, original.server_url);
+        assert_eq!(saved.project_name, original.project_name);
+        assert_eq!(saved.user_id, original.user_id);
+        assert_eq!(saved.username, original.username);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }

@@ -203,10 +203,7 @@ export function EnvironmentPanel(props: {
                       icon={<Badge text={envBadgeText(env.name)} tone={envBadgeTone(env.name)} />}
                       label={env.name}
                       prefix={selected === `env:${env.id}` ? <span className="mr-1 text-[#98a2b3]">⁝⁝</span> : null}
-                      onClick={() => {
-                        setSelected(`env:${env.id}`);
-                        if (!active) void props.onActivate(env.id);
-                      }}
+                      onClick={() => setSelected(`env:${env.id}`)}
                       right={
                         <div className="ml-auto flex items-center gap-1.5">
                           <button

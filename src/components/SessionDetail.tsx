@@ -53,6 +53,8 @@ function savePaneTab(key: string, value: string) {
 
 export const SessionDetailView = memo(function SessionDetailView(props: {
   detail: SessionDetail | null;
+  loading?: boolean;
+  error?: string | null;
   onCopyCurl: () => void;
   onExportOne: () => void;
 }) {
@@ -103,10 +105,16 @@ export const SessionDetailView = memo(function SessionDetailView(props: {
 
   if (!d) {
     return (
-      <div className="flex-1 min-h-0 pc-empty bg-surface-0">
-        <div className="text-sm text-ink-muted">检查器</div>
-        <div className="text-sm text-ink-faint">选择一条请求查看详情</div>
-        <div className="text-2xs text-ink-dim">上方请求 · 下方响应 · 中间拖动调整</div>
+      <div className="flex-1 min-h-0 pc-empty bg-surface-0" aria-live="polite">
+        <div className="text-sm text-ink-muted">
+          {props.error ? "读取失败" : props.loading ? "正在读取" : "检查器"}
+        </div>
+        <div className={`max-w-full break-words px-4 text-center text-sm ${props.error ? "text-rose-500" : "text-ink-faint"}`}>
+          {props.error ?? (props.loading ? "正在读取会话详情…" : "选择一条请求查看详情")}
+        </div>
+        {!props.error && !props.loading ? (
+          <div className="text-2xs text-ink-dim">上方请求 · 下方响应 · 中间拖动调整</div>
+        ) : null}
       </div>
     );
   }
@@ -1183,21 +1191,35 @@ function formatFrameTime(timestampMs: number): string {
  */
 function WsFrameList(props: { sessionId: string }) {
   const [frames, setFrames] = useState<WsFrame[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const countRef = useRef(0);
+  const requestId = useRef(0);
 
   useEffect(() => {
     let alive = true;
-    const load = () => {
-      getWsFrames(props.sessionId)
-        .then((value) => {
-          if (alive) setFrames(value);
-        })
-        .catch(() => undefined);
-    };
+    setFrames([]);
+    setError(null);
+    setLoading(true);
     countRef.current = 0;
-    load();
-    const timer = setInterval(load, 2000);
+    const load = async () => {
+      const currentRequest = ++requestId.current;
+      try {
+        const value = await getWsFrames(props.sessionId);
+        if (!alive || currentRequest !== requestId.current) return;
+        setFrames(value);
+        setError(null);
+      } catch (loadError) {
+        if (alive && currentRequest === requestId.current) {
+          setError(`读取 WebSocket 帧失败：${String(loadError)}`);
+        }
+      } finally {
+        if (alive && currentRequest === requestId.current) setLoading(false);
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 2000);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -1217,8 +1239,13 @@ function WsFrameList(props: { sessionId: string }) {
       <div className="pc-chip shrink-0 text-ink-muted">
         只读解析：暂不支持发送 / 修改帧；二进制帧仅显示长度。帧记录仅存内存，随会话清理释放。
       </div>
+      {error && frames.length > 0 ? (
+        <div className="shrink-0 text-2xs text-rose-500">{error}</div>
+      ) : null}
       {frames.length === 0 ? (
-        <div className="text-ink-faint py-8 text-center">暂无帧记录（连接进行中实时更新）</div>
+        <div className={`py-8 text-center ${error && !loading ? "text-rose-500" : "text-ink-faint"}`} aria-live="polite">
+          {loading ? "正在读取帧记录…" : error ?? "暂无帧记录（连接进行中实时更新）"}
+        </div>
       ) : (
         <div ref={listRef} className="flex-1 min-h-0 overflow-auto rounded border border-line-soft">
           {frames.map((frame, index) => (

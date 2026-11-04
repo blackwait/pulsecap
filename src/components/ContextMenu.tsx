@@ -149,7 +149,11 @@ export function ContextMenu(props: {
       const inBridge = !!el?.closest?.(".pc-ctx-bridge");
       if (!inMenu && !inSub && !inBridge) onCloseRef.current();
     };
-    const onScroll = () => onCloseRef.current();
+    const onScroll = (e: WheelEvent) => {
+      const target = e.target as Node;
+      if (menuRef.current?.contains(target) || subRef.current?.contains(target)) return;
+      onCloseRef.current();
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("wheel", onScroll, true);

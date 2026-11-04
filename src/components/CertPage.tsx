@@ -58,7 +58,11 @@ export function CertPage(props: {
           <div>
             <div className="text-2xs text-ink-faint mb-1">本机安装</div>
             <div className="flex items-center gap-2 text-sm">
-              {trusted ? (
+              {!st ? (
+                <span className="inline-flex items-center gap-1.5 text-ink-muted">
+                  <Loader2 size={15} /> 状态未知，请刷新
+                </span>
+              ) : trusted ? (
                 <span className="inline-flex items-center gap-1.5 text-emerald-300">
                   <CheckCircle2 size={15} /> 已安装并信任
                 </span>

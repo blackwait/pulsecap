@@ -38,7 +38,7 @@ pub(super) fn start(
     bypass_domains: &[String],
 ) -> Result<()> {
     fs::create_dir_all(control_dir)?;
-    let _ = stop(control_dir);
+    stop(control_dir).context("无法停止旧的 macOS 全局代理辅助程序")?;
     clear_control_files(control_dir);
     let request = OverlayRequest {
         host: host.to_owned(),

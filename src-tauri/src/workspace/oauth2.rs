@@ -563,24 +563,31 @@ fn unix_time_secs() -> u64 {
 
 #[cfg(target_os = "macos")]
 fn open_browser(url: &str) -> anyhow::Result<()> {
-    // 不 wait()：避免阻塞 tokio worker；open 毫秒级返回后子进程由 spawn_and_reap 回收
     let mut command = Command::new("open");
     command.arg(url);
-    crate::spawn_and_reap(command);
-    Ok(())
+    spawn_browser(command)
 }
 
 #[cfg(target_os = "windows")]
 fn open_browser(url: &str) -> anyhow::Result<()> {
-    Command::new("rundll32")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(url)
-        .spawn()?;
-    Ok(())
+    let mut command = Command::new("rundll32");
+    command.arg("url.dll,FileProtocolHandler").arg(url);
+    spawn_browser(command)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn open_browser(url: &str) -> anyhow::Result<()> {
-    Command::new("xdg-open").arg(url).spawn()?;
+    let mut command = Command::new("xdg-open");
+    command.arg(url);
+    spawn_browser(command)
+}
+
+fn spawn_browser(mut command: Command) -> anyhow::Result<()> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("无法启动系统浏览器: {error}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }

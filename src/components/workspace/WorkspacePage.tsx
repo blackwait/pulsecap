@@ -37,6 +37,7 @@ import {
 import { ContextMenu, type CtxItem } from "../ContextMenu";
 import * as api from "../../lib/tauri";
 import type {
+  ApiExample,
   ApiItem,
   EnvVar,
   Environment,
@@ -45,6 +46,7 @@ import type {
   PcasDocument,
   PreRequestOperation,
   RequestSpec,
+  ResponseResult,
   CodeSnippet,
   WorkspaceTree,
 } from "../../workspaceTypes";
@@ -134,13 +136,40 @@ function formatApiDraftJsonBodies<T extends { body: any }>(api: T): T {
   return api;
 }
 
+function responseFromCase(api: ApiItem, example: ApiExample): ResponseResult {
+  return {
+    exec_id: `case:${example.id}`,
+    status: example.status,
+    status_text: "已保存用例",
+    http_version: "CASE",
+    final_url: api.url,
+    headers: example.headers,
+    cookies: [],
+    body_text: example.body,
+    body_b64: null,
+    body_size: new TextEncoder().encode(example.body).length,
+    timings: { ttfb_ms: 0, download_ms: 0, total_ms: 0 },
+    remote_ip: null,
+    redirects: [],
+    sent_url: api.url,
+    sent_headers: api.headers,
+    sent_body_preview: api.body.mode === "raw" ? api.body.text : null,
+    tests: [],
+    script_logs: [],
+    script_error: null,
+  };
+}
+
 export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   const [tree, setTree] = useState<WorkspaceTree>(emptyTree);
   const [sidebarView, setSidebarView] = useState<"tree" | "history">("tree");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
+  const historyRequestRef = useRef(0);
+  const openingApiIdsRef = useRef(new Set<string>());
   const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const sendExecIdsRef = useRef(new Map<string, string>());
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [vars, setVars] = useState<Record<string, string>>({});
   const [treeMenu, setTreeMenu] = useState<{
@@ -324,28 +353,26 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   }, [updateResponseRatio]);
 
   const reload = useCallback(async () => {
-    try {
-      setTree(await api.wsGetTree());
-    } catch {
-      /* 浏览器预览环境无后端 */
-    }
+    setTree(await api.wsGetTree());
   }, []);
 
   const loadHistory = useCallback(async () => {
+    const request = ++historyRequestRef.current;
     setHistoryLoading(true);
     try {
-      setHistory(await api.wsListHistory(historyQuery, 300));
+      const entries = await api.wsListHistory(historyQuery, 300);
+      if (request === historyRequestRef.current) setHistory(entries);
     } catch (error) {
-      props.onToast(String(error));
+      if (request === historyRequestRef.current) props.onToast(String(error));
     } finally {
-      setHistoryLoading(false);
+      if (request === historyRequestRef.current) setHistoryLoading(false);
     }
     // 只依赖稳定的 onToast，App 轮询重渲染不再导致历史列表每秒刷新
   }, [historyQuery, props.onToast]);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    void reload().catch((error) => props.onToast(`加载工作台失败：${String(error)}`));
+  }, [reload, props.onToast]);
 
   useEffect(() => {
     if (sidebarView !== "history") return;
@@ -378,28 +405,50 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
   );
 
   const openApi = useCallback(
-    async (id: string) => {
-      const existing = tabs.find((t) => t.apiId === id);
+    async (id: string, caseId?: string) => {
+      const existing = tabs.find((tab) => tab.apiId === id);
       if (existing) {
         setActiveKey(existing.key);
+        if (caseId) {
+          const example = existing.draft.schema?.examples?.find((item) => item.id === caseId);
+          if (!example) {
+            props.onToast("所选响应用例不存在");
+            return;
+          }
+          setTabs((current) => current.map((tab) => tab.key === existing.key ? {
+            ...tab,
+            previousResponse: tab.response ?? tab.previousResponse ?? null,
+            response: responseFromCase(tab.draft, example),
+            error: null,
+          } : tab));
+        }
         return;
       }
+      if (openingApiIdsRef.current.has(id)) return;
+      openingApiIdsRef.current.add(id);
       try {
         const item = await api.wsGetApi(id);
-        const draft = formatApiDraftJsonBodies(item);
+        const example = caseId
+          ? item.schema?.examples?.find((entry) => entry.id === caseId)
+          : undefined;
+        if (caseId && !example) props.onToast("所选响应用例不存在");
         const tab: OpenTab = {
           apiId: id,
           key: `api:${id}`,
-          draft,
+          draft: formatApiDraftJsonBodies(item),
           dirty: false,
-          response: null,
+          response: example ? responseFromCase(item, example) : null,
           error: null,
           loading: false,
         };
-        setTabs((prev) => [...prev, tab]);
+        setTabs((current) => current.some((entry) => entry.key === tab.key)
+          ? current
+          : [...current, tab]);
         setActiveKey(tab.key);
       } catch (e) {
         props.onToast(String(e));
+      } finally {
+        openingApiIdsRef.current.delete(id);
       }
     },
     [tabs, props],
@@ -466,10 +515,12 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     let unlisten: (() => void) | undefined;
     void api
       .onPcasImported((result) => {
-        void reloadRef.current().then(() => {
-          if (result.open_api_id) void openApiRef.current(result.open_api_id);
-          onToastRef.current(`IDEA 已同步 ${result.applied} 个 API 变更`);
-        });
+        void reloadRef.current()
+          .then(() => {
+            if (result.open_api_id) void openApiRef.current(result.open_api_id);
+            onToastRef.current(`IDEA 已同步 ${result.applied} 个 API 变更`);
+          })
+          .catch((error) => onToastRef.current(`同步后刷新失败：${String(error)}`));
       })
       .then((stop) => {
         if (disposed) stop();
@@ -486,8 +537,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       const t = tabs.find((x) => x.key === key);
       if (t?.pinned) return;
       if (t?.dirty && !window.confirm("该接口有未保存的修改，仍然关闭？")) return;
-      // 关闭标签页时取消在途请求，避免后端继续跑、响应回来后打不到已删 tab
-      if (t?.loading && t.execId) void api.wsCancelRequest(t.execId);
+      // 关闭标签页时取消在途请求并作废本地执行号，允许同名标签重开后立即发送。
+      if (t?.loading && t.execId) {
+        if (sendExecIdsRef.current.get(key) === t.execId) sendExecIdsRef.current.delete(key);
+        void api.wsCancelRequest(t.execId);
+      }
       setTabs((prev) => {
         const next = prev.filter((x) => x.key !== key);
         if (activeKey === key) {
@@ -721,9 +775,23 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       else if (kind === "collection") await api.wsRenameCollection(id, name);
       else if (kind === "folder") await api.wsRenameFolder(id, name);
       else {
-        const item = await api.wsGetApi(id);
-        const saved = await api.wsSaveApi({ ...item, name });
-        setTabs((current) => current.map((tab) => tab.apiId === id ? { ...tab, draft: saved, dirty: false } : tab));
+        const snapshot = tabs.find((tab) => tab.apiId === id)?.draft ?? await api.wsGetApi(id);
+        const saved = await api.wsSaveApi({ ...snapshot, name });
+        setTabs((current) => current.map((tab) => {
+          if (tab.apiId !== id) return tab;
+          const hasNewerDraft = tab.draft !== snapshot;
+          return {
+            ...tab,
+            draft: hasNewerDraft
+              ? {
+                  ...tab.draft,
+                  name: tab.draft.name === snapshot.name ? saved.name : tab.draft.name,
+                  updated_at: saved.updated_at,
+                }
+              : saved,
+            dirty: hasNewerDraft,
+          };
+        }));
       }
       await reload();
       setRenameTarget(null);
@@ -967,21 +1035,33 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
 
   const onSave = useCallback(
     async (tab: OpenTab) => {
-      const name = tab.draft.name.trim();
+      const snapshot = tab.draft;
+      const name = snapshot.name.trim();
       if (!name) {
         props.onToast("接口名称不能为空");
         return;
       }
       try {
-        const saved = await api.wsSaveApi({ ...tab.draft, name });
-        patchTab(tab.key, { draft: formatApiDraftJsonBodies(saved), dirty: false });
+        const saved = await api.wsSaveApi({ ...snapshot, name });
+        const formattedSaved = formatApiDraftJsonBodies(saved);
+        setTabs((current) => current.map((item) => {
+          if (item.key !== tab.key) return item;
+          const hasNewerDraft = item.draft !== snapshot;
+          return {
+            ...item,
+            draft: hasNewerDraft
+              ? { ...item.draft, updated_at: saved.updated_at }
+              : formattedSaved,
+            dirty: hasNewerDraft,
+          };
+        }));
         await reload();
         setSuccessAlert("修改成功");
       } catch (e) {
         props.onToast(String(e));
       }
     },
-    [patchTab, reload, props],
+    [reload, props],
   );
 
   const onSaveAs = useCallback(
@@ -1019,11 +1099,15 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
 
   const openSaveCaseDialog = useCallback((tab: OpenTab) => {
     if (!tab.apiId) return;
+    if (!tab.response) {
+      props.onToast("请先发送请求，再把真实响应保存为用例");
+      return;
+    }
     setSaveCaseTarget({
       tabKey: tab.key,
       initialName: `用例 ${(tab.draft.schema?.examples?.length ?? 0) + 1}`,
     });
-  }, []);
+  }, [props.onToast]);
 
   const submitSaveCase = async (name: string) => {
     if (!saveCaseTarget || saveCaseBusy) return;
@@ -1034,26 +1118,42 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       return;
     }
 
+    const response = tab.response;
+    if (!response) {
+      setSaveCaseTarget(null);
+      props.onToast("当前没有可保存的真实响应");
+      return;
+    }
+    const snapshot = tab.draft;
     setSaveCaseBusy(true);
     try {
-      const response = tab.response;
       const example = {
         id: uid(),
         name,
-        status: response?.status ?? 200,
-        headers: response?.headers ?? [{ name: "Content-Type", value: "application/json" }],
-        body: response?.body_text ?? tab.draft.schema?.response_example ?? "",
+        status: response.status,
+        headers: response.headers,
+        body: response.body_text ?? "",
         enabled: true,
       };
       const schema = {
-        request_fields: tab.draft.schema?.request_fields ?? [],
-        response_fields: tab.draft.schema?.response_fields ?? [],
-        request_example: tab.draft.schema?.request_example ?? null,
-        response_example: tab.draft.schema?.response_example ?? null,
-        examples: [...(tab.draft.schema?.examples ?? []), example],
+        request_fields: snapshot.schema?.request_fields ?? [],
+        response_fields: snapshot.schema?.response_fields ?? [],
+        request_example: snapshot.schema?.request_example ?? null,
+        response_example: snapshot.schema?.response_example ?? null,
+        examples: [...(snapshot.schema?.examples ?? []), example],
       };
-      const saved = await api.wsSaveApi({ ...tab.draft, schema });
-      patchTab(tab.key, { draft: saved, dirty: false });
+      const saved = await api.wsSaveApi({ ...snapshot, schema });
+      setTabs((current) => current.map((item) => {
+        if (item.key !== tab.key) return item;
+        const hasNewerDraft = item.draft !== snapshot;
+        return {
+          ...item,
+          draft: hasNewerDraft
+            ? { ...item.draft, schema: saved.schema, updated_at: saved.updated_at }
+            : saved,
+          dirty: hasNewerDraft,
+        };
+      }));
       await reload();
       setTreeReveal({ kind: "api", id: saved.id, version: Date.now() });
       setSaveCaseTarget(null);
@@ -1067,6 +1167,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
 
   const onSend = useCallback(
     async (tab: OpenTab) => {
+      if (sendExecIdsRef.current.has(tab.key)) return;
       const d = tab.draft;
       const missing = missingRequiredFields(d, vars);
       if (
@@ -1076,6 +1177,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
         return;
       }
       const execId = uid();
+      sendExecIdsRef.current.set(tab.key, execId);
       patchTab(tab.key, { loading: true, error: null, execId });
 
       const spec: RequestSpec = {
@@ -1100,20 +1202,27 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
           d.test_script,
           d.pre_request_operations,
         );
-        patchTab(tab.key, {
-          loading: false,
-          previousResponse: tab.response ?? tab.previousResponse ?? null,
-          response: res,
-          error: null,
-          execId: null,
-        });
+        if (sendExecIdsRef.current.get(tab.key) !== execId) return;
+        sendExecIdsRef.current.delete(tab.key);
+        setTabs((current) => current.map((item) => {
+          if (item.key !== tab.key || item.execId !== execId) return item;
+          return {
+            ...item,
+            loading: false,
+            previousResponse: item.response ?? item.previousResponse ?? null,
+            response: res,
+            error: null,
+            execId: null,
+          };
+        }));
       } catch (e) {
-        patchTab(tab.key, {
-          loading: false,
-          error: String(e),
-          response: null,
-          execId: null,
-        });
+        if (sendExecIdsRef.current.get(tab.key) !== execId) return;
+        sendExecIdsRef.current.delete(tab.key);
+        setTabs((current) => current.map((item) => (
+          item.key === tab.key && item.execId === execId
+            ? { ...item, loading: false, error: String(e), response: null, execId: null }
+            : item
+        )));
       }
     },
     [patchTab, vars],
@@ -1121,11 +1230,19 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
 
   const onCancel = useCallback(
     async (tab: OpenTab) => {
-      if (!tab.execId) return;
-      await api.wsCancelRequest(tab.execId).catch(() => false);
-      patchTab(tab.key, { loading: false, execId: null });
+      const execId = tab.execId;
+      if (!execId) return;
+      if (sendExecIdsRef.current.get(tab.key) === execId) {
+        sendExecIdsRef.current.delete(tab.key);
+      }
+      setTabs((current) => current.map((item) => (
+        item.key === tab.key && item.execId === execId
+          ? { ...item, loading: false, execId: null }
+          : item
+      )));
+      await api.wsCancelRequest(execId).catch(() => false);
     },
-    [patchTab],
+    [],
   );
 
   const activateRelativeTab = useCallback(
@@ -1144,7 +1261,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
     if (matchesShortcut(e, shortcuts.palette)) {
       e.preventDefault();
       setPaletteOpen(true);
-    } else if (active && matchesShortcut(e, shortcuts.save)) {
+    } else if (active && !scriptLibraryOpen && matchesShortcut(e, shortcuts.save)) {
       e.preventDefault();
       if (active.apiId) {
         if (active.dirty) void onSave(active);
@@ -1153,7 +1270,7 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       }
     } else if (active && matchesShortcut(e, shortcuts.send)) {
       e.preventDefault();
-      if (!active.loading) void onSend(active);
+      void onSend(active);
     } else if (active && matchesShortcut(e, shortcuts.close_tab)) {
       e.preventDefault();
       closeTab(active.key);
@@ -1755,11 +1872,11 @@ export function WorkspacePage(props: { onToast: (msg: string) => void }) {
       ) : null}
       {environmentOpen ? (
         <div
-          className="fixed inset-0 z-[150] flex items-center justify-center bg-[#f6f7fb]/78 p-6 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[150] flex items-center justify-center overflow-y-auto bg-[#f6f7fb]/78 p-6 backdrop-blur-[2px]"
           onMouseDown={() => setEnvironmentOpen(false)}
         >
           <div
-            className="h-[calc(100vh-48px)] max-h-[1120px] min-h-[560px] w-[calc(100vw-48px)] max-w-[1900px]"
+            className="h-[calc(100dvh-48px)] max-h-[1120px] min-h-0 w-[calc(100vw-48px)] max-w-[1900px]"
             onMouseDown={(event) => event.stopPropagation()}
           >
             <EnvironmentPanel

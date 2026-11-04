@@ -10,6 +10,7 @@ export function CodeSnippetDialog(props: {
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(props.snippets[0]?.id ?? "");
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return needle
@@ -21,9 +22,15 @@ export function CodeSnippetDialog(props: {
 
   const copy = async () => {
     if (!selected) return;
-    await writeClipboard(selected.code);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    setCopied(false);
+    setCopyError(null);
+    try {
+      await writeClipboard(selected.code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch (error) {
+      setCopyError(`复制失败：${String(error)}`);
+    }
   };
 
   return (
@@ -69,7 +76,8 @@ export function CodeSnippetDialog(props: {
           <section className="flex-1 min-w-0 flex flex-col">
             <div className="h-9 px-2.5 border-b border-line-soft flex items-center shrink-0">
               <span className="text-[11px] text-ink-muted">{selected?.name}</span>
-              <button className="ml-auto pc-btn-secondary !h-6 !px-2 !text-[10px]" onClick={() => void copy()}>
+              {copyError ? <span className="ml-2 truncate text-[10px] text-rose-500" title={copyError}>{copyError}</span> : null}
+              <button disabled={!selected} className="ml-auto pc-btn-secondary !h-6 !px-2 !text-[10px]" onClick={() => void copy()}>
                 {copied ? <Check size={11} /> : <Copy size={11} />}
                 {copied ? "已复制" : "复制"}
               </button>

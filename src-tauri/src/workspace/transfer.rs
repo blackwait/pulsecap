@@ -361,7 +361,7 @@ fn parse_openapi(content: &str) -> anyhow::Result<ImportBundle> {
             .unwrap_or_else(|| "http://localhost".into())
     };
     collection.variables.insert("baseUrl".into(), base_url);
-    collection.auth = openapi_operation_auth(&value, &value);
+    collection.auth = openapi_operation_auth(&value, &value)?;
     let collection_id = collection.id.clone();
     let mut bundle = ImportBundle {
         format: "openapi",
@@ -417,11 +417,11 @@ fn parse_openapi(content: &str) -> anyhow::Result<ImportBundle> {
                 .iter()
                 .chain(array(operation.get("parameters")).iter());
             for parameter in parameters {
-                let parameter = resolve_openapi_ref(&value, parameter);
+                let parameter = resolve_openapi_ref(&value, parameter)?;
                 let Some(name) = str_field(&parameter, "name") else {
                     continue;
                 };
-                let parameter_value = parameter_example(&value, &parameter);
+                let parameter_value = parameter_example(&value, &parameter)?;
                 match str_field(&parameter, "in") {
                     Some("query") => api.query.push(QueryParam {
                         name: name.into(),
@@ -441,19 +441,19 @@ fn parse_openapi(content: &str) -> anyhow::Result<ImportBundle> {
                     _ => {}
                 }
             }
-            api.body = openapi_body(&value, operation, swagger2);
-            api.auth = openapi_operation_auth(&value, operation);
-            let request_schema = openapi_request_schema(&value, operation, swagger2);
+            api.body = openapi_body(&value, operation, swagger2)?;
+            api.auth = openapi_operation_auth(&value, operation)?;
+            let request_schema = openapi_request_schema(&value, operation, swagger2)?;
             let (response_fields, response_example, examples) =
-                openapi_response_schema(&value, operation, swagger2);
+                openapi_response_schema(&value, operation, swagger2)?;
             let request_example = match &api.body {
                 RequestBody::Raw { text, .. } => Some(text.clone()),
                 _ => None,
             };
-            let request_fields = request_schema
-                .as_ref()
-                .map(|schema| openapi_field_docs(&value, schema))
-                .unwrap_or_default();
+            let request_fields = match request_schema.as_ref() {
+                Some(schema) => openapi_field_docs(&value, schema)?,
+                None => Vec::new(),
+            };
             if !request_fields.is_empty()
                 || !response_fields.is_empty()
                 || request_example.is_some()
@@ -519,7 +519,11 @@ fn parse_har(content: &str, fallback_name: &str) -> anyhow::Result<ImportBundle>
                 "{} {}{}",
                 str_field(request, "method").unwrap_or("GET"),
                 url_path(&url),
-                if str_field(request, "url").is_none() { "（缺 URL）" } else { "" }
+                if str_field(request, "url").is_none() {
+                    "（缺 URL）"
+                } else {
+                    ""
+                }
             ),
         );
         api.sort = sort as i32 + 1;
@@ -567,19 +571,26 @@ fn parse_insomnia(content: &str, fallback_name: &str) -> anyhow::Result<ImportBu
         .iter()
         .filter(|item| str_field(item, "_type") == Some("request_group"))
     {
-        if let Some(source_id) = str_field(group, "_id") {
-            folder_ids.insert(source_id.to_string(), uid());
-        }
+        let source_id = str_field(group, "_id")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Insomnia 文件夹缺少 _id，无法建立分组"))?;
+        folder_ids.insert(source_id.to_string(), uid());
     }
     for (sort, group) in resources
         .iter()
         .filter(|item| str_field(item, "_type") == Some("request_group"))
         .enumerate()
     {
-        let source_id = str_field(group, "_id").unwrap_or_default();
+        let source_id = str_field(group, "_id")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Insomnia 文件夹缺少 _id，无法建立分组"))?;
+        let folder_id = folder_ids
+            .get(source_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Insomnia 文件夹 _id 无法映射：{source_id}"))?;
         let parent_source = str_field(group, "parentId").unwrap_or_default();
         bundle.folders.push(FolderItem {
-            id: folder_ids[source_id].clone(),
+            id: folder_id,
             collection_id: collection_id.clone(),
             parent_id: folder_ids.get(parent_source).cloned(),
             name: str_field(group, "name").unwrap_or("未命名文件夹").into(),
@@ -1442,81 +1453,117 @@ fn postman_auth_map(value: Option<&Value>) -> HashMap<String, String> {
         .collect()
 }
 
-fn resolve_openapi_ref(root: &Value, value: &Value) -> Value {
-    let mut current = value.clone();
-    for _ in 0..32 {
-        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
-            break;
-        };
-        let Some(pointer) = reference.strip_prefix('#') else {
-            break;
-        };
-        let Some(next) = root.pointer(pointer) else {
-            break;
-        };
-        current = next.clone();
-    }
-    if let Some(parts) = current.get("allOf").and_then(Value::as_array) {
-        let mut merged = current.as_object().cloned().unwrap_or_default();
-        merged.remove("allOf");
-        let mut properties = merged
-            .remove("properties")
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let mut required = merged
-            .remove("required")
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default();
-        for part in parts {
-            if let Some(object) = resolve_openapi_ref(root, part).as_object() {
-                for (key, value) in object {
-                    match key.as_str() {
-                        "properties" => {
-                            if let Some(values) = value.as_object() {
-                                properties.extend(values.clone());
+fn resolve_openapi_ref(root: &Value, value: &Value) -> anyhow::Result<Value> {
+    resolve_openapi_ref_inner(root, value, 0, &mut Vec::new(), &mut HashMap::new())
+}
+
+fn resolve_openapi_ref_inner(
+    root: &Value,
+    value: &Value,
+    depth: usize,
+    visiting: &mut Vec<String>,
+    cache: &mut HashMap<String, Value>,
+) -> anyhow::Result<Value> {
+    let checkpoint = visiting.len();
+    let mut resolved_refs = Vec::new();
+    let result = (|| {
+        if depth > MAX_IMPORT_DEPTH {
+            anyhow::bail!("OpenAPI $ref/allOf 展开超过 {MAX_IMPORT_DEPTH} 层限制");
+        }
+        let mut current = value.clone();
+        let mut hops = 0;
+        while let Some(reference) = current.get("$ref").and_then(Value::as_str) {
+            let Some(pointer) = reference.strip_prefix('#') else {
+                break;
+            };
+            if let Some(cached) = cache.get(reference) {
+                current = cached.clone();
+                break;
+            }
+            if depth + hops >= MAX_IMPORT_DEPTH {
+                anyhow::bail!("OpenAPI $ref/allOf 展开超过 {MAX_IMPORT_DEPTH} 层限制");
+            }
+            if visiting.iter().any(|candidate| candidate == reference) {
+                anyhow::bail!("OpenAPI $ref 存在循环引用：{reference}");
+            }
+            visiting.push(reference.to_string());
+            resolved_refs.push(reference.to_string());
+            hops += 1;
+            let next = root
+                .pointer(pointer)
+                .ok_or_else(|| anyhow::anyhow!("OpenAPI $ref 目标不存在：{reference}"))?;
+            current = next.clone();
+        }
+        if let Some(parts) = current.get("allOf").and_then(Value::as_array) {
+            let mut merged = current.as_object().cloned().unwrap_or_default();
+            merged.remove("allOf");
+            let mut properties = merged
+                .remove("properties")
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            let mut required = merged
+                .remove("required")
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            for part in parts {
+                let resolved = resolve_openapi_ref_inner(root, part, depth + 1, visiting, cache)?;
+                if let Some(object) = resolved.as_object() {
+                    for (key, value) in object {
+                        match key.as_str() {
+                            "properties" => {
+                                if let Some(values) = value.as_object() {
+                                    properties.extend(values.clone());
+                                }
                             }
-                        }
-                        "required" => {
-                            if let Some(values) = value.as_array() {
-                                for value in values {
-                                    if !required.contains(value) {
-                                        required.push(value.clone());
+                            "required" => {
+                                if let Some(values) = value.as_array() {
+                                    for value in values {
+                                        if !required.contains(value) {
+                                            required.push(value.clone());
+                                        }
                                     }
                                 }
                             }
-                        }
-                        _ => {
-                            merged.insert(key.clone(), value.clone());
+                            _ => {
+                                merged.insert(key.clone(), value.clone());
+                            }
                         }
                     }
                 }
             }
+            if !properties.is_empty() {
+                merged.insert("properties".into(), Value::Object(properties));
+            }
+            if !required.is_empty() {
+                merged.insert("required".into(), Value::Array(required));
+            }
+            current = Value::Object(merged);
         }
-        if !properties.is_empty() {
-            merged.insert("properties".into(), Value::Object(properties));
+        Ok(current)
+    })();
+    visiting.truncate(checkpoint);
+    if let Ok(resolved) = &result {
+        for reference in resolved_refs {
+            cache.insert(reference, resolved.clone());
         }
-        if !required.is_empty() {
-            merged.insert("required".into(), Value::Array(required));
-        }
-        current = Value::Object(merged);
     }
-    current
+    result
 }
 
-fn openapi_schema_example(root: &Value, schema: &Value, depth: usize) -> Value {
+fn openapi_schema_example(root: &Value, schema: &Value, depth: usize) -> anyhow::Result<Value> {
     if depth > 16 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    let schema = resolve_openapi_ref(root, schema);
+    let schema = resolve_openapi_ref(root, schema)?;
     if let Some(value) = schema
         .get("example")
         .or_else(|| schema.get("default"))
         .cloned()
     {
-        return value;
+        return Ok(value);
     }
     if let Some(value) = array(schema.get("enum")).first() {
-        return (*value).clone();
+        return Ok((*value).clone());
     }
     if let Some(one) = ["oneOf", "anyOf", "allOf"]
         .into_iter()
@@ -1525,71 +1572,74 @@ fn openapi_schema_example(root: &Value, schema: &Value, depth: usize) -> Value {
         return openapi_schema_example(root, &one, depth + 1);
     }
     match str_field(&schema, "type") {
-        Some("array") => json!([openapi_schema_example(
+        Some("array") => Ok(json!([openapi_schema_example(
             root,
             schema.get("items").unwrap_or(&Value::Null),
             depth + 1
-        )]),
-        Some("string") => match str_field(&schema, "format") {
+        )?])),
+        Some("string") => Ok(match str_field(&schema, "format") {
             Some("date") => json!("2026-01-01"),
             Some("date-time") => json!("2026-01-01T00:00:00Z"),
             Some("binary") => json!("/path/to/file"),
             _ => json!(""),
-        },
-        Some("integer") | Some("number") => json!(0),
-        Some("boolean") => json!(false),
+        }),
+        Some("integer") | Some("number") => Ok(json!(0)),
+        Some("boolean") => Ok(json!(false)),
         _ => {
             let mut object = Map::new();
             if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
                 for (name, property) in properties {
                     object.insert(
                         name.clone(),
-                        openapi_schema_example(root, property, depth + 1),
+                        openapi_schema_example(root, property, depth + 1)?,
                     );
                 }
             }
-            Value::Object(object)
+            Ok(Value::Object(object))
         }
     }
 }
 
-fn openapi_body(root: &Value, operation: &Value, swagger2: bool) -> RequestBody {
+fn openapi_body(root: &Value, operation: &Value, swagger2: bool) -> anyhow::Result<RequestBody> {
     if swagger2 {
         if let Some(parameter) = array(operation.get("parameters"))
             .iter()
             .find(|item| str_field(item, "in") == Some("body"))
         {
-            let parameter = resolve_openapi_ref(root, parameter);
+            let parameter = resolve_openapi_ref(root, parameter)?;
             let schema = parameter.get("schema").unwrap_or(&Value::Null);
-            let example = parameter
+            let example = match parameter
                 .get("x-example")
                 .or_else(|| schema.get("example"))
                 .cloned()
-                .unwrap_or_else(|| openapi_schema_example(root, schema, 0));
-            return RequestBody::Raw {
+            {
+                Some(example) => example,
+                None => openapi_schema_example(root, schema, 0)?,
+            };
+            return Ok(RequestBody::Raw {
                 content_type: array(root.get("consumes"))
                     .first()
                     .and_then(|value| value.as_str())
                     .unwrap_or("application/json")
                     .into(),
                 text: pretty_json(&example),
-            };
+            });
         }
         let fields = array(operation.get("parameters"))
             .iter()
             .filter(|item| str_field(item, "in") == Some("formData"))
             .map(|item| {
-                let item = resolve_openapi_ref(root, item);
+                let item = resolve_openapi_ref(root, item)?;
                 let name = str_field(&item, "name").unwrap_or_default().to_string();
-                let example = parameter_example(root, &item);
-                (name, example, str_field(&item, "type") == Some("file"))
+                let example = parameter_example(root, &item)?;
+                Ok((name, example, str_field(&item, "type") == Some("file")))
             })
-            .collect::<Vec<_>>();
+            .collect::<anyhow::Result<Vec<_>>>()?;
         if !fields.is_empty() {
             let multipart = array(root.get("consumes"))
                 .iter()
                 .any(|value| value.as_str() == Some("multipart/form-data"));
-            return if multipart {
+            return Ok(if multipart {
                 RequestBody::Multipart {
                     fields: fields
                         .into_iter()
@@ -1613,27 +1663,30 @@ fn openapi_body(root: &Value, operation: &Value, swagger2: bool) -> RequestBody 
                         })
                         .collect(),
                 }
-            };
+            });
         }
-        return RequestBody::None;
+        return Ok(RequestBody::None);
     }
     let request_body =
-        resolve_openapi_ref(root, operation.get("requestBody").unwrap_or(&Value::Null));
+        resolve_openapi_ref(root, operation.get("requestBody").unwrap_or(&Value::Null))?;
     let Some(content) = request_body.get("content").and_then(Value::as_object) else {
-        return RequestBody::None;
+        return Ok(RequestBody::None);
     };
     let Some((content_type, media)) = content.iter().next() else {
-        return RequestBody::None;
+        return Ok(RequestBody::None);
     };
-    let media = resolve_openapi_ref(root, media);
+    let media = resolve_openapi_ref(root, media)?;
     let schema = media.get("schema").unwrap_or(&Value::Null);
-    let example = media
+    let example = match media
         .get("example")
         .or_else(|| schema.get("example"))
         .cloned()
-        .unwrap_or_else(|| openapi_schema_example(root, schema, 0));
+    {
+        Some(example) => example,
+        None => openapi_schema_example(root, schema, 0)?,
+    };
     match content_type.as_str() {
-        "application/x-www-form-urlencoded" => RequestBody::UrlEncoded {
+        "application/x-www-form-urlencoded" => Ok(RequestBody::UrlEncoded {
             fields: example
                 .as_object()
                 .into_iter()
@@ -1644,75 +1697,85 @@ fn openapi_body(root: &Value, operation: &Value, swagger2: bool) -> RequestBody 
                     enabled: true,
                 })
                 .collect(),
-        },
+        }),
         "multipart/form-data" => {
-            let properties = resolve_openapi_ref(root, schema)
+            let resolved_schema = resolve_openapi_ref(root, schema)?;
+            let properties = resolved_schema
                 .get("properties")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            RequestBody::Multipart {
-                fields: properties
-                    .iter()
-                    .map(|(name, property)| {
-                        let property = resolve_openapi_ref(root, property);
-                        let file = str_field(&property, "format") == Some("binary");
-                        MultipartField {
-                            name: name.clone(),
-                            value: if file {
-                                String::new()
-                            } else {
-                                example
-                                    .get(name)
-                                    .and_then(|value| scalar_string(Some(value)))
-                                    .unwrap_or_default()
-                            },
-                            path: file.then(|| "/path/to/file".into()),
-                            content_type: None,
-                            enabled: true,
-                        }
+            let fields = properties
+                .iter()
+                .map(|(name, property)| {
+                    let property = resolve_openapi_ref(root, property)?;
+                    let file = str_field(&property, "format") == Some("binary");
+                    Ok(MultipartField {
+                        name: name.clone(),
+                        value: if file {
+                            String::new()
+                        } else {
+                            example
+                                .get(name)
+                                .and_then(|value| scalar_string(Some(value)))
+                                .unwrap_or_default()
+                        },
+                        path: file.then(|| "/path/to/file".into()),
+                        content_type: None,
+                        enabled: true,
                     })
-                    .collect(),
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Ok(RequestBody::Multipart { fields })
+        }
+        _ => {
+            if str_field(&resolve_openapi_ref(root, schema)?, "format") == Some("binary") {
+                Ok(RequestBody::Binary {
+                    path: "/path/to/file".into(),
+                    content_type: Some(content_type.clone()),
+                })
+            } else {
+                Ok(RequestBody::Raw {
+                    content_type: content_type.clone(),
+                    text: pretty_json(&example),
+                })
             }
         }
-        _ if str_field(&resolve_openapi_ref(root, schema), "format") == Some("binary") => {
-            RequestBody::Binary {
-                path: "/path/to/file".into(),
-                content_type: Some(content_type.clone()),
-            }
-        }
-        _ => RequestBody::Raw {
-            content_type: content_type.clone(),
-            text: pretty_json(&example),
-        },
     }
 }
 
-fn parameter_example(root: &Value, parameter: &Value) -> String {
-    parameter
+fn parameter_example(root: &Value, parameter: &Value) -> anyhow::Result<String> {
+    if let Some(value) = parameter
         .get("example")
         .or_else(|| parameter.pointer("/schema/example"))
-        .cloned()
-        .or_else(|| {
-            parameter
-                .get("schema")
-                .map(|schema| openapi_schema_example(root, schema, 0))
-        })
-        .as_ref()
-        .and_then(|value| scalar_string(Some(value)))
-        .unwrap_or_default()
+    {
+        return Ok(scalar_string(Some(value)).unwrap_or_default());
+    }
+    let Some(schema) = parameter.get("schema") else {
+        return Ok(String::new());
+    };
+    let value = openapi_schema_example(root, schema, 0)?;
+    Ok(scalar_string(Some(&value)).unwrap_or_default())
 }
 
-fn openapi_request_schema(root: &Value, operation: &Value, swagger2: bool) -> Option<Value> {
+fn openapi_request_schema(
+    root: &Value,
+    operation: &Value,
+    swagger2: bool,
+) -> anyhow::Result<Option<Value>> {
     if swagger2 {
-        return array(operation.get("parameters"))
+        let Some(parameter) = array(operation.get("parameters"))
             .iter()
             .find(|item| str_field(item, "in") == Some("body"))
-            .and_then(|item| resolve_openapi_ref(root, item).get("schema").cloned());
+        else {
+            return Ok(None);
+        };
+        let parameter = resolve_openapi_ref(root, parameter)?;
+        return Ok(parameter.get("schema").cloned());
     }
     let request_body =
-        resolve_openapi_ref(root, operation.get("requestBody").unwrap_or(&Value::Null));
-    request_body
+        resolve_openapi_ref(root, operation.get("requestBody").unwrap_or(&Value::Null))?;
+    Ok(request_body
         .pointer("/content/application~1json/schema")
         .cloned()
         .or_else(|| {
@@ -1724,56 +1787,56 @@ fn openapi_request_schema(root: &Value, operation: &Value, swagger2: bool) -> Op
                         .values()
                         .find_map(|media| media.get("schema").cloned())
                 })
-        })
+        }))
 }
 
 fn openapi_response_schema(
     root: &Value,
     operation: &Value,
     swagger2: bool,
-) -> (Vec<FieldDoc>, Option<String>, Vec<ApiExample>) {
+) -> anyhow::Result<(Vec<FieldDoc>, Option<String>, Vec<ApiExample>)> {
     let mut fields = Vec::new();
     let mut response_example = None;
     let mut examples = Vec::new();
     let Some(responses) = operation.get("responses").and_then(Value::as_object) else {
-        return (fields, response_example, examples);
+        return Ok((fields, response_example, examples));
     };
     for (status_key, raw_response) in responses {
-        let response = resolve_openapi_ref(root, raw_response);
+        let response = resolve_openapi_ref(root, raw_response)?;
         let status = status_key.parse::<u16>().unwrap_or(200).clamp(100, 599);
-        let headers = response
-            .get("headers")
-            .and_then(Value::as_object)
-            .map(|headers| {
-                headers
-                    .iter()
-                    .filter_map(|(name, header)| {
-                        let header = resolve_openapi_ref(root, header);
-                        let value = header
-                            .get("example")
-                            .or_else(|| header.get("default"))
-                            .or_else(|| header.pointer("/schema/example"))
-                            .and_then(|value| scalar_string(Some(value)))?;
-                        Some(HeaderPair {
-                            name: name.clone(),
-                            value,
-                            ..Default::default()
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut headers = Vec::new();
+        if let Some(response_headers) = response.get("headers").and_then(Value::as_object) {
+            for (name, header) in response_headers {
+                let header = resolve_openapi_ref(root, header)?;
+                let Some(value) = header
+                    .get("example")
+                    .or_else(|| header.get("default"))
+                    .or_else(|| header.pointer("/schema/example"))
+                    .and_then(|value| scalar_string(Some(value)))
+                else {
+                    continue;
+                };
+                headers.push(HeaderPair {
+                    name: name.clone(),
+                    value,
+                    ..Default::default()
+                });
+            }
+        }
         if swagger2 {
             if let Some(schema) = response.get("schema") {
                 if fields.is_empty() {
-                    fields = openapi_field_docs(root, schema);
+                    fields = openapi_field_docs(root, schema)?;
                 }
-                let value = response
+                let value = match response
                     .get("examples")
                     .and_then(Value::as_object)
                     .and_then(|items| items.values().next())
                     .cloned()
-                    .unwrap_or_else(|| openapi_schema_example(root, schema, 0));
+                {
+                    Some(value) => value,
+                    None => openapi_schema_example(root, schema, 0)?,
+                };
                 let body = pretty_json(&value);
                 response_example.get_or_insert_with(|| body.clone());
                 examples.push(ApiExample {
@@ -1791,10 +1854,10 @@ fn openapi_response_schema(
             continue;
         };
         for (content_type, raw_media) in content {
-            let media = resolve_openapi_ref(root, raw_media);
+            let media = resolve_openapi_ref(root, raw_media)?;
             let schema = media.get("schema").unwrap_or(&Value::Null);
             if fields.is_empty() {
-                fields = openapi_field_docs(root, schema);
+                fields = openapi_field_docs(root, schema)?;
             }
             let mut media_examples = Vec::new();
             if let Some(value) = media.get("example") {
@@ -1802,7 +1865,7 @@ fn openapi_response_schema(
             }
             if let Some(values) = media.get("examples").and_then(Value::as_object) {
                 for (name, value) in values {
-                    let value = resolve_openapi_ref(root, value);
+                    let value = resolve_openapi_ref(root, value)?;
                     media_examples
                         .push((name.clone(), value.get("value").cloned().unwrap_or(value)));
                 }
@@ -1810,7 +1873,7 @@ fn openapi_response_schema(
             if media_examples.is_empty() {
                 media_examples.push((
                     format!("{status_key} Response"),
-                    openapi_schema_example(root, schema, 0),
+                    openapi_schema_example(root, schema, 0)?,
                 ));
             }
             for (name, value) in media_examples {
@@ -1833,15 +1896,21 @@ fn openapi_response_schema(
             }
         }
     }
-    (fields, response_example, examples)
+    Ok((fields, response_example, examples))
 }
 
-fn openapi_field_docs(root: &Value, schema: &Value) -> Vec<FieldDoc> {
-    fn walk(root: &Value, schema: &Value, prefix: &str, depth: usize, output: &mut Vec<FieldDoc>) {
+fn openapi_field_docs(root: &Value, schema: &Value) -> anyhow::Result<Vec<FieldDoc>> {
+    fn walk(
+        root: &Value,
+        schema: &Value,
+        prefix: &str,
+        depth: usize,
+        output: &mut Vec<FieldDoc>,
+    ) -> anyhow::Result<()> {
         if depth > 16 || output.len() >= 10_000 {
-            return;
+            return Ok(());
         }
-        let schema = resolve_openapi_ref(root, schema);
+        let schema = resolve_openapi_ref(root, schema)?;
         let required = array(schema.get("required"))
             .iter()
             .filter_map(|value| value.as_str())
@@ -1854,12 +1923,12 @@ fn openapi_field_docs(root: &Value, schema: &Value) -> Vec<FieldDoc> {
                     prefix,
                     depth + 1,
                     output,
-                );
+                )?;
             }
-            return;
+            return Ok(());
         };
         for (name, raw_property) in properties {
-            let property = resolve_openapi_ref(root, raw_property);
+            let property = resolve_openapi_ref(root, raw_property)?;
             let path = if prefix.is_empty() {
                 name.clone()
             } else {
@@ -1873,7 +1942,8 @@ fn openapi_field_docs(root: &Value, schema: &Value) -> Vec<FieldDoc> {
                 }
             });
             let java_type = if property_type == "array" {
-                let item = resolve_openapi_ref(root, property.get("items").unwrap_or(&Value::Null));
+                let item =
+                    resolve_openapi_ref(root, property.get("items").unwrap_or(&Value::Null))?;
                 format!("array<{}>", str_field(&item, "type").unwrap_or("object"))
             } else {
                 str_field(&property, "format")
@@ -1924,30 +1994,47 @@ fn openapi_field_docs(root: &Value, schema: &Value) -> Vec<FieldDoc> {
                     &format!("{path}[]"),
                     depth + 1,
                     output,
-                );
+                )?;
             } else if property_type == "object" || property.get("properties").is_some() {
-                walk(root, &property, &path, depth + 1, output);
+                walk(root, &property, &path, depth + 1, output)?;
             }
         }
+        Ok(())
     }
     let mut output = Vec::new();
-    walk(root, schema, "", 0, &mut output);
-    output
+    walk(root, schema, "", 0, &mut output)?;
+    Ok(output)
 }
 
-fn openapi_operation_auth(root: &Value, operation: &Value) -> Option<AuthSpec> {
-    let security = operation.get("security").or_else(|| root.get("security"))?;
-    let requirements = security.as_array()?;
+fn openapi_operation_auth(root: &Value, operation: &Value) -> anyhow::Result<Option<AuthSpec>> {
+    let Some(security) = operation.get("security").or_else(|| root.get("security")) else {
+        return Ok(None);
+    };
+    let Some(requirements) = security.as_array() else {
+        return Ok(None);
+    };
     if requirements.is_empty() {
-        return Some(AuthSpec::None);
+        return Ok(Some(AuthSpec::None));
     }
-    let (scheme_name, _) = requirements.first()?.as_object()?.iter().next()?;
-    let schemes = root
+    let Some((scheme_name, _)) = requirements
+        .first()
+        .and_then(Value::as_object)
+        .and_then(|requirement| requirement.iter().next())
+    else {
+        return Ok(None);
+    };
+    let Some(schemes) = root
         .pointer("/components/securitySchemes")
-        .or_else(|| root.get("securityDefinitions"))?
-        .as_object()?;
-    let scheme = resolve_openapi_ref(root, schemes.get(scheme_name)?);
-    match str_field(&scheme, "type") {
+        .or_else(|| root.get("securityDefinitions"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    let Some(raw_scheme) = schemes.get(scheme_name) else {
+        return Ok(None);
+    };
+    let scheme = resolve_openapi_ref(root, raw_scheme)?;
+    Ok((|| match str_field(&scheme, "type") {
         Some("apiKey") => Some(AuthSpec::ApiKey {
             key: str_field(&scheme, "name").unwrap_or("X-API-Key").into(),
             value: format!("{{{{{scheme_name}}}}}"),
@@ -2011,7 +2098,7 @@ fn openapi_operation_auth(root: &Value, operation: &Value) -> Option<AuthSpec> {
             })
         }
         _ => None,
-    }
+    })())
 }
 
 fn har_query(value: Option<&Value>, fallback: Vec<QueryParam>) -> Vec<QueryParam> {
@@ -2869,10 +2956,9 @@ fn openapi_responses(api: &ApiItem) -> Value {
 fn openapi_auth_scheme(auth: &AuthSpec) -> (&'static str, Value) {
     match auth {
         AuthSpec::Basic { .. } => ("basicAuth", json!({ "type": "http", "scheme": "basic" })),
-        AuthSpec::Bearer { .. } | AuthSpec::OAuth2 { .. } => (
-            "bearerAuth",
-            json!({ "type": "http", "scheme": "bearer" }),
-        ),
+        AuthSpec::Bearer { .. } | AuthSpec::OAuth2 { .. } => {
+            ("bearerAuth", json!({ "type": "http", "scheme": "bearer" }))
+        }
         AuthSpec::ApiKey { key, in_query, .. } => (
             "apiKeyAuth",
             json!({ "type": "apiKey", "name": key, "in": if *in_query { "query" } else { "header" } }),
@@ -2991,7 +3077,11 @@ pub fn export_curl(api: &ApiItem) -> String {
                 parts.push("--header".into());
                 parts.push(shell_quote(&format!("Authorization: Bearer {token}")));
             }
-            crate::workspace::http_client::AuthSpec::ApiKey { key, value, in_query: false } => {
+            crate::workspace::http_client::AuthSpec::ApiKey {
+                key,
+                value,
+                in_query: false,
+            } => {
                 parts.push("--header".into());
                 parts.push(shell_quote(&format!("{key}: {value}")));
             }
@@ -3086,4 +3176,204 @@ fn content_type_language(content_type: &str) -> &'static str {
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insomnia_folder_without_id_returns_import_error() {
+        let content = json!({
+            "resources": [{
+                "_type": "request_group",
+                "name": "broken"
+            }]
+        })
+        .to_string();
+        let mut data = WorkspaceData::default();
+
+        let error = import_into(&mut data, ImportFormat::Insomnia, "broken.json", &content)
+            .expect_err("missing folder id must be rejected");
+
+        assert!(error.to_string().contains("_id"));
+        assert!(data.folders.is_empty());
+    }
+
+    #[test]
+    fn openapi_missing_ref_returns_import_error() {
+        let content = json!({
+            "openapi": "3.0.3",
+            "info": { "title": "missing ref" },
+            "paths": {
+                "/x": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "$ref": "#/components/schemas/Missing" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        let mut data = WorkspaceData::default();
+
+        let error = import_into(&mut data, ImportFormat::OpenApi, "missing.json", &content)
+            .expect_err("missing local refs must be rejected");
+
+        assert!(error.to_string().contains("目标不存在"));
+        assert!(data.apis.is_empty());
+    }
+
+    #[test]
+    fn openapi_all_of_cycle_returns_import_error() {
+        let content = json!({
+            "openapi": "3.0.3",
+            "info": { "title": "cycle" },
+            "paths": {
+                "/x": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "$ref": "#/components/schemas/A" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "A": { "allOf": [{ "$ref": "#/components/schemas/A" }] }
+                }
+            }
+        })
+        .to_string();
+        let mut data = WorkspaceData::default();
+
+        let error = import_into(&mut data, ImportFormat::OpenApi, "cycle.json", &content)
+            .expect_err("cyclic allOf must be rejected");
+
+        assert!(error.to_string().contains("循环"));
+        assert!(data.apis.is_empty());
+    }
+
+    #[test]
+    fn openapi_literal_refs_in_example_and_default_are_not_schema() {
+        let example_ref = "#/paths/~1example/get/responses/200/content/application~1json/example";
+        let default_ref =
+            "#/paths/~1default/get/responses/200/content/application~1json/schema/default";
+        let content = json!({
+            "openapi": "3.0.3",
+            "info": { "title": "literal refs" },
+            "paths": {
+                "/example": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "type": "object" },
+                                        "example": {
+                                            "$ref": example_ref,
+                                            "allOf": [{ "$ref": example_ref }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "/default": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "default": {
+                                                "$ref": default_ref,
+                                                "allOf": [{ "$ref": default_ref }]
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        let mut data = WorkspaceData::default();
+
+        let result = import_into(&mut data, ImportFormat::OpenApi, "literal.json", &content)
+            .expect("business JSON literals must not be resolved as schemas");
+
+        assert_eq!(result.requests, 2);
+        assert_eq!(data.apis.len(), 2);
+    }
+
+    #[test]
+    fn openapi_shared_branching_refs_are_not_preexpanded_exponentially() {
+        let mut schemas = Map::new();
+        for level in 0..24 {
+            let next = format!("#/components/schemas/S{}", level + 1);
+            schemas.insert(
+                format!("S{level}"),
+                json!({ "allOf": [{ "$ref": next.clone() }, { "$ref": next }] }),
+            );
+        }
+        schemas.insert(
+            "S24".into(),
+            json!({ "type": "object", "properties": { "value": { "type": "string" } } }),
+        );
+        let content = json!({
+            "openapi": "3.0.3",
+            "info": { "title": "shared refs" },
+            "paths": {
+                "/x": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "$ref": "#/components/schemas/S0" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "components": { "schemas": schemas }
+        })
+        .to_string();
+        let mut data = WorkspaceData::default();
+
+        import_into(&mut data, ImportFormat::OpenApi, "shared.json", &content)
+            .expect("shared acyclic refs must import without exponential pre-expansion");
+
+        let example = data.apis[0]
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.response_example.as_deref())
+            .unwrap_or_default();
+        assert!(example.contains("\"value\""));
+    }
 }

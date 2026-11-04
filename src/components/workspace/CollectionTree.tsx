@@ -18,6 +18,7 @@ import {
   Search,
   TerminalSquare,
   Trash2,
+  Upload,
 } from "lucide-react";
 import type {
   ApiSummary,
@@ -69,7 +70,7 @@ function dropClass(hint: string | null, key: string) {
 export function CollectionTree(props: {
   tree: WorkspaceTree;
   activeApiId: string | null;
-  onOpenApi: (id: string) => void;
+  onOpenApi: (id: string, caseId?: string) => void;
   onCreateProject: () => void;
   onCreateCollection: (projectId?: string | null) => void;
   onImport: (file: File) => void;
@@ -103,6 +104,7 @@ export function CollectionTree(props: {
   const [showFilters, setShowFilters] = useState(false);
   const [methodFilter, setMethodFilter] = useState("ALL");
   const [syncFilter, setSyncFilter] = useState<"all" | SyncState>("all");
+  const importInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<DragNode | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -393,6 +395,26 @@ export function CollectionTree(props: {
             <span className="whitespace-nowrap">导入 cURL</span>
           </button>
         </div>
+        <input
+          ref={importInput}
+          type="file"
+          className="hidden"
+          accept=".json,.yaml,.yml,.har,.pulsecap.json"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) props.onImport(file);
+            event.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          className="mt-1.5 inline-flex h-8 w-full items-center justify-center gap-1 rounded-none border border-[#d8dded] bg-white px-2 text-[11px] font-semibold text-[#4f5b6f] hover:border-[#0f766e]/40 hover:bg-[#f0fdfa] hover:text-[#0f766e]"
+          onClick={() => importInput.current?.click()}
+          title="导入 Postman、OpenAPI、HAR、Insomnia 或 PulseCap 备份"
+        >
+          <Upload size={14} strokeWidth={2} />
+          导入文件
+        </button>
       </div>
 
       <div className="flex-1 min-h-0 overflow-auto py-1">
@@ -543,7 +565,7 @@ function CollectionNode(props: {
   matched: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
-  onOpenApi: (id: string) => void;
+  onOpenApi: (id: string, caseId?: string) => void;
   onCreateFolder: (collectionId: string, parentId: string | null) => void;
   onCreateApi: (collectionId: string, folderId: string | null) => void;
   onRenameApi: (id: string) => void;
@@ -685,7 +707,7 @@ function FolderNode(props: {
   matched: Set<string> | null;
   activeApiId: string | null;
   onToggle: (id: string) => void;
-  onOpenApi: (id: string) => void;
+  onOpenApi: (id: string, caseId?: string) => void;
   onCreateFolder: (collectionId: string, parentId: string | null) => void;
   onCreateApi: (collectionId: string, folderId: string | null) => void;
   onRenameApi: (id: string) => void;
@@ -830,7 +852,7 @@ function ApiNode(props: {
   collapsed: Set<string>;
   forceExpand: boolean;
   onToggle: (id: string) => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, caseId?: string) => void;
   onCreate: () => void;
   onRename: (id: string) => void;
   onDelete: (id: string) => void;
@@ -915,7 +937,7 @@ function ApiNode(props: {
           type="button"
           className="flex h-7 w-full items-center gap-2 text-left text-[12px] text-[#667085] hover:bg-[#f0fdfa] hover:text-[#0f766e]"
           style={{ paddingLeft: 16 + props.depth * 16 + 28, paddingRight: 16 }}
-          onClick={() => props.onOpen(a.id)}
+          onClick={() => props.onOpen(a.id, item.id)}
           title={`用例：${item.name}`}
         >
           <FileCheck2 size={13} className="shrink-0 text-[#0f766e]" />

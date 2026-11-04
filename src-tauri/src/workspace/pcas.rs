@@ -4,7 +4,7 @@ use crate::store::HeaderPair;
 use crate::workspace::http_client::{QueryParam, RequestBody};
 use crate::workspace::model::{ApiSchema, SourceRef};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const PCAS_VERSION: &str = "1.0";
 pub const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
@@ -184,12 +184,14 @@ impl PcasDocument {
         }
 
         let mut folder_refs = HashSet::new();
+        let mut folder_parents = HashMap::new();
         for folder in &self.folders {
             validate_class_ref(&folder.java_ref)?;
             validate_text("文件夹名", &folder.name, 512, false)?;
             if !folder_refs.insert(folder.java_ref.as_str()) {
                 anyhow::bail!("文件夹 java_ref 重复：{}", folder.java_ref);
             }
+            folder_parents.insert(folder.java_ref.as_str(), folder.parent_java_ref.as_deref());
         }
         for folder in &self.folders {
             if folder
@@ -198,6 +200,17 @@ impl PcasDocument {
                 .is_some_and(|parent| !folder_refs.contains(parent))
             {
                 anyhow::bail!("文件夹父级不存在：{}", folder.java_ref);
+            }
+            if folder.parent_java_ref.as_deref() == Some(folder.java_ref.as_str()) {
+                anyhow::bail!("文件夹不能以自身为父级：{}", folder.java_ref);
+            }
+            let mut visited = HashSet::from([folder.java_ref.as_str()]);
+            let mut parent = folder.parent_java_ref.as_deref();
+            while let Some(reference) = parent {
+                if !visited.insert(reference) {
+                    anyhow::bail!("文件夹父级存在循环：{}", folder.java_ref);
+                }
+                parent = folder_parents.get(reference).copied().flatten();
             }
         }
 
@@ -295,4 +308,37 @@ fn validate_text(label: &str, value: &str, max: usize, allow_empty: bool) -> any
         anyhow::bail!("{label}无效");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document_with_folders(folders: serde_json::Value) -> PcasDocument {
+        serde_json::from_value(serde_json::json!({
+            "pcas_version": "1.0",
+            "project": { "name": "demo", "root": "/demo" },
+            "collection": { "name": "demo" },
+            "scope": { "kind": "project", "complete": false },
+            "folders": folders,
+            "apis": []
+        }))
+        .expect("valid test document")
+    }
+
+    #[test]
+    fn rejects_self_parent_and_folder_cycles() {
+        let self_parent = document_with_folders(serde_json::json!([{
+            "java_ref": "demo.A",
+            "parent_java_ref": "demo.A",
+            "name": "A"
+        }]));
+        assert!(self_parent.validate().is_err());
+
+        let cycle = document_with_folders(serde_json::json!([
+            { "java_ref": "demo.A", "parent_java_ref": "demo.B", "name": "A" },
+            { "java_ref": "demo.B", "parent_java_ref": "demo.A", "name": "B" }
+        ]));
+        assert!(cycle.validate().is_err());
+    }
 }

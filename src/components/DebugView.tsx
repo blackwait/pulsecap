@@ -326,7 +326,7 @@ export function DebugToolbar(props: {
         </button>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="pc-debug-actions">
         <button
           onClick={props.onToggleSystemProxy}
           className={
@@ -437,25 +437,27 @@ export function DebugSubBar(props: {
 }) {
   return (
     <div className="pc-subbar">
-      {props.tabs.map((tab) => (
-        <button key={tab.id} className={`pc-debug-tab ${props.activeTabId === tab.id ? "pc-debug-tab-active" : ""}`} onClick={() => props.onSelectTab(tab.id)}>
-          <Radio size={13} />
-          {tab.name}{props.activeTabId === tab.id ? `(${props.count})` : ""}
-          {props.onCloseTab && tab.id !== "default" ? (
-            <span
-              role="button"
-              aria-label="关闭标签"
-              style={{ marginLeft: 4, opacity: 0.6 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onCloseTab?.(tab.id);
-              }}
-            >
-              ×
-            </span>
-          ) : null}
-        </button>
-      ))}
+      <div className="pc-debug-tabs-scroll">
+        {props.tabs.map((tab) => (
+          <button key={tab.id} className={`pc-debug-tab ${props.activeTabId === tab.id ? "pc-debug-tab-active" : ""}`} onClick={() => props.onSelectTab(tab.id)}>
+            <Radio size={13} />
+            {tab.name}{props.activeTabId === tab.id ? `(${props.count})` : ""}
+            {props.onCloseTab && tab.id !== "default" ? (
+              <span
+                role="button"
+                aria-label="关闭标签"
+                style={{ marginLeft: 4, opacity: 0.6 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onCloseTab?.(tab.id);
+                }}
+              >
+                ×
+              </span>
+            ) : null}
+          </button>
+        ))}
+      </div>
       <button className="pc-tab-add" title="新建调试" onClick={props.onAdd}>
         <Plus size={14} />
       </button>

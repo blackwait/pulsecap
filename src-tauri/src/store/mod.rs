@@ -735,6 +735,16 @@ impl SessionStore {
         Some(rec.detail.summary())
     }
 
+    pub fn mark_response_start(&self, id: &str, ttfb_ms: f64) {
+        let mut g = self.inner.write();
+        let Some(rec) = g.map.get_mut(id) else {
+            return;
+        };
+        if rec.detail.timings.ttfb_ms.is_none() {
+            rec.detail.timings.ttfb_ms = Some(ttfb_ms);
+        }
+    }
+
     pub fn finish_ok(
         &self,
         id: &str,
@@ -786,7 +796,6 @@ impl SessionStore {
         rec.detail.res_body_kind = res_body_kind;
         rec.detail.ended_at = Some(now_ms());
         rec.detail.timings.total_ms = Some(total_ms);
-        rec.detail.timings.ttfb_ms = Some(total_ms);
         rec.detail.res_headers = res_headers;
         rec.detail.res_body_truncated = decoded_truncated;
         (rec.detail.res_body_text, rec.detail.res_body_b64) = (text, b64);
@@ -833,6 +842,54 @@ mod tests {
         let (text, b64) = capture_body(&headers, &peeled);
         assert!(text.is_none());
         assert!(b64.is_some());
+    }
+
+    #[test]
+    fn streaming_finish_does_not_fake_first_byte_time() {
+        let store = SessionStore::new(100, 16 * 1024);
+        store.begin(NewSession {
+            id: "id".into(),
+            method: "GET".into(),
+            url: "http://example.com".into(),
+            host: "example.com".into(),
+            path: "/".into(),
+            protocol: "HTTP".into(),
+            http_version: "HTTP/1.1".into(),
+            is_websocket: false,
+            source: TrafficSource::Local,
+            remote_ip: None,
+            req_headers: Vec::new(),
+        });
+
+        store.finish_streaming_ok(
+            "id",
+            200,
+            Vec::new(),
+            bytes::Bytes::new(),
+            0,
+            200.0,
+            16 * 1024,
+        );
+
+        assert_eq!(
+            store.get("id").and_then(|detail| detail.timings.ttfb_ms),
+            None
+        );
+
+        store.mark_response_start("id", 42.0);
+        store.finish_streaming_ok(
+            "id",
+            200,
+            Vec::new(),
+            bytes::Bytes::new(),
+            0,
+            240.0,
+            16 * 1024,
+        );
+        assert_eq!(
+            store.get("id").and_then(|detail| detail.timings.ttfb_ms),
+            Some(42.0)
+        );
     }
 
     #[test]

@@ -14,6 +14,8 @@ export function MockServerDialog(props: {
   const [port, setPort] = useState(9090);
   const [collectionId, setCollectionId] = useState("");
   const [status, setStatus] = useState<MockServerStatus>(stopped);
+  const [statusReady, setStatusReady] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [logs, setLogs] = useState<MockRequestLog[]>([]);
   const [loading, setLoading] = useState(false);
   const operationRef = useRef(false);
@@ -27,10 +29,14 @@ export function MockServerDialog(props: {
       const [nextStatus, nextLogs] = await Promise.all([api.wsGetMockStatus(), api.wsListMockLogs()]);
       if (version !== reloadVersion.current) return;
       setStatus(nextStatus);
+      setStatusReady(true);
+      setStatusError(null);
       setLogs(nextLogs);
       if (nextStatus.collection_id) setCollectionId(nextStatus.collection_id);
-    } catch {
-      // 轮询失败时保留最后一次有效状态，下一轮会自动重试。
+    } catch (error) {
+      if (version === reloadVersion.current) {
+        setStatusError(`Mock 状态刷新失败：${String(error)}`);
+      }
     }
   };
 
@@ -107,25 +113,26 @@ export function MockServerDialog(props: {
           <ServerCog size={15} className="mr-2 text-accent" />
           <span className="text-[12px] font-semibold">Mock Server</span>
           <span className={`ml-3 h-1.5 w-1.5 rounded-full ${status.running ? "bg-emerald-400" : "bg-ink-dim"}`} />
-          <span className="ml-1.5 text-[10px] text-ink-faint">{status.running ? status.address : "已停止"}</span>
+          <span className="ml-1.5 text-[10px] text-ink-faint">{!statusReady ? "读取状态中…" : status.running ? status.address : "已停止"}</span>
           <button className="ml-auto p-1 text-ink-faint hover:text-ink-primary disabled:opacity-50" disabled={loading} onClick={props.onClose} title="关闭"><X size={15} /></button>
         </div>
+        {statusError ? <div className="shrink-0 border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">{statusError}</div> : null}
         <div className="grid shrink-0 grid-cols-[1fr_110px_auto] items-end gap-2 border-b border-line-soft p-3">
           <label>
             <span className="mb-1 block text-[10px] text-ink-faint">集合范围</span>
-            <select disabled={status.running} className="pc-input !h-7 !text-[11px]" value={collectionId} onChange={(event) => setCollectionId(event.target.value)}>
+            <select disabled={status.running || !statusReady} className="pc-input !h-7 !text-[11px]" value={collectionId} onChange={(event) => setCollectionId(event.target.value)}>
               <option value="">全部集合</option>
               {props.tree.collections.map((collection) => <option key={collection.id} value={collection.id}>{collection.name}</option>)}
             </select>
           </label>
           <label>
             <span className="mb-1 block text-[10px] text-ink-faint">本地端口</span>
-            <input disabled={status.running} type="number" min={1} max={65535} className="pc-input !h-7 !text-[11px]" value={port} onChange={(event) => setPort(Number(event.target.value))} />
+            <input disabled={status.running || !statusReady} type="number" min={1} max={65535} className="pc-input !h-7 !text-[11px]" value={port} onChange={(event) => setPort(Number(event.target.value))} />
           </label>
           {status.running ? (
             <button className="pc-btn-danger !h-7" disabled={loading} onClick={() => void stop()}><Square size={11} /> 停止</button>
           ) : (
-            <button className="pc-btn-primary !h-7" disabled={loading} onClick={() => void start()}>{loading ? <RefreshCw size={11} className="animate-spin" /> : <Play size={11} />} 启动</button>
+            <button className="pc-btn-primary !h-7" disabled={loading || !statusReady} onClick={() => void start()}>{loading ? <RefreshCw size={11} className="animate-spin" /> : <Play size={11} />} 启动</button>
           )}
         </div>
         <div className="flex h-8 shrink-0 items-center border-b border-line-soft px-3 text-[10px] text-ink-faint">
@@ -155,7 +162,7 @@ export function MockServerDialog(props: {
               <span className="text-right text-ink-faint">{log.elapsed_ms} ms</span>
             </button>
           ))}
-          {logs.length === 0 ? <div className="pc-empty h-full text-[11px]">暂无 Mock 请求</div> : null}
+          {logs.length === 0 ? <div className="pc-empty h-full text-[11px]">{!statusReady ? "正在读取 Mock 状态…" : "暂无 Mock 请求"}</div> : null}
         </div>
       </div>
     </div>

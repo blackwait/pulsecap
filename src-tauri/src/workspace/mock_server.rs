@@ -52,8 +52,6 @@ struct RunningMock {
     config: MockServerConfig,
     shutdown: tokio::sync::watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
-    /// 已建立连接的任务集合：stop 时统一 abort，避免"幽灵"连接继续服务
-    connections: Arc<Mutex<tokio::task::JoinSet<()>>>,
 }
 
 #[derive(Default)]
@@ -92,19 +90,23 @@ impl MockServerRegistry {
         );
         let vars = Arc::new(vars);
         let logs = self.logs.clone();
-        let connections = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
         let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
-        let task_connections = connections.clone();
         let handle = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
-                    _ = shutdown_rx.changed() => break,
+                    _ = shutdown_rx.changed() => {
+                        connections.abort_all();
+                        while connections.join_next().await.is_some() {}
+                        break;
+                    }
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { continue };
                         let apis = apis.clone();
                         let vars = vars.clone();
                         let logs = logs.clone();
-                        task_connections.lock().spawn(async move {
+                        connections.spawn(async move {
                             let service = service_fn(move |request| {
                                 handle_request(request, apis.clone(), vars.clone(), logs.clone())
                             });
@@ -121,7 +123,6 @@ impl MockServerRegistry {
             config,
             shutdown,
             handle,
-            connections,
         });
         Ok(self.status())
     }
@@ -131,9 +132,8 @@ impl MockServerRegistry {
             return false;
         };
         let _ = running.shutdown.send(true);
-        running.handle.abort();
-        // 同时终止所有已建立的 keep-alive 连接，确保端口释放后不再有响应
-        running.connections.lock().abort_all();
+        // 主任务退出前会 abort 并回收所有连接，等待它释放监听端口。
+        let _ = running.handle.await;
         true
     }
 
@@ -431,4 +431,53 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::model::ApiSchema;
+
+    #[tokio::test]
+    async fn serves_real_response_and_releases_port_on_stop() {
+        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .expect("bind temporary port")
+            .local_addr()
+            .expect("read temporary port")
+            .port();
+        let mut api = ApiItem::new_manual("collection".into(), None, "health".into());
+        api.url = "/health".into();
+        api.schema = Some(ApiSchema {
+            response_example: Some(r#"{"ok":true}"#.into()),
+            ..ApiSchema::default()
+        });
+        let registry = MockServerRegistry::default();
+        registry
+            .start(
+                MockServerConfig {
+                    port,
+                    collection_id: None,
+                },
+                WorkspaceData {
+                    apis: vec![api],
+                    ..WorkspaceData::default()
+                },
+                HashMap::new(),
+            )
+            .await
+            .expect("start mock server");
+
+        let response = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+            .await
+            .expect("request mock server");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.text().await.expect("read response"),
+            r#"{"ok":true}"#
+        );
+        assert!(registry.stop().await);
+        assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err());
+    }
 }

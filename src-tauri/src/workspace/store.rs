@@ -4,7 +4,7 @@ use crate::workspace::http_client::AuthSpec;
 use crate::workspace::model::*;
 use crate::workspace::pcas::{
     is_in_scope, PcasApi, PcasApplyResult, PcasChangeKind, PcasDiffItem, PcasDiffSummary,
-    PcasDocument,
+    PcasDocument, PcasScopeKind,
 };
 use anyhow::Context;
 use parking_lot::{Mutex, RwLock};
@@ -278,10 +278,11 @@ impl WorkspaceStore {
         else {
             return Ok(Vec::new());
         };
-        let project = collection
-            .project_id
-            .as_deref()
-            .and_then(|project_id| data.projects.iter().find(|project| project.id == project_id));
+        let project = collection.project_id.as_deref().and_then(|project_id| {
+            data.projects
+                .iter()
+                .find(|project| project.id == project_id)
+        });
         let mut scripts = Vec::new();
         if let Some(project) = project {
             append_pre_request_scope(
@@ -471,9 +472,7 @@ impl WorkspaceStore {
                 .trim_start_matches('.')
                 .to_ascii_lowercase()
                 .to_string();
-            if domain != origin_domain
-                && !origin_domain.ends_with(&format!(".{domain}"))
-            {
+            if domain != origin_domain && !origin_domain.ends_with(&format!(".{domain}")) {
                 continue;
             }
             // 拒绝超宽域 cookie（如 Domain=com），防止其随 jar 发往同后缀任意站点
@@ -543,19 +542,22 @@ impl WorkspaceStore {
             anyhow::bail!("项目名称已存在");
         }
         let project = WorkspaceProject::new(name.to_string());
-        g.projects.push(project.clone());
+        let mut projects = g.projects.clone();
+        projects.push(project.clone());
         let sort = g
             .scripts
             .iter()
             .filter(|item| item.project_id.as_deref() == Some(project.id.as_str()))
             .count() as i32;
-        g.scripts
-            .push(default_signature_script(project.id.clone(), sort));
+        let mut scripts = g.scripts.clone();
+        scripts.push(default_signature_script(project.id.clone(), sort));
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        set_meta(&tx, "projects", &g.projects)?;
-        set_meta(&tx, "scripts", &g.scripts)?;
+        set_meta(&tx, "projects", &projects)?;
+        set_meta(&tx, "scripts", &scripts)?;
         tx.commit()?;
+        g.projects = projects;
+        g.scripts = scripts;
         Ok(project)
     }
 
@@ -571,14 +573,15 @@ impl WorkspaceStore {
         {
             anyhow::bail!("项目名称已存在");
         }
-        let project = g
-            .projects
+        let mut projects = g.projects.clone();
+        let project = projects
             .iter_mut()
             .find(|project| project.id == id)
             .context("项目不存在")?;
         project.name = name.to_string();
         project.updated_at = now_ms();
-        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        set_meta(&self.db.lock(), "projects", &projects)?;
+        g.projects = projects;
         Ok(())
     }
 
@@ -590,12 +593,14 @@ impl WorkspaceStore {
         {
             anyhow::bail!("项目下仍有集合，请先移动或删除集合");
         }
-        let original_len = g.projects.len();
-        g.projects.retain(|project| project.id != id);
-        if g.projects.len() == original_len {
+        let mut projects = g.projects.clone();
+        let original_len = projects.len();
+        projects.retain(|project| project.id != id);
+        if projects.len() == original_len {
             anyhow::bail!("项目不存在");
         }
-        set_meta(&self.db.lock(), "projects", &g.projects)?;
+        set_meta(&self.db.lock(), "projects", &projects)?;
+        g.projects = projects;
         Ok(())
     }
 
@@ -610,13 +615,15 @@ impl WorkspaceStore {
             script.created_at = existing.created_at;
         }
         let script = script.normalize()?;
-        if let Some(existing) = data.scripts.iter_mut().find(|item| item.id == script.id) {
+        let mut scripts = data.scripts.clone();
+        if let Some(existing) = scripts.iter_mut().find(|item| item.id == script.id) {
             *existing = script.clone();
         } else {
-            data.scripts.push(script.clone());
+            scripts.push(script.clone());
         }
-        data.scripts.sort_by_key(|item| item.sort);
-        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        scripts.sort_by_key(|item| item.sort);
+        set_meta(&self.db.lock(), "scripts", &scripts)?;
+        data.scripts = scripts;
         Ok(script)
     }
 
@@ -641,12 +648,14 @@ impl WorkspaceStore {
         if !references.is_empty() {
             anyhow::bail!("脚本仍被引用：{}", references.join("、"));
         }
-        let original_len = data.scripts.len();
-        data.scripts.retain(|item| item.id != id);
-        if data.scripts.len() == original_len {
+        let mut scripts = data.scripts.clone();
+        let original_len = scripts.len();
+        scripts.retain(|item| item.id != id);
+        if scripts.len() == original_len {
             anyhow::bail!("脚本不存在");
         }
-        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        set_meta(&self.db.lock(), "scripts", &scripts)?;
+        data.scripts = scripts;
         Ok(())
     }
 
@@ -667,14 +676,16 @@ impl WorkspaceStore {
         {
             anyhow::bail!("脚本排序列表与当前项目不一致");
         }
+        let mut scripts = data.scripts.clone();
         for (index, id) in ordered_ids.iter().enumerate() {
-            if let Some(item) = data.scripts.iter_mut().find(|item| item.id == *id) {
+            if let Some(item) = scripts.iter_mut().find(|item| item.id == *id) {
                 item.sort = index as i32;
                 item.updated_at = now_ms();
             }
         }
-        data.scripts.sort_by_key(|item| item.sort);
-        set_meta(&self.db.lock(), "scripts", &data.scripts)?;
+        scripts.sort_by_key(|item| item.sort);
+        set_meta(&self.db.lock(), "scripts", &scripts)?;
+        data.scripts = scripts;
         Ok(data
             .scripts
             .iter()
@@ -695,14 +706,15 @@ impl WorkspaceStore {
         let mut data = self.inner.write();
         match scope {
             "project" => {
-                let project = data
-                    .projects
+                let mut projects = data.projects.clone();
+                let project = projects
                     .iter_mut()
                     .find(|project| project.id == id)
                     .context("项目不存在")?;
                 project.pre_request_script = script;
                 project.updated_at = now_ms();
-                set_meta(&self.db.lock(), "projects", &data.projects)?;
+                set_meta(&self.db.lock(), "projects", &projects)?;
+                data.projects = projects;
             }
             "collection" => {
                 let index = data
@@ -745,7 +757,8 @@ impl WorkspaceStore {
         let mut data = self.inner.write();
         let project_id = match scope {
             "project" => {
-                let project_id = data.projects
+                let project_id = data
+                    .projects
                     .iter()
                     .any(|project| project.id == id)
                     .then(|| id.to_string())
@@ -760,7 +773,11 @@ impl WorkspaceStore {
                 .project_id
                 .clone(),
             "api" => {
-                let api = data.apis.iter().find(|api| api.id == id).context("接口不存在")?;
+                let api = data
+                    .apis
+                    .iter()
+                    .find(|api| api.id == id)
+                    .context("接口不存在")?;
                 data.collections
                     .iter()
                     .find(|collection| collection.id == api.collection_id)
@@ -771,14 +788,15 @@ impl WorkspaceStore {
         validate_pre_request_operations(&data, &operations, project_id.as_deref())?;
         match scope {
             "project" => {
-                let project = data
-                    .projects
+                let mut projects = data.projects.clone();
+                let project = projects
                     .iter_mut()
                     .find(|project| project.id == id)
                     .context("项目不存在")?;
                 project.pre_request_operations = operations;
                 project.updated_at = now_ms();
-                set_meta(&self.db.lock(), "projects", &data.projects)?;
+                set_meta(&self.db.lock(), "projects", &projects)?;
+                data.projects = projects;
             }
             "collection" => {
                 let index = data
@@ -835,35 +853,33 @@ impl WorkspaceStore {
     /// 在集合所属分组（同一项目或未分组）内重新排序集合。
     pub fn move_collection(&self, id: &str, target_index: usize) -> anyhow::Result<()> {
         let mut g = self.inner.write();
-        let Some(collection_index) = g.collections.iter().position(|c| c.id == id) else {
+        let mut collections = g.collections.clone();
+        let Some(collection_index) = collections.iter().position(|c| c.id == id) else {
             anyhow::bail!("集合不存在");
         };
-        let group = g.collections[collection_index].project_id.clone();
-        let mut siblings: Vec<usize> = g
-            .collections
+        let group = collections[collection_index].project_id.clone();
+        let mut siblings: Vec<usize> = collections
             .iter()
             .enumerate()
-            .filter(|(_, collection)| {
-                collection.id != id && collection.project_id == group
-            })
+            .filter(|(_, collection)| collection.id != id && collection.project_id == group)
             .map(|(index, _)| index)
             .collect();
-        siblings.sort_by_key(|index| g.collections[*index].sort);
+        siblings.sort_by_key(|index| collections[*index].sort);
         siblings.insert(target_index.min(siblings.len()), collection_index);
         for (sort, index) in siblings.into_iter().enumerate() {
-            g.collections[index].sort = sort as i32 + 1;
+            collections[index].sort = sort as i32 + 1;
         }
 
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        for collection in g
-            .collections
+        for collection in collections
             .iter()
             .filter(|collection| collection.project_id == group)
         {
             upsert_collection(&tx, collection)?;
         }
         tx.commit()?;
+        g.collections = collections;
         Ok(())
     }
 
@@ -1004,15 +1020,19 @@ impl WorkspaceStore {
     pub fn delete_folder(&self, id: &str) -> anyhow::Result<()> {
         let mut g = self.inner.write();
         let mut doomed = vec![id.to_string()];
+        let mut visited = HashSet::from([id.to_string()]);
         let mut index = 0;
         while index < doomed.len() {
             let current = doomed[index].clone();
-            doomed.extend(
-                g.folders
-                    .iter()
-                    .filter(|f| f.parent_id.as_deref() == Some(current.as_str()))
-                    .map(|f| f.id.clone()),
-            );
+            for folder in g
+                .folders
+                .iter()
+                .filter(|f| f.parent_id.as_deref() == Some(current.as_str()))
+            {
+                if visited.insert(folder.id.clone()) {
+                    doomed.push(folder.id.clone());
+                }
+            }
             index += 1;
         }
         let doomed_set: HashSet<&str> = doomed.iter().map(String::as_str).collect();
@@ -1135,17 +1155,17 @@ impl WorkspaceStore {
         target_index: usize,
     ) -> anyhow::Result<()> {
         let mut g = self.inner.write();
-        let Some(api_index) = g.apis.iter().position(|api| api.id == id) else {
+        let mut apis = g.apis.clone();
+        let Some(api_index) = apis.iter().position(|api| api.id == id) else {
             anyhow::bail!("接口不存在");
         };
         let target_collection_id =
             resolve_target_collection(&g, &collection_id, folder_id.as_deref())?;
-        g.apis[api_index].collection_id = target_collection_id.clone();
-        g.apis[api_index].folder_id = folder_id.clone();
-        g.apis[api_index].updated_at = now_ms();
+        apis[api_index].collection_id = target_collection_id.clone();
+        apis[api_index].folder_id = folder_id.clone();
+        apis[api_index].updated_at = now_ms();
 
-        let mut siblings: Vec<usize> = g
-            .apis
+        let mut siblings: Vec<usize> = apis
             .iter()
             .enumerate()
             .filter(|(_, api)| {
@@ -1155,22 +1175,22 @@ impl WorkspaceStore {
             })
             .map(|(index, _)| index)
             .collect();
-        siblings.sort_by_key(|index| g.apis[*index].sort);
+        siblings.sort_by_key(|index| apis[*index].sort);
         siblings.insert(target_index.min(siblings.len()), api_index);
         for (sort, index) in siblings.into_iter().enumerate() {
-            g.apis[index].sort = sort as i32 + 1;
+            apis[index].sort = sort as i32 + 1;
         }
 
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        for api in g
-            .apis
+        for api in apis
             .iter()
             .filter(|api| api.collection_id == target_collection_id && api.folder_id == folder_id)
         {
             upsert_api(&tx, api)?;
         }
         tx.commit()?;
+        g.apis = apis;
         Ok(())
     }
 
@@ -1182,10 +1202,12 @@ impl WorkspaceStore {
         target_index: usize,
     ) -> anyhow::Result<()> {
         let mut g = self.inner.write();
-        let Some(folder_index) = g.folders.iter().position(|folder| folder.id == id) else {
+        let mut folders = g.folders.clone();
+        let mut apis = g.apis.clone();
+        let Some(folder_index) = folders.iter().position(|folder| folder.id == id) else {
             anyhow::bail!("文件夹不存在");
         };
-        let descendants = descendant_folder_ids(&g.folders, id);
+        let descendants = descendant_folder_ids(&folders, id);
         if parent_id
             .as_deref()
             .is_some_and(|parent| parent == id || descendants.contains(parent))
@@ -1194,16 +1216,15 @@ impl WorkspaceStore {
         }
         let target_collection_id =
             resolve_target_collection(&g, &collection_id, parent_id.as_deref())?;
-        g.folders[folder_index].collection_id = target_collection_id.clone();
-        g.folders[folder_index].parent_id = parent_id.clone();
-        for folder in g
-            .folders
+        folders[folder_index].collection_id = target_collection_id.clone();
+        folders[folder_index].parent_id = parent_id.clone();
+        for folder in folders
             .iter_mut()
             .filter(|folder| descendants.contains(folder.id.as_str()))
         {
             folder.collection_id = target_collection_id.clone();
         }
-        for api in g.apis.iter_mut().filter(|api| {
+        for api in apis.iter_mut().filter(|api| {
             api.folder_id
                 .as_deref()
                 .is_some_and(|folder_id| folder_id == id || descendants.contains(folder_id))
@@ -1212,8 +1233,7 @@ impl WorkspaceStore {
             api.updated_at = now_ms();
         }
 
-        let mut siblings: Vec<usize> = g
-            .folders
+        let mut siblings: Vec<usize> = folders
             .iter()
             .enumerate()
             .filter(|(_, folder)| {
@@ -1223,15 +1243,15 @@ impl WorkspaceStore {
             })
             .map(|(index, _)| index)
             .collect();
-        siblings.sort_by_key(|index| g.folders[*index].sort);
+        siblings.sort_by_key(|index| folders[*index].sort);
         siblings.insert(target_index.min(siblings.len()), folder_index);
         for (sort, index) in siblings.into_iter().enumerate() {
-            g.folders[index].sort = sort as i32 + 1;
+            folders[index].sort = sort as i32 + 1;
         }
 
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        for folder in &g.folders {
+        for folder in &folders {
             if folder.id == id
                 || descendants.contains(folder.id.as_str())
                 || (folder.collection_id == target_collection_id && folder.parent_id == parent_id)
@@ -1239,7 +1259,7 @@ impl WorkspaceStore {
                 upsert_folder(&tx, folder)?;
             }
         }
-        for api in g.apis.iter().filter(|api| {
+        for api in apis.iter().filter(|api| {
             api.folder_id
                 .as_deref()
                 .is_some_and(|folder_id| folder_id == id || descendants.contains(folder_id))
@@ -1247,6 +1267,8 @@ impl WorkspaceStore {
             upsert_api(&tx, api)?;
         }
         tx.commit()?;
+        g.folders = folders;
+        g.apis = apis;
         Ok(())
     }
 
@@ -1496,7 +1518,13 @@ impl WorkspaceStore {
     pub fn set_active_env(&self, id: Option<String>) -> anyhow::Result<()> {
         // 激活的环境必须真实存在，防止把环境指针指向虚空
         if let Some(env_id) = id.as_deref() {
-            if !self.inner.read().environments.iter().any(|e| e.id == env_id) {
+            if !self
+                .inner
+                .read()
+                .environments
+                .iter()
+                .any(|e| e.id == env_id)
+            {
                 anyhow::bail!("环境不存在: {env_id}");
             }
         }
@@ -1707,11 +1735,23 @@ impl WorkspaceStore {
                     .get(source.java_ref.as_str())
                     .copied()
                     .unwrap_or(PcasChangeKind::Unchanged);
-                if kind == PcasChangeKind::Unchanged
-                    || selected
-                        .as_ref()
-                        .is_some_and(|refs| !refs.contains(source.java_ref.as_str()))
+                if selected
+                    .as_ref()
+                    .is_some_and(|refs| !refs.contains(source.java_ref.as_str()))
                 {
+                    continue;
+                }
+                if kind == PcasChangeKind::Unchanged {
+                    if matches!(document.scope.kind, PcasScopeKind::Method) {
+                        if let Some(existing_id) = diff
+                            .items
+                            .iter()
+                            .find(|item| item.java_ref == source.java_ref)
+                            .and_then(|item| item.existing_id.clone())
+                        {
+                            open_api_id.get_or_insert(existing_id);
+                        }
+                    }
                     continue;
                 }
                 let folder_id = source
@@ -2149,7 +2189,10 @@ fn merge_json_example(source: serde_json::Value, current: &serde_json::Value) ->
                 )
             }
         }
-        (_, current) => current.clone(),
+        (source, current) if std::mem::discriminant(&source) == std::mem::discriminant(current) => {
+            current.clone()
+        }
+        (source, _) => source,
     }
 }
 
@@ -2327,17 +2370,19 @@ fn cookie_is_expired(expires: Option<&str>) -> bool {
     };
     let value = expires.trim();
     // Max-Age <= 0 表示立即过期删除（大小写不敏感）
-    if let Some(max_age) = value.to_ascii_lowercase().strip_prefix("max-age=").map(str::to_owned)
+    if let Some(max_age) = value
+        .to_ascii_lowercase()
+        .strip_prefix("max-age=")
+        .map(str::to_owned)
     {
         if let Ok(seconds) = max_age.trim().parse::<i64>() {
             return seconds <= 0;
         }
     }
     // Expires 是过去的日期也表示删除
-    if let Ok(datetime) = time::OffsetDateTime::parse(
-        value,
-        &time::format_description::well_known::Rfc2822,
-    ) {
+    if let Ok(datetime) =
+        time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc2822)
+    {
         return datetime <= time::OffsetDateTime::now_utc();
     }
     false
@@ -2748,4 +2793,246 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_store() -> (WorkspaceStore, PathBuf) {
+        let directory = std::env::temp_dir().join(format!("pulsecap-store-test-{}", uid()));
+        let store = WorkspaceStore::load_or_default(directory.join("workspace.json"))
+            .expect("create test store");
+        (store, directory)
+    }
+
+    fn assert_failed_write_preserves_snapshot(
+        break_schema: &str,
+        seed: impl FnOnce(&WorkspaceStore),
+        write: impl FnOnce(&WorkspaceStore) -> anyhow::Result<()>,
+    ) {
+        let (store, directory) = test_store();
+        seed(&store);
+        let before = serde_json::to_value(store.snapshot()).expect("serialize snapshot");
+        store
+            .db
+            .lock()
+            .execute_batch(break_schema)
+            .expect("break database writes");
+
+        assert!(write(&store).is_err());
+        assert!(serde_json::to_value(store.snapshot()).expect("serialize snapshot") == before);
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn assert_failed_meta_write_preserves_snapshot(
+        seed: impl FnOnce(&WorkspaceStore),
+        write: impl FnOnce(&WorkspaceStore) -> anyhow::Result<()>,
+    ) {
+        assert_failed_write_preserves_snapshot("DROP TABLE workspace_meta", seed, write);
+    }
+
+    #[test]
+    fn failed_project_write_does_not_change_memory() {
+        assert_failed_meta_write_preserves_snapshot(
+            |_| {},
+            |store| store.create_project("unpersisted".into()).map(|_| ()),
+        );
+    }
+
+    #[test]
+    fn failed_metadata_writes_preserve_existing_state() {
+        assert_failed_meta_write_preserves_snapshot(
+            |store| {
+                store
+                    .create_project("original".into())
+                    .expect("seed project");
+            },
+            |store| {
+                let id = store.snapshot().projects[0].id.clone();
+                store.rename_project(&id, "changed".into())
+            },
+        );
+        assert_failed_meta_write_preserves_snapshot(
+            |store| {
+                store
+                    .create_project("original".into())
+                    .expect("seed project");
+            },
+            |store| {
+                let id = store.snapshot().projects[0].id.clone();
+                store.delete_project(&id)
+            },
+        );
+        assert_failed_meta_write_preserves_snapshot(
+            |store| {
+                store
+                    .create_project("original".into())
+                    .expect("seed project");
+            },
+            |store| {
+                let mut script = store.snapshot().scripts[0].clone();
+                script.name = "changed".into();
+                store.save_script(script).map(|_| ())
+            },
+        );
+        assert_failed_meta_write_preserves_snapshot(
+            |store| {
+                store
+                    .create_project("original".into())
+                    .expect("seed project");
+            },
+            |store| {
+                let id = store.snapshot().projects[0].id.clone();
+                store.set_pre_request_script("project", &id, "changed".into())
+            },
+        );
+    }
+
+    #[test]
+    fn failed_reorders_preserve_existing_state() {
+        assert_failed_write_preserves_snapshot(
+            "DROP TABLE workspace_collections",
+            |store| {
+                store.create_collection("A".into(), None).expect("seed A");
+                store.create_collection("B".into(), None).expect("seed B");
+            },
+            |store| {
+                let id = store.snapshot().collections[0].id.clone();
+                store.move_collection(&id, 1)
+            },
+        );
+        assert_failed_write_preserves_snapshot(
+            "DROP TABLE workspace_apis",
+            |store| {
+                let collection = store
+                    .create_collection("demo".into(), None)
+                    .expect("seed collection");
+                store
+                    .create_api(collection.id.clone(), None, "A".into(), None, None)
+                    .expect("seed A");
+                store
+                    .create_api(collection.id, None, "B".into(), None, None)
+                    .expect("seed B");
+            },
+            |store| {
+                let snapshot = store.snapshot();
+                store.move_api(
+                    &snapshot.apis[0].id,
+                    snapshot.apis[0].collection_id.clone(),
+                    None,
+                    1,
+                )
+            },
+        );
+        assert_failed_write_preserves_snapshot(
+            "DROP TABLE workspace_folders",
+            |store| {
+                let collection = store
+                    .create_collection("demo".into(), None)
+                    .expect("seed collection");
+                store
+                    .create_folder(collection.id.clone(), None, "A".into())
+                    .expect("seed A");
+                store
+                    .create_folder(collection.id, None, "B".into())
+                    .expect("seed B");
+            },
+            |store| {
+                let snapshot = store.snapshot();
+                store.move_folder(
+                    &snapshot.folders[0].id,
+                    snapshot.folders[0].collection_id.clone(),
+                    None,
+                    1,
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn json_merge_uses_source_when_value_type_changes() {
+        let source = serde_json::json!({
+            "same": "source",
+            "changed": { "fromSource": true }
+        });
+        let current = serde_json::json!({
+            "same": "current",
+            "changed": ["old"]
+        });
+
+        assert_eq!(
+            merge_json_example(source, &current),
+            serde_json::json!({
+                "same": "current",
+                "changed": { "fromSource": true }
+            })
+        );
+    }
+
+    #[test]
+    fn delete_folder_tolerates_existing_cycle() {
+        let (store, directory) = test_store();
+        let collection = Collection::new("demo".into());
+        let collection_id = collection.id.clone();
+        let folder = |id: &str, parent_id: &str| FolderItem {
+            id: id.into(),
+            collection_id: collection_id.clone(),
+            parent_id: Some(parent_id.into()),
+            name: id.into(),
+            source_path: None,
+            java_ref: None,
+            description: String::new(),
+            sort: 0,
+        };
+        store
+            .replace_snapshot(WorkspaceData {
+                collections: vec![collection],
+                folders: vec![folder("a", "b"), folder("b", "a")],
+                ..WorkspaceData::default()
+            })
+            .expect("seed cyclic folders");
+
+        store.delete_folder("a").expect("delete cyclic folders");
+
+        assert!(store.snapshot().folders.is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn unchanged_method_scope_returns_existing_api_without_counting_apply() {
+        let (store, directory) = test_store();
+        let java_ref = "demo.Test#hello()";
+        let document: PcasDocument = serde_json::from_value(serde_json::json!({
+            "pcas_version": "1.0",
+            "project": { "name": "demo", "root": "/demo" },
+            "collection": { "name": "demo", "java_ref": "demo.Test" },
+            "scope": { "kind": "method", "complete": true, "java_refs": [java_ref] },
+            "folders": [],
+            "apis": [{
+                "java_ref": java_ref,
+                "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "name": "hello",
+                "method": "GET",
+                "url": "/hello",
+                "source": { "file": "Test.java" }
+            }]
+        }))
+        .expect("valid PCAS document");
+        let first = store
+            .apply_pcas_import(&document, None)
+            .expect("first apply");
+        let existing_id = first.open_api_id.expect("new api id");
+
+        let second = store
+            .apply_pcas_import(&document, None)
+            .expect("second apply");
+
+        assert_eq!(second.applied, 0);
+        assert_eq!(second.open_api_id.as_deref(), Some(existing_id.as_str()));
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
