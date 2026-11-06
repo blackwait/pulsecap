@@ -225,6 +225,7 @@ export async function getSettings(): Promise<AppSettings> {
       theme: "dark",
       ssl_enabled: true,
       ssl_bypass_hosts: [],
+      http2_enabled: true,
     };
   }
   return call("get_settings");

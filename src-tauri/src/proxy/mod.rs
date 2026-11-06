@@ -15,7 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
@@ -559,7 +559,7 @@ where
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|error| anyhow!("tls config: {error}"))?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    server_config.alpn_protocols = alpn_protocols(ctx.state.settings.lock().http2_enabled);
     let tls_stream = tokio::time::timeout(
         TLS_ACCEPT_TIMEOUT,
         TlsAcceptor::from(Arc::new(server_config)).accept(stream),
@@ -567,6 +567,37 @@ where
     .await
     .context("等待客户端 TLS 握手超时")?
     .context("tls accept")?;
+    serve_mitm_connection(tls_stream, authority, peer, ctx).await
+}
+
+/// ALPN 列表：h2 开启时优先协商 h2，客户端不支持则回落 http/1.1。
+fn alpn_protocols(http2: bool) -> Vec<Vec<u8>> {
+    if http2 {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    } else {
+        vec![b"http/1.1".to_vec()]
+    }
+}
+
+/// TLS 已建立后的统一服务入口：按 ALPN 实际协商结果选择 h2 或 h1，
+/// 两条协议路径复用同一个 handle_http，保证抓到的会话结构一致。
+async fn serve_mitm_connection<I>(
+    tls_stream: tokio_rustls::server::TlsStream<I>,
+    authority: String,
+    peer: SocketAddr,
+    ctx: ProxyContext,
+) -> Result<()>
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let negotiated = tls_stream
+        .get_ref()
+        .1
+        .alpn_protocol()
+        .map(|value| value.to_vec());
+    if negotiated.as_deref() == Some(b"h2") {
+        tracing::debug!("MITM negotiate h2 host={authority}");
+    }
     let service = service_fn(move |req: Request<Incoming>| {
         let ctx = ctx.clone();
         let authority = authority.clone();
@@ -575,13 +606,20 @@ where
             handle_http(req, peer, ctx, true).await
         }
     });
-    http1::Builder::new()
-        .preserve_header_case(true)
-        .title_case_headers(true)
-        .serve_connection(TokioIo::new(tls_stream), service)
-        .with_upgrades()
-        .await
-        .ok();
+    if negotiated.as_deref() == Some(b"h2") {
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tls_stream), service)
+            .await
+            .ok();
+    } else {
+        http1::Builder::new()
+            .preserve_header_case(true)
+            .title_case_headers(true)
+            .serve_connection(TokioIo::new(tls_stream), service)
+            .with_upgrades()
+            .await
+            .ok();
+    }
     Ok(())
 }
 
@@ -605,7 +643,7 @@ async fn mitm_tunnel(
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| anyhow!("tls config: {e}"))?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    server_config.alpn_protocols = alpn_protocols(ctx.state.settings.lock().http2_enabled);
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
     let io = TokioIo::new(upgraded);
@@ -613,26 +651,8 @@ async fn mitm_tunnel(
         .await
         .context("等待客户端 TLS 握手超时")?
         .context("tls accept")?;
-    let tls_io = TokioIo::new(tls_stream);
     tracing::debug!("MITM host={host} port={port}");
-
-    let svc = service_fn(move |req: Request<Incoming>| {
-        let ctx = ctx.clone();
-        let authority = authority.clone();
-        async move {
-            let req = ensure_absolute_uri(req, &authority, true);
-            handle_http(req, peer, ctx, true).await
-        }
-    });
-
-    http1::Builder::new()
-        .preserve_header_case(true)
-        .title_case_headers(true)
-        .serve_connection(tls_io, svc)
-        .with_upgrades()
-        .await
-        .ok();
-    Ok(())
+    serve_mitm_connection(tls_stream, authority, peer, ctx).await
 }
 
 fn pem_to_der_bytes(pem: &str) -> Option<Vec<u8>> {
@@ -1216,19 +1236,20 @@ struct UpstreamResponse {
 /// HTTPS 上游 TLS 配置全局缓存：webpki-roots 解析与 ClientConfig 构建只做一次。
 ///
 /// @author duanwei
-fn upstream_tls_connector() -> tokio_rustls::TlsConnector {
-    static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
-    CONNECTOR
-        .get_or_init(|| {
-            let mut root_store = rustls::RootCertStore::empty();
-            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let mut client_config = rustls::ClientConfig::builder()
-                .with_root_certificates(root_store)
-                .with_no_client_auth();
-            client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            tokio_rustls::TlsConnector::from(Arc::new(client_config))
-        })
-        .clone()
+fn upstream_tls_connector(http2: bool) -> tokio_rustls::TlsConnector {
+    static H1: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    static H2: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    let cell = if http2 { &H2 } else { &H1 };
+    cell.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut client_config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        client_config.alpn_protocols = alpn_protocols(http2);
+        tokio_rustls::TlsConnector::from(Arc::new(client_config))
+    })
+    .clone()
 }
 
 fn upstream_target(
@@ -1255,12 +1276,34 @@ async fn forward_request(
     is_upgrade: bool,
     state: &AppState,
 ) -> Result<UpstreamResponse> {
+    let http2 = state.settings.lock().http2_enabled;
+    match forward_once(&method, &uri, &headers, &body, is_upgrade, state, http2).await {
+        Ok(response) => Ok(response),
+        // h2 回源失败（对端实现不完整、握手后立刻 RST 等）时用全新连接退回 h1，
+        // 请求体是内存中的 Bytes，可以安全重放，不影响原先 h1 可抓的站点。
+        Err(error) if http2 => {
+            tracing::warn!("h2 upstream failed, retry with http/1.1: {error:#}");
+            forward_once(&method, &uri, &headers, &body, is_upgrade, state, false).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn forward_once(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+    is_upgrade: bool,
+    state: &AppState,
+    http2: bool,
+) -> Result<UpstreamResponse> {
     let logical_host = uri
         .host()
         .ok_or_else(|| anyhow!("missing host"))?
         .to_string();
     let (connect_host, host_header, port, https) =
-        upstream_target(&uri, &logical_host, |host| state.rules.resolve_host(host))?;
+        upstream_target(uri, &logical_host, |host| state.rules.resolve_host(host))?;
     let addr = format!("{connect_host}:{port}");
 
     let stream = upstream::connect_tcp(state, &connect_host, port)
@@ -1276,62 +1319,104 @@ async fn forward_request(
             .map_err(|e| anyhow!("sni: {e}"))?;
         let tls = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            upstream_tls_connector().connect(server_name, stream),
+            upstream_tls_connector(http2).connect(server_name, stream),
         )
         .await
         .context("上游 TLS 握手超时")??;
-        forward_over_stream(tls, method, path, &headers, body, host_header, is_upgrade).await
+        // 以服务端实际协商结果为准：对端不支持 h2 时自然走 h1，不改变原有行为
+        let use_h2 = http2 && tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
+        forward_over_stream(
+            tls,
+            method,
+            path,
+            headers,
+            body,
+            host_header,
+            is_upgrade,
+            use_h2,
+            true,
+        )
+        .await
     } else {
         forward_over_stream(
             stream,
             method,
             path,
-            &headers,
+            headers,
             body,
             host_header,
             is_upgrade,
+            false,
+            false,
         )
         .await
     }
 }
 
-/// 在已建立的流上完成 HTTP/1.1 请求发送与响应接收（公共路径，消除 HTTPS/HTTP 重复）。
+/// 在已建立的流上完成请求发送与响应接收（h1 / h2 公共路径，消除 HTTPS/HTTP 重复）。
 ///
 /// @author duanwei
+#[allow(clippy::too_many_arguments)]
 async fn forward_over_stream<S>(
     stream: S,
-    method: Method,
+    method: &Method,
     path: &str,
     headers: &HeaderMap,
-    body: Bytes,
+    body: &Bytes,
     host_header: String,
     is_upgrade: bool,
+    use_h2: bool,
+    https: bool,
 ) -> Result<UpstreamResponse>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let io = TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-    let mut builder = Request::builder().method(method).uri(path);
+    // h2 需要绝对 URI 来生成 :scheme/:authority；h1 保持原有的 origin-form
+    let request_uri = if use_h2 {
+        format!(
+            "{}://{}{}",
+            if https { "https" } else { "http" },
+            host_header,
+            path
+        )
+    } else {
+        path.to_string()
+    };
+    let mut builder = Request::builder().method(method.clone()).uri(request_uri);
     for (name, value) in headers.iter() {
-        // 升级请求的 Connection/Upgrade 头必须透传，否则上游不会回 101
-        let is_upgrade_header = name == CONNECTION || name == UPGRADE;
-        if name == HOST || (hop_by_hop(name) && !(is_upgrade && is_upgrade_header)) {
+        // 升级请求的 Connection/Upgrade 头必须透传，否则上游不会回 101；h2 无升级语义
+        let is_upgrade_header = !use_h2 && is_upgrade && (name == CONNECTION || name == UPGRADE);
+        if name == HOST || (hop_by_hop(name) && !is_upgrade_header) {
             continue;
         }
         builder = builder.header(name, value);
     }
-    builder = builder.header(HOST, &host_header);
+    if !use_h2 {
+        builder = builder.header(HOST, &host_header);
+    }
     if !headers.contains_key(CONTENT_LENGTH) {
         builder = builder.header(CONTENT_LENGTH, body.len());
     }
-    let req = builder.body(Full::new(body))?;
-    let mut res = sender.send_request(req).await?;
+    let req = builder.body(Full::new(body.clone()))?;
+    let mut res = if use_h2 {
+        let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .handshake(io)
+            .await
+            .context("h2 handshake")?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        sender.send_request(req).await.context("h2 send_request")?
+    } else {
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        sender.send_request(req).await?
+    };
     let status = res.status();
-    let upgrade = if status == StatusCode::SWITCHING_PROTOCOLS {
+    let upgrade = if !use_h2 && status == StatusCode::SWITCHING_PROTOCOLS {
         Some(hyper::upgrade::on(&mut res))
     } else {
         None

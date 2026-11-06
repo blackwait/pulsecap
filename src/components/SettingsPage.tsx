@@ -196,6 +196,11 @@ export function SettingsPage(props: {
               label="解密 HTTPS"
               onChange={(checked) => props.onChange({ ...s, ssl_enabled: checked })}
             />
+            <CheckField
+              checked={s.http2_enabled}
+              label="启用 HTTP/2（关闭后只用 HTTP/1.1）"
+              onChange={(checked) => props.onChange({ ...s, http2_enabled: checked })}
+            />
           </div>
           <Field label="HTTPS 透明转发域名（每行一个）">
             <textarea

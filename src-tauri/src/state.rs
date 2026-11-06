@@ -30,6 +30,9 @@ pub struct AppSettings {
     pub ssl_enabled: bool,
     #[serde(default)]
     pub ssl_bypass_hosts: Vec<String>,
+    /// MITM 是否协商 HTTP/2；关闭后退化为仅 http/1.1，便于排查兼容性问题。
+    #[serde(default = "default_true")]
+    pub http2_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -43,6 +46,7 @@ impl Default for AppSettings {
             theme: "dark".into(),
             ssl_enabled: true,
             ssl_bypass_hosts: Vec::new(),
+            http2_enabled: true,
         }
     }
 }

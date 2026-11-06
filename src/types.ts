@@ -107,6 +107,7 @@ export interface AppSettings {
   theme: "dark";
   ssl_enabled: boolean;
   ssl_bypass_hosts: string[];
+  http2_enabled: boolean;
 }
 
 export interface CloudSyncSettings {
@@ -200,6 +201,7 @@ export const defaultSettings: AppSettings = {
   theme: "dark",
   ssl_enabled: true,
   ssl_bypass_hosts: [],
+  http2_enabled: true,
 };
 
 export const emptyRules: RuleSet = { hosts: [], rewrites: [] };
